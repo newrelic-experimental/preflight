@@ -612,7 +612,10 @@ export class ParentTranscriptWatcher {
     // qualifying assistant line can be timed against whatever came right
     // before it (a user message, a tool result, or another assistant chunk).
     const { timestampMs: rawTimestampMs, team } = lineMeta(line);
-    if (team) this.teamBySession.set(sessionId, team);
+    const known = this.teamBySession.get(sessionId);
+    if (team && (team.teammateName || team.teamName !== known?.teamName)) {
+      this.teamBySession.set(sessionId, team);
+    }
     const previousLineTimestampMs = this.previousLineTimestampByPath.get(path);
     if (Number.isFinite(rawTimestampMs)) {
       this.previousLineTimestampByPath.set(path, rawTimestampMs);

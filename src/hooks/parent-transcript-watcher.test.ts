@@ -586,6 +586,27 @@ describe('ParentTranscriptWatcher', () => {
       expect(watcher.teamOf(SESSION_ID)).toEqual({ teamName: 'session-1a2b3c4d' });
     });
 
+    it('keeps the teammate name when a later line of the same team has none', () => {
+      const unnamed = JSON.parse(makeAssistantLine({})) as Record<string, unknown>;
+      const watcher = watch([
+        teamLine({ teamName: 'session-1a2b3c4d', agentName: 'reviewer' }),
+        JSON.stringify({ ...unnamed, teamName: 'session-1a2b3c4d' }),
+      ]);
+      expect(watcher.teamOf(SESSION_ID)).toEqual({
+        teamName: 'session-1a2b3c4d',
+        teammateName: 'reviewer',
+      });
+    });
+
+    it('replaces the team and drops the old name when a line names a different team', () => {
+      const unnamed = JSON.parse(makeAssistantLine({})) as Record<string, unknown>;
+      const watcher = watch([
+        teamLine({ teamName: 'session-1a2b3c4d', agentName: 'reviewer' }),
+        JSON.stringify({ ...unnamed, teamName: 'session-99999999' }),
+      ]);
+      expect(watcher.teamOf(SESSION_ID)).toEqual({ teamName: 'session-99999999' });
+    });
+
     it('reports no team for a session whose lines carry none', () => {
       const watcher = watch([makeAssistantLine({}), teamLine({})]);
       expect(watcher.teamOf(SESSION_ID)).toBeUndefined();
