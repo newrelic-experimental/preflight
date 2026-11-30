@@ -22,6 +22,22 @@ const OPERATOR_SYMBOL: Record<LocalAlertRuleView['operator'], string> = {
   below_or_equals: '≤',
 };
 
+const COST_PERIOD_LABEL = { session: 'this session', today: 'today', week: 'this week' } as const;
+
+// The part of a rule that decides when it fires. A cost rule compares the
+// spend for its period and ignores windowSeconds; a latency rule compares one
+// percentile, optionally of a single tool.
+function describeCondition(rule: LocalAlertRuleView): string {
+  const compare = `${OPERATOR_SYMBOL[rule.operator]} ${rule.threshold}`;
+  if (rule.type === 'cost.window') {
+    return `${compare} ${COST_PERIOD_LABEL[rule.costPeriod ?? 'session']}`;
+  }
+  if (rule.type === 'latency.percentile') {
+    return `${rule.tool ? `${rule.tool} ` : ''}p${rule.percentile ?? 95} ${compare}`;
+  }
+  return rule.windowSeconds !== undefined ? `${compare} over ${rule.windowSeconds}s` : compare;
+}
+
 const SEVERITY_TONE = { info: 'info', warning: 'warning', critical: 'danger' } as const;
 
 const RULE_TYPES: readonly LocalAlertRuleType[] = [
@@ -174,7 +190,9 @@ function RuleForm({ rule, onChange }: RuleFormProps): JSX.Element {
           />
         </span>
       </Field>
-      {rule.windowSeconds !== undefined && (
+      {/* The engine ignores windowSeconds on a cost rule; the value is kept
+          because the schema requires it. */}
+      {rule.windowSeconds !== undefined && rule.type !== 'cost.window' && (
         <Field label="Window (s)">
           <input
             type="number"
@@ -310,10 +328,7 @@ function RuleRow({
           {rule.name}
         </span>
         <span className="text-xs text-ink-muted font-mono w-36 shrink-0">{rule.type}</span>
-        <span className="text-xs tabular-nums text-ink-base">
-          {OPERATOR_SYMBOL[rule.operator]} {rule.threshold}
-          {rule.windowSeconds !== undefined ? ` over ${rule.windowSeconds}s` : ''}
-        </span>
+        <span className="text-xs tabular-nums text-ink-base">{describeCondition(rule)}</span>
         <Pill tone={SEVERITY_TONE[rule.severity]} size="sm">
           {rule.severity}
         </Pill>

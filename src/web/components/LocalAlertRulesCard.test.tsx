@@ -75,10 +75,42 @@ describe('LocalAlertRulesCard', () => {
     renderCard({ rules: [DAILY, EFFICIENCY], file: CLEAN_FILE });
     const rows = await screen.findAllByTestId('local-alert-rule');
     expect(rows).toHaveLength(2);
-    expect(within(rows[0]!).getByText('> 25 over 3600s')).toBeInTheDocument();
+    // A cost rule compares the spend for its period, so it names the period
+    // rather than a window the engine never reads.
+    expect(within(rows[0]!).getByText('> 25 today')).toBeInTheDocument();
+    expect(screen.queryByText(/3600s/)).toBeNull();
     expect(within(rows[0]!).getByText('banner, os')).toBeInTheDocument();
     expect(within(rows[0]!).getByText('firing')).toBeInTheDocument();
     expect(within(rows[1]!).getByText('disabled')).toBeInTheDocument();
+  });
+
+  it('describes a latency rule by its percentile and tool', async () => {
+    renderCard({
+      rules: [
+        {
+          ...DAILY,
+          id: 'lat',
+          type: 'latency.percentile',
+          threshold: 5000,
+          percentile: 99,
+          tool: 'Bash',
+          windowSeconds: undefined,
+        },
+      ],
+      file: CLEAN_FILE,
+    });
+    expect(await screen.findByText('Bash p99 > 5000')).toBeInTheDocument();
+  });
+
+  it('offers no window field for a cost rule but keeps its value when saving', async () => {
+    const server = renderCard({ rules: [DAILY], file: CLEAN_FILE });
+    const row = (await screen.findAllByTestId('local-alert-rule'))[0]!;
+    fireEvent.click(within(row).getByRole('button', { name: 'Edit' }));
+    expect(screen.queryByText('Window (s)')).toBeNull();
+    fireEvent.click(screen.getByLabelText('Enable Daily cost high'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save rules' }));
+    await waitFor(() => expect(server.posts).toHaveLength(1));
+    expect(server.posts[0]!.rules[0]).toMatchObject({ windowSeconds: 3600 });
   });
 
   it('says local alerts are off when the route is not found', async () => {
