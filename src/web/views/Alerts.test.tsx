@@ -17,14 +17,22 @@ function jsonResponse(body: unknown) {
   });
 }
 
-function renderAlerts(initialSettings: {
-  digestWebhookUrl: string | null;
-  alerts: { personal: Record<string, number> };
-}) {
+function renderAlerts(
+  initialSettings: {
+    digestWebhookUrl: string | null;
+    alerts: { personal: Record<string, number> };
+  },
+  rules: unknown[] | null = [],
+) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: 0 } } });
   let settings = initialSettings;
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
     if (url === '/api/budget') return jsonResponse(DEFAULT_BUDGET);
+    if (url === '/api/alerts/rules') {
+      return rules === null
+        ? new Response(JSON.stringify({ error: 'not_found' }), { status: 404 })
+        : jsonResponse(rules);
+    }
     if (url === '/api/settings' && (!init || init.method === undefined)) {
       return jsonResponse(settings);
     }
@@ -244,5 +252,52 @@ describe('Alerts view — digest preview', () => {
     expect(await screen.findByRole('dialog', { name: 'Digest preview' })).toBeTruthy();
     await screen.findByText(/Could not load the preview|Week /);
     expect(posts).toEqual([]);
+  });
+
+  it('lists each loaded local alert rule with its threshold and firing state', async () => {
+    renderAlerts(BASE_SETTINGS, [
+      {
+        id: 'daily-cost',
+        name: 'Daily cost high',
+        type: 'cost.window',
+        severity: 'critical',
+        enabled: true,
+        firing: true,
+        threshold: 25,
+        operator: 'above',
+        channels: ['banner', 'os'],
+        windowSeconds: 3600,
+      },
+      {
+        id: 'eff',
+        name: 'Efficiency low',
+        type: 'efficiency.below',
+        severity: 'warning',
+        enabled: false,
+        firing: false,
+        threshold: 0.5,
+        operator: 'below',
+        channels: ['banner'],
+        windowSeconds: 600,
+      },
+    ]);
+    const rows = await screen.findAllByTestId('local-alert-rule');
+    expect(rows).toHaveLength(2);
+    expect(within(rows[0]!).getByText('Daily cost high')).toBeInTheDocument();
+    expect(within(rows[0]!).getByText('> 25 over 3600s')).toBeInTheDocument();
+    expect(within(rows[0]!).getByText('banner, os')).toBeInTheDocument();
+    expect(within(rows[0]!).getByText('firing')).toBeInTheDocument();
+    expect(within(rows[1]!).getByText('disabled')).toBeInTheDocument();
+    expect(within(rows[1]!).queryByText('firing')).toBeNull();
+  });
+
+  it('says local alerts are off when the rules route is not found', async () => {
+    renderAlerts(BASE_SETTINGS, null);
+    expect(await screen.findByText(/Local alerts are off/)).toBeInTheDocument();
+  });
+
+  it('says no rules are loaded when the engine has none', async () => {
+    renderAlerts(BASE_SETTINGS, []);
+    expect(await screen.findByText(/no rules are loaded/)).toBeInTheDocument();
   });
 });

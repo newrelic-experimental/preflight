@@ -5,13 +5,16 @@ import { Link } from 'wouter';
 
 import {
   digestSendStatus,
+  fetchAlertRules,
   fetchBudget,
   fetchSettings,
   patchSettings,
+  NotFoundError,
   postDigestSend,
   qk,
   type BudgetStatus,
   type BudgetPeriod,
+  type LocalAlertRuleView,
 } from '../api/client';
 import type { SettingsPatch } from '../api/client';
 import { DigestPreviewDialog } from '../components/DigestPreviewDialog';
@@ -70,12 +73,64 @@ function PeriodRow({ label, p }: { label: string; p: BudgetPeriod }) {
   );
 }
 
+const OPERATOR_SYMBOL: Record<LocalAlertRuleView['operator'], string> = {
+  above: '>',
+  below: '<',
+  above_or_equals: '≥',
+  below_or_equals: '≤',
+};
+
+const SEVERITY_TONE = { info: 'info', warning: 'warning', critical: 'danger' } as const;
+
+function RuleRow({ rule }: { rule: LocalAlertRuleView }) {
+  return (
+    <div className="flex items-center gap-3 py-1.5 flex-wrap" data-testid="local-alert-rule">
+      <span className="text-xs text-ink-base w-48 shrink-0 truncate" title={rule.name}>
+        {rule.name}
+      </span>
+      <span className="text-xs text-ink-muted font-mono w-36 shrink-0">{rule.type}</span>
+      <span className="text-xs tabular-nums text-ink-base">
+        {OPERATOR_SYMBOL[rule.operator]} {rule.threshold}
+        {rule.windowSeconds !== undefined ? ` over ${rule.windowSeconds}s` : ''}
+      </span>
+      <Pill tone={SEVERITY_TONE[rule.severity]} size="sm">
+        {rule.severity}
+      </Pill>
+      <span className="text-xs text-ink-muted">{rule.channels.join(', ')}</span>
+      {rule.firing && (
+        <Pill tone="danger" size="sm">
+          firing
+        </Pill>
+      )}
+      {!rule.enabled && (
+        <Pill tone="neutral" size="sm">
+          disabled
+        </Pill>
+      )}
+    </div>
+  );
+}
+
 export function Alerts(): JSX.Element {
   const queryClient = useQueryClient();
 
   const budgetQ = useQuery<BudgetStatus>({
     queryKey: qk.budget,
     queryFn: ({ signal }) => fetchBudget(signal),
+    refetchInterval: 10_000,
+  });
+
+  const rulesQ = useQuery<LocalAlertRuleView[] | null>({
+    queryKey: qk.alertsRules,
+    queryFn: async ({ signal }) => {
+      try {
+        return await fetchAlertRules(signal);
+      } catch (err) {
+        // No engine (cloud-only mode or alerts.enabled=false) answers 404.
+        if (err instanceof NotFoundError) return null;
+        throw err;
+      }
+    },
     refetchInterval: 10_000,
   });
 
@@ -224,6 +279,37 @@ export function Alerts(): JSX.Element {
                 </p>
               )}
           </>
+        )}
+      </Card>
+
+      {/* Local Alert Rules */}
+      <Card padding="md" className="mb-4">
+        <SectionHeader
+          title="Local Alert Rules"
+          subtitle="Rules Preflight is evaluating on this machine, read from alerts/rules.json in your storage folder. Edit that file to change them; changes load without a restart."
+        />
+        {rulesQ.isLoading && <EmptyState icon="clock" variant="loading" title="Loading..." />}
+        {rulesQ.isError && (
+          <div className="text-accent-red text-xs">Error loading local alert rules.</div>
+        )}
+        {rulesQ.data === null && (
+          <p className="text-xs text-ink-muted">
+            Local alerts are off. Set <code>alerts.enabled</code> to true in your config to turn
+            them on.
+          </p>
+        )}
+        {rulesQ.data && rulesQ.data.length === 0 && (
+          <p className="text-xs text-ink-muted">
+            Local alerts are on, but no rules are loaded. Add rules to alerts/rules.json, or run{' '}
+            <code>preflight setup</code> to copy a starter set.
+          </p>
+        )}
+        {rulesQ.data && rulesQ.data.length > 0 && (
+          <div>
+            {rulesQ.data.map((rule) => (
+              <RuleRow key={rule.id} rule={rule} />
+            ))}
+          </div>
         )}
       </Card>
 
