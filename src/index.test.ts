@@ -3575,37 +3575,52 @@ describe('stdio integration', () => {
         });
       }, 40000);
 
-      it("a pending engine whose save of the guess's rollup fails at the cap saves it at its next session save", async () => {
+      it("a pending engine whose saves of the guess's rollup fail until it saves its own share saves the rollup at a later session save", async () => {
         const preloadDir = mkdtempSync(join(tmpdir(), 'nr-cap-save-fails-'));
         const failed = resolve(preloadDir, 'failed');
         const storeUrl = pathToFileURL(resolve(distDir, 'storage', 'session-store.js')).href;
         writeFileSync(
           resolve(preloadDir, 'preload.mjs'),
           [
-            "import { existsSync, writeFileSync } from 'node:fs';",
+            "import { writeFileSync } from 'node:fs';",
             `const { SessionStore } = await import(${JSON.stringify(storeUrl)});`,
-            'const save = SessionStore.prototype.saveSession;',
-            'SessionStore.prototype.saveSession = function (summary) {',
-            `  if (summary.sessionId !== 'conv-guess' || existsSync(${JSON.stringify(failed)}))`,
-            '    return save.call(this, summary);',
-            `  writeFileSync(${JSON.stringify(failed)}, String(new Error().stack));`,
-            '  return null;',
+            'const writer = SessionStore.prototype.writer;',
+            'let engineSaved = false;',
+            'let injected = 0;',
+            'SessionStore.prototype.writer = function (producer) {',
+            '  const own = writer.call(this, producer);',
+            '  return { ...own, save: (contribution) => {',
+            "    if (contribution.summary.sessionId !== 'conv-guess') return own.save(contribution);",
+            "    if (producer === 'engine' || engineSaved) {",
+            '      const result = own.save(contribution);',
+            "      engineSaved ||= producer === 'engine' && result.kind === 'saved';",
+            '      return result;',
+            '    }',
+            `    writeFileSync(${JSON.stringify(failed)}, String(new Error().stack));`,
+            "    if (++injected % 2) throw new Error('injected save failure');",
+            "    return { kind: 'failed', error: 'injected' };",
+            '  } };',
             '};',
           ].join('\n'),
         );
         const preload = pathToFileURL(resolve(preloadDir, 'preload.mjs')).href;
         try {
           await withPendingEngine(
-            '600000',
+            '300',
             async (env, _adopt, close) => {
               const storage = env.NEW_RELIC_AI_MCP_STORAGE_PATH;
               await subagentTurn(storage, 'conv-guess', 'msg_sub_1');
               await guessFromCwd(storage, 'conv-guess');
               await new Promise((r) => setTimeout(r, 1000));
               expect(existsSync(failed)).toBe(true);
-              await close();
+              runHook(env, reportHook('conv-guess', 'r-guess-0002'));
+              expect(await drained(storage, 'conv-guess')).toBe('');
 
-              expect(savedSession(storage, 'conv-guess')?.tokensInput).toBe(100000);
+              expect(await until(loadedTokens(storage), (tokens) => tokens === 101000)).toBe(
+                101000,
+              );
+              await close();
+              expect(loadedTokens(storage)()).toBe(101000);
             },
             () => ['--import', preload],
             'claude-code',

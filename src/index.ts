@@ -1516,7 +1516,7 @@ async function main(): Promise<void> {
     const ownUnbookedCosts = new Map<string, UnbookedSeedCost>();
     const firstSaveBaselines = new FirstSaveBaselines();
     const savedSessionIds = new Set<string>();
-    const ownSavedSessionIds = new Set<string>();
+    const sessionsInEngineShare = new Set<string>();
     // The rollup saved at adoption holds the tasks and quality signals the engine's trackers
     // replayed, so its share leaves them out. The fold counts each replayed call once.
     const rolledUpAtAdoption = new Map<
@@ -1542,7 +1542,7 @@ async function main(): Promise<void> {
       const previous = firstSave ? sessionStore!.loadSession(sessionId) : null;
       const result = engineWriter.save(contribution);
       if (result.kind === 'saved') {
-        ownSavedSessionIds.add(sessionId);
+        sessionsInEngineShare.add(sessionId);
         if (firstSave) rememberFirstSave(sessionId, previous, 'ownTrackers');
       }
       return result;
@@ -2931,7 +2931,7 @@ async function main(): Promise<void> {
     });
 
     const observedRollups = (
-      savesSession?: (sessionId: string) => boolean,
+      savesSession: (sessionId: string) => boolean = () => true,
     ): Array<Record<string, unknown>> => {
       if (!config) return [];
       return localSessionAggregator.toSummaries({
@@ -2941,42 +2941,38 @@ async function main(): Promise<void> {
         toolSelectionScorer,
         backfillRecord: (record) => subagentAttribution.backfill(record),
         repoResolver: repoNameResolver,
-        ...(savesSession !== undefined && { savesSession }),
+        savesSession: (id) => !sessionsInEngineShare.has(id) && savesSession(id),
       });
     };
 
-    const saveRollups = (
-      rollups: ReturnType<typeof observedRollups>,
+    const saveRollup = (
+      rollup: ReturnType<typeof observedRollups>[number],
       when: 'exit' | 'running',
-    ): number => {
-      if (!sessionStore || !config) return 0;
-      const storagePath = config.storagePath;
-      const outcomeOf = (sessionId: string): Partial<FullSessionSummary> =>
-        when === 'exit' && !hasLiveOwningEngine(storagePath, sessionId)
-          ? { outcome: 'completed', observerCompletedAt: Date.now() }
-          : { outcome: 'in progress' };
-      const saved: string[] = [];
-      for (const rollup of rollups) {
-        const sessionId = String(rollup.sessionId);
-        if (ownSavedSessionIds.has(sessionId)) continue;
-        try {
-          const firstSave = !savedSessionIds.has(sessionId);
-          const previous = firstSave ? sessionStore.loadSession(sessionId) : null;
-          const result = aggregatorWriter.save({
-            summary: { ...rollup, ...outcomeOf(sessionId) } as unknown as FullSessionSummary,
-            retracted: false,
-          });
-          if (result.kind !== 'saved') continue;
-          if (firstSave) rememberFirstSave(sessionId, previous, 'rollup');
-          localSessionAggregator.markSaved(sessionId);
-          saved.push(sessionId);
-        } catch (err) {
-          logger.warn('Failed to save observed session', { sessionId, error: String(err) });
-        }
+    ): SaveResult['kind'] => {
+      const sessionId = String(rollup.sessionId);
+      try {
+        const outcome: Partial<FullSessionSummary> =
+          when === 'exit' && !hasLiveOwningEngine(config!.storagePath, sessionId)
+            ? { outcome: 'completed', observerCompletedAt: Date.now() }
+            : { outcome: 'in progress' };
+        const firstSave = !savedSessionIds.has(sessionId);
+        const previous = firstSave ? sessionStore!.loadSession(sessionId) : null;
+        const { kind } = aggregatorWriter.save({
+          summary: { ...rollup, ...outcome } as unknown as FullSessionSummary,
+          retracted: false,
+        });
+        if (kind !== 'saved') return kind;
+        if (firstSave) rememberFirstSave(sessionId, previous, 'rollup');
+        localSessionAggregator.markSaved(sessionId);
+        eventProcessor?.persistCountedIdsOfSavedSessions([sessionId]);
+        return 'saved';
+      } catch (err) {
+        logger.warn('Failed to save observed session', { sessionId, error: String(err) });
+        return 'failed';
       }
-      eventProcessor?.persistCountedIdsOfSavedSessions(saved);
-      return saved.length;
     };
+    const saveRollups = (rollups: ReturnType<typeof observedRollups>, when: 'exit' | 'running') =>
+      rollups.filter((rollup) => saveRollup(rollup, when) === 'saved').length;
 
     const saveObservedSessions = (
       when: 'exit' | 'running',
@@ -3003,7 +2999,7 @@ async function main(): Promise<void> {
     const flushCwdGuessRollup = (): ReturnType<typeof observedRollups> => {
       const held = cwdGuessRolledUpWhilePending;
       cwdGuessRolledUpWhilePending = held.filter(
-        (rollup) => saveRollups([rollup], 'running') === 0,
+        (rollup) => saveRollup(rollup, 'running') === 'failed',
       );
       return held;
     };
@@ -3401,7 +3397,7 @@ async function main(): Promise<void> {
       const viaCwdOnly = opts?.source === 'cwd';
       if (opts?.isCorrection) {
         eventProcessor!.halt();
-        if (ownSavedSessionIds.has(staleId)) persistSession?.();
+        if (sessionsInEngineShare.has(staleId)) persistSession?.();
         // A real correction means the previously-adopted id was wrong, and
         // anything these trackers accumulated or were seeded with under that
         // wrong id (ParentTranscriptWatcher backfill from an unrelated old
