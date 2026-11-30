@@ -496,6 +496,24 @@ describe('HookEventProcessor', () => {
       expect(onRecordAmend).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ['with', [makePreEvent({ sessionId: 'sess-b' }), makePostEvent({ sessionId: 'sess-b' })]],
+      ['without', [makePostEvent({ sessionId: 'sess-b' })]],
+    ])('records a call %s a pre in another session that reuses the id', (_label, other) => {
+      const call = [makePreEvent({ sessionId: 'sess-a' }), makePostEvent({ sessionId: 'sess-a' })];
+      finalRecords([...call, ...other]);
+
+      expect(records.map((r) => r.sessionId)).toEqual(['sess-a', 'sess-b']);
+      expect(amends).toEqual([]);
+    });
+
+    it('records a new call when a pre reuses the id of a completed one', () => {
+      finalRecords([pre, failedPost, pre, failure]);
+
+      expect(records).toMatchObject([{ success: false }, { success: false, error: failure.error }]);
+      expect(amends).toEqual([]);
+    });
+
     it('keeps at most maxPendingEvents completed calls to amend', () => {
       const amends: ToolCallRecord[] = [];
       const processor = new HookEventProcessor({

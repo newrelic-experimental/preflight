@@ -12,7 +12,8 @@
  *     without a post within their permission wait (pendingTtlMs) → rejected record
  *   - Post events with no pending pre whose call was not already counted,
  *     here or in counted/ → record with durationMs: null
- *   - A second post for a toolUseId that already has a record → amends it
+ *   - A second post for a session's toolUseId that already has a record and
+ *     no pending pre → amends that record
  */
 
 import { randomUUID } from 'node:crypto';
@@ -847,9 +848,12 @@ export class HookEventProcessor {
       `${event.tool}:${event.timestamp}:${randomUUID()}`;
     const pendingPre = this.pending.get(key)?.event;
     this.pending.delete(key);
-    const completed = toolUseId === undefined ? undefined : this.completedCalls.get(toolUseId);
+    const completedKey =
+      toolUseId === undefined ? undefined : `${event.sessionId ?? ''}\u0000${toolUseId}`;
+    const completed =
+      pendingPre || completedKey === undefined ? undefined : this.completedCalls.get(completedKey);
     if (completed) {
-      this.amendCompletedCall(key, completed, event);
+      this.amendCompletedCall(completedKey!, completed, event);
       return;
     }
     const counted = pendingPre ? undefined : this.takeCountedUnpaired(event);
@@ -886,7 +890,7 @@ export class HookEventProcessor {
         ...attributionFields(preEvent, event),
         ...toolFields,
       };
-      this.rememberCompletedCall(toolUseId, record);
+      this.rememberCompletedCall(completedKey, record);
       if (counted) {
         this.emitAmend(record);
         if (counted.admitted) this.emitWorkflowAgent(record);
@@ -916,12 +920,12 @@ export class HookEventProcessor {
         ...attributionFields(undefined, event),
         ...toolFields,
       };
-      this.rememberCompletedCall(toolUseId, record);
+      this.rememberCompletedCall(completedKey, record);
       this.emitRecord(record);
     }
   }
 
-  private amendCompletedCall(toolUseId: string, first: ToolCallRecord, event: PostHookEvent): void {
+  private amendCompletedCall(key: string, first: ToolCallRecord, event: PostHookEvent): void {
     const outcome = outcomeFields(event);
     const record: ToolCallRecord = {
       ...parseToolSpecificFields(first.toolName, undefined, event.toolOutput),
@@ -930,17 +934,17 @@ export class HookEventProcessor {
       success: first.success && outcome.success,
     };
     if (Object.keys(record).every((field) => record[field] === first[field])) return;
-    this.completedCalls.set(toolUseId, record);
+    this.completedCalls.set(key, record);
     this.emitAmend(record);
   }
 
-  private rememberCompletedCall(toolUseId: string | undefined, record: ToolCallRecord): void {
-    if (toolUseId === undefined) return;
+  private rememberCompletedCall(key: string | undefined, record: ToolCallRecord): void {
+    if (key === undefined) return;
     if (this.completedCalls.size >= this.maxPendingEvents) {
       const oldest = this.completedCalls.keys().next().value;
       if (oldest !== undefined) this.completedCalls.delete(oldest);
     }
-    this.completedCalls.set(toolUseId, record);
+    this.completedCalls.set(key, record);
   }
 
   private handleSelfReportEvent(event: SelfReportHookEvent): void {
