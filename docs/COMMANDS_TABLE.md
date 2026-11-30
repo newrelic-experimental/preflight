@@ -48,7 +48,7 @@ Source: `src/tools/session-stats.ts`
 
 ### `nr_observe_install_hooks`
 
-Install `PreToolUse` and `PostToolUse` monitoring hooks into `~/.claude/settings.json`, headlessly (no TTY required).
+Install `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `PermissionRequest`, and `PermissionDenied` monitoring hooks into `~/.claude/settings.json`, headlessly (no TTY required).
 
 **Gated:** refuses by default. Any connected MCP client can call this tool, so it only writes when `allowHeadlessInstall` is `true` in the config (or `NEW_RELIC_AI_ALLOW_HEADLESS_INSTALL=true`). Without it, the tool returns `isError: true` with a message to run `preflight install` or set the flag, and changes nothing. With it, each install that changes `settings.json` adds a `HookInstall` entry to the audit trail. See [docs/ADVANCED.md](./ADVANCED.md#allowheadlessinstall).
 
