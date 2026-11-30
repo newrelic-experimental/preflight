@@ -830,6 +830,72 @@ export function costFieldsOfLedger(
 }
 
 /**
+ * The ledger of summaries that hold separate shares of one session, such as
+ * writer files: the ledgers they carry union, so a call two shares hold counts
+ * once, and a share saved without a ledger adds on top. Null when no share
+ * carries a ledger.
+ */
+export function ledgerOfShares(shares: readonly FullSessionSummary[]): UsageLedger | null {
+  if (!shares.some((s) => s.usageLedger !== undefined)) return null;
+  const ledger = new UsageLedger();
+  const without: SessionUsageLedger[] = [];
+  for (const s of shares) {
+    const own = usageLedgerOf(s);
+    if (s.usageLedger) ledger.union(own.entries, own.base);
+    else without.push(own);
+  }
+  // After every union: a union max-merges bases, and these add. A recovered
+  // estimate keeps its id, so one a ledger already holds is not added again.
+  for (const { entries, base } of without) {
+    ledger.addToBase(base);
+    for (const e of entries) ledger.insert(e);
+  }
+  return ledger;
+}
+
+/**
+ * `sum` with its cost and token fields computed from `ledgerOfShares(shares)`,
+ * or `sum` itself when no share carries a ledger. Each share keeps its own
+ * first spend per day, which `sum` already merged.
+ */
+export function withSharedLedgerCost(
+  sum: FullSessionSummary,
+  shares: readonly FullSessionSummary[],
+): FullSessionSummary {
+  const ledger = ledgerOfShares(shares);
+  if (!ledger) return sum;
+  const { firstActivityByDayMs: _fromLedger, ...cost } = costFieldsOfLedger(
+    ledger,
+    shares.every((s) => s.estimatedCostUsd === null),
+  );
+  return { ...sum, ...cost };
+}
+
+/**
+ * The cost fields of what `total` holds beyond `part`, when `total` carries a
+ * ledger. Its entries cannot be split by writer, so all of them stay, and a
+ * fold unions them with the part's. Its base, which holds spend that has no
+ * entries (a pre-ledger file's, or a writer file's saved without a ledger),
+ * loses the part's.
+ */
+function ledgerLeft(
+  total: FullSessionSummary,
+  part: FullSessionSummary,
+): Partial<FullSessionSummary> {
+  const kept = usageLedgerOf(total);
+  const partBase = part.usageLedger
+    ? decodeUsageLedger(part.usageLedger).base
+    : usageLedgerOf(part).base;
+  const ledger = new UsageLedger();
+  ledger.union(kept.entries, subtractTotals(kept.base, partBase));
+  const { firstActivityByDayMs: _merged, ...cost } = costFieldsOfLedger(
+    ledger,
+    total.estimatedCostUsd === null,
+  );
+  return cost;
+}
+
+/**
  * The union of two copies of one session's ledger. A pre-ledger side's exact
  * totals may already include calls the other side holds as entries, from
  * before its last write, so those are taken out of its base before the bases
@@ -838,9 +904,17 @@ export function costFieldsOfLedger(
 function unionLedgers(a: SessionUsageLedger, b: SessionUsageLedger): UsageLedger {
   const withoutKeyed = (side: SessionUsageLedger, other: SessionUsageLedger): CostTotals => {
     if (!side.legacy) return side.base;
-    // Only a call the older writer could have seen may already be in its totals.
+    // Only a call the older writer could have seen may already be in its
+    // totals: one made before its last write, on a day it spent on. A call
+    // recorded late has no day, so it can only be in spend its day buckets
+    // leave out. A file saved before day buckets existed cannot tell.
     const end = side.legacyEndTime ?? Infinity;
-    const seen = other.entries.filter((e) => e.ts <= end);
+    const days = side.base.costByDayUsd;
+    const bucketed = Object.values(days).reduce((sum, usd) => sum + usd, 0);
+    const knowsDays = Object.keys(days).length > 0;
+    const couldHold = (e: UsageEntry): boolean =>
+      !knowsDays || (e.day === null ? side.base.costUsd - bucketed > 1e-9 : (days[e.day] ?? 0) > 0);
+    const seen = other.entries.filter((e) => e.ts <= end && couldHold(e));
     const rest = subtractTotals(
       side.base,
       foldUsage(seen, ZERO_TOTALS, { exactOnly: true }).totals,
@@ -1364,7 +1438,15 @@ export function combineSessionFiles(files: readonly FullSessionSummary[]): FullS
     .map((group) => maxMerge(group.sort(byProgress)))
     .sort(byWriteOrder);
   const withoutTimeline = files.filter((f) => !f.timeline?.length).sort(byWriteOrder);
-  const added = separate.length > 0 ? [separate.reduce((a, b) => addSummaries(a, b))] : [];
+  const added =
+    separate.length > 0
+      ? [
+          withSharedLedgerCost(
+            separate.reduce((a, b) => addSummaries(a, b)),
+            separate,
+          ),
+        ]
+      : [];
   return maxMerge([...withoutTimeline, ...added]);
 }
 
@@ -1467,7 +1549,7 @@ export function addSummaries(a: FullSessionSummary, b: FullSessionSummary): Full
     attribution: addOptional(a.attribution, b.attribution, addAttribution),
     usageLedger: undefined,
   };
-  return { ...merged, ...added };
+  return withSharedLedgerCost({ ...merged, ...added }, [a, b]);
 }
 
 function addOptional<T>(a: T | undefined, b: T | undefined, add: (x: T, y: T) => T): T | undefined {
@@ -1717,7 +1799,12 @@ export function subtractSummaries(
         : total.attribution,
     usageLedger: total.usageLedger,
   };
-  return { ...total, timeline: timelineWithout(total.timeline, part.timeline), ...left };
+  return {
+    ...total,
+    timeline: timelineWithout(total.timeline, part.timeline),
+    ...left,
+    ...(total.usageLedger && ledgerLeft(total, part)),
+  };
 }
 
 function less(a: number, b: number): number {

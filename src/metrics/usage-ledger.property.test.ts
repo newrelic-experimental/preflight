@@ -24,7 +24,8 @@ import { HookEventProcessor } from '../hooks/event-processor.js';
 import type { SubagentTurnEvent } from '../hooks/event-processor.js';
 import { LocalStore } from '../storage/local-store.js';
 import { localDateKey } from '../lib/date.js';
-import { SessionStore, buildSessionSummary } from '../storage/session-store.js';
+import { SessionStore, buildContribution } from '../storage/session-store.js';
+import type { SessionWriter } from '../storage/session-writers.js';
 import type { FullSessionSummary } from '../storage/session-store.js';
 import type { HookEvent, TokenEvent } from '../storage/types.js';
 import type { UnpricedModelUsage } from './usage-ledger.js';
@@ -159,16 +160,18 @@ function mulberry32(seed: number): () => number {
 }
 
 function sessionTrackerFor(sessionId: string, startMs: number): SessionTracker {
+  const calls = {
+    sessionId,
+    sessionName: null,
+    sessionStartTime: startMs,
+    toolCallCount: 0,
+    toolCallCountByTool: {},
+    bashCommandsRun: 0,
+    toolSuccessRate: null,
+  };
   return {
-    getMetrics: () => ({
-      sessionId,
-      sessionName: null,
-      sessionStartTime: startMs,
-      toolCallCount: 0,
-      toolCallCountByTool: {},
-      bashCommandsRun: 0,
-      toolSuccessRate: null,
-    }),
+    getMetrics: () => calls,
+    getOwnCallCounts: () => calls,
   } as unknown as SessionTracker;
 }
 
@@ -199,6 +202,8 @@ class Engine {
   readonly processor: HookEventProcessor;
   /** This process has recorded a replaying token event for P. */
   sawReplaying = false;
+  /** One writer file per engine process, as src/index.ts saves its own share. */
+  private readonly writer: SessionWriter;
 
   constructor(
     readonly storagePath: string,
@@ -206,6 +211,7 @@ class Engine {
   ) {
     this.ledger = new BilledTurnLedger({ storagePath });
     this.store = new LocalStore(storagePath, P);
+    this.writer = new SessionStore({ storagePath }).writer('engine');
     const persisted = new SessionStore({ storagePath }).loadSession(P);
     if (persisted) {
       const seed = costSeedOf(persisted);
@@ -241,14 +247,15 @@ class Engine {
   }
 
   save(): void {
-    new SessionStore({ storagePath: this.storagePath }).saveSession(
-      buildSessionSummary({
+    const saved = this.writer.save(
+      buildContribution({
         sessionTracker: sessionTrackerFor(P, this.startMs),
         costTracker: this.cost,
         modelUsageTracker: this.models,
         developer: 'dev',
       }),
     );
+    if (saved.kind === 'saved' && saved.retracted) this.cost.markRetracted();
   }
 }
 
@@ -910,5 +917,19 @@ describe('usage ledger: one API call is counted once', () => {
 
   it('a fork copying the parent lines', () => {
     expectCountedOnce(run(mulberry32(19), ['turn', 'turn', 'pumpE', 'fork', 'pumpW', 'saveW']));
+  });
+
+  it('a self-report the transcript replays after the engine restarted', () => {
+    expectCountedOnce(
+      run(mulberry32(34), ['estimate', 'selfReportFreshId', 'turnBoth', 'restartE']),
+    );
+  });
+
+  it('an estimate made after the report that replaced the earlier ones', () => {
+    expectCountedOnce(run(mulberry32(547), ['estimate', 'turn', 'estimate']));
+  });
+
+  it('a turn read late beside a pre-ledger session file', () => {
+    expectCountedOnce(run(mulberry32(90), ['lateTurn', 'pumpW', 'saveW'], 0, true));
   });
 });

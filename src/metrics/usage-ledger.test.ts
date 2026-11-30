@@ -333,13 +333,28 @@ describe('per-day call counts', () => {
       costByDayUsd: { '2026-09-08': 0.5, '2026-09-09': 0.5 },
       unpricedByModel: { u: { calls: 2, tokens: 20 } },
     });
+    const keyed = withLedger([
+      makeEntry({ id: 'msg_new', model: 'u', pricing: unpriced, day: '2026-09-09' }),
+    ]);
+    const merged = mergeSummaries(legacy, keyed);
+    // The keyed call is on a day the legacy file spent on, so the legacy count
+    // may already include it: one call is taken out of the legacy share, and
+    // its day bucket follows.
+    expect(merged.unpricedByModel).toEqual({ u: { calls: 2, tokens: 110 } });
+    expect(merged.unpricedByDay).toEqual({ '2026-09-09': { u: { calls: 2, tokens: 110 } } });
+  });
+
+  it('adds a keyed call on a day a pre-ledger summary spent nothing on', () => {
+    const legacy = makeSummary({
+      estimatedCostUsd: 1,
+      costByDayUsd: { '2026-09-08': 0.5, '2026-09-09': 0.5 },
+      unpricedByModel: { u: { calls: 2, tokens: 20 } },
+    });
     const keyed = withLedger([makeEntry({ id: 'msg_new', model: 'u', pricing: unpriced })]);
     const merged = mergeSummaries(legacy, keyed);
-    // The legacy count may already include the keyed call, so one call is
-    // taken out of the legacy share, and its day bucket follows.
-    expect(merged.unpricedByModel).toEqual({ u: { calls: 2, tokens: 110 } });
+    expect(merged.unpricedByModel).toEqual({ u: { calls: 3, tokens: 130 } });
     expect(merged.unpricedByDay).toEqual({
-      '2026-09-09': { u: { calls: 1, tokens: 0 } },
+      '2026-09-09': { u: { calls: 2, tokens: 20 } },
       [DAY]: { u: { calls: 1, tokens: 110 } },
     });
   });

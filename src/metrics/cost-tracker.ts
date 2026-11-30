@@ -481,6 +481,10 @@ export class CostTracker implements Resettable {
         }),
     };
     const recorded = this.ledger.insert(entry);
+    // A copy of a seeded call that the ledger now keeps over the seeded one
+    // (a transcript line for a self-reported response) is saved with this
+    // tracker's share, so the union of the writer files keeps it too.
+    if (!recorded && this.ledger.get(id) === entry) this.ownIds.add(id);
     if (recorded) {
       this.reportCount++;
       this.ownReportCount++;
@@ -709,11 +713,13 @@ export class CostTracker implements Resettable {
 
   /**
    * This tracker's own entries, as written to its writer file. An estimate
-   * `markRetracted` retired is left out, so a reader retires it too.
+   * `markRetracted` retired is left out, so a reader retires it too. Present
+   * even when empty: a fold with any writer file that carries a ledger
+   * computes the session's cost from ledgers (see `ledgerOfShares`).
    */
-  getOwnUsageLedger(): PersistedUsageLedger | undefined {
+  getOwnUsageLedger(): PersistedUsageLedger {
     const own = this.ownEntries().filter((e) => !e.provisional || e.ts > this.retiredUpToMs);
-    return own.length === 0 ? undefined : encodeUsageLedger(own, ZERO_TOTALS);
+    return encodeUsageLedger(own, ZERO_TOTALS);
   }
 
   private ownEntries(): UsageEntry[] {
