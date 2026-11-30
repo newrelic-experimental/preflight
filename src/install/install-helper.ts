@@ -47,8 +47,8 @@ export function shimExtension(binPath: string, options?: { powershell?: boolean 
 export const HOOK_SUBCOMMAND_PATTERN = Object.values(HOOK_SUBCOMMANDS).join('|');
 
 // InstructionsLoaded, PostModelSwitch, SessionStart, UserPromptSubmit, and
-// Stop are deliberately kept out of HOOK_SUBCOMMANDS/HOOK_EVENT_TYPES (see
-// the areHooksInstalled comment below) but still need to be recognized here.
+// Stop are kept out of HOOK_SUBCOMMANDS/HOOK_EVENT_TYPES, so areHooksInstalled
+// does not require them, but they still need to be recognized here.
 const INSTRUCTIONS_LOADED_SUBCOMMAND = 'instructions-loaded';
 const MODEL_SWITCH_SUBCOMMAND = 'model-switch';
 const SESSION_START_SUBCOMMAND = 'session-start';
@@ -143,6 +143,7 @@ export function generateHookEntries(
   return {
     PreToolUse: entryFor('PreToolUse'),
     PostToolUse: entryFor('PostToolUse'),
+    PostToolUseFailure: entryFor('PostToolUseFailure'),
     PermissionRequest: entryFor('PermissionRequest'),
     PermissionDenied: entryFor('PermissionDenied'),
     // StopFailure is its own top-level settings.json hooks key, distinct from
@@ -336,16 +337,10 @@ function filterNrObserveEntries(entries: unknown[]): unknown[] {
 
 /**
  * Returns true when settingsContent contains an NR-pattern (NR_HOOK_RE) entry
- * for every hook event type this installer registers. False for a pre-upgrade
- * install carrying only PreToolUse/PostToolUse, so install paths gated on
- * this re-run their merge and add the missing permission hooks.
+ * for every event in HOOK_EVENT_TYPES. False for a pre-upgrade install that
+ * lacks any of them, so install paths gated on this re-run their merge and
+ * add the missing hooks.
  * Pure — no file I/O.
- *
- * Deliberately does NOT check StopFailure, InstructionsLoaded,
- * PostModelSwitch, SessionStart, UserPromptSubmit, or Stop: broadening what
- * counts as "hooks installed" would change behavior for existing users,
- * which is a scope cut for this PR, not an oversight — don't "fix" this
- * without re-reading why.
  */
 export function areHooksInstalled(settingsContent: Record<string, unknown>): boolean {
   const hooks = settingsContent.hooks;
@@ -390,6 +385,7 @@ const HooksFieldSchema = z
   .object({
     PreToolUse: z.array(z.unknown()).optional(),
     PostToolUse: z.array(z.unknown()).optional(),
+    PostToolUseFailure: z.array(z.unknown()).optional(),
     PermissionRequest: z.array(z.unknown()).optional(),
     PermissionDenied: z.array(z.unknown()).optional(),
     StopFailure: z.array(z.unknown()).optional(),
