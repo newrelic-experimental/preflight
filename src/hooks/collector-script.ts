@@ -244,7 +244,10 @@ function recordedContent(value: unknown, maxLen: number): string {
       : JSON.stringify(value, (_key, v: unknown) => {
           if (typeof v === 'string') return values.redact(v);
           if (v === null || typeof v !== 'object') return v;
-          if (Array.isArray(v)) return hideArgs(v, values.left());
+          if (Array.isArray(v)) {
+            return isPair(v) ? [v[0], hideNamed(v[1])] : hideArgs(v, values.left());
+          }
+          const pair = Object.entries(v).some(([k, x]) => PAIR_NAME.test(k) && namesSecret(x));
           const keys = new Set<string>();
           return Object.fromEntries(
             Object.entries(v).map(([k, x]) => {
@@ -252,9 +255,8 @@ function recordedContent(value: unknown, maxLen: number): string {
               let key = base;
               for (let n = 2; keys.has(key); n++) key = `${base} (${n})`;
               keys.add(key);
-              if (!SECRET_KEY.test(k)) return [key, x];
-              if (Array.isArray(x)) return [key, x.map((e) => (isScalar(e) ? REDACTED : e))];
-              return [key, isScalar(x) ? REDACTED : x];
+              const named = namesSecret(k) || (pair && PAIR_VALUE.test(k));
+              return [key, named ? hideNamed(x) : x];
             }),
           );
         });
@@ -264,6 +266,28 @@ function recordedContent(value: unknown, maxLen: number): string {
 const REDACTED = '[REDACTED]';
 const isScalar = (x: unknown): x is string | number =>
   typeof x === 'string' || typeof x === 'number';
+
+// A value is named by a secret when its key names one, when it is the value of a name/value or
+// key/value pair whose name does, or when it is second in a two-element [name, value] array.
+const namesSecret = (x: unknown): boolean => typeof x === 'string' && SECRET_KEY.test(x);
+const PAIR_NAME = /^(?:name|key)$/i;
+const PAIR_VALUE = /^value$/i;
+// An array that starts with a flag is a command, which hideArgs reads.
+const isPair = (v: unknown[]): boolean =>
+  v.length === 2 && namesSecret(v[0]) && !String(v[0]).startsWith('-');
+
+const hideAll = (x: unknown): unknown => {
+  if (isScalar(x)) return REDACTED;
+  if (Array.isArray(x)) return x.map(hideAll);
+  if (x === null || typeof x !== 'object') return x;
+  return Object.fromEntries(Object.entries(x).map(([k, e]) => [k, hideAll(e)]));
+};
+
+// An object named by a secret is walked as usual, because a structured value such as an OAuth
+// token response holds fields that are not secret. An array hides every string and number in it.
+const hideNamed = (x: unknown): unknown =>
+  x !== null && typeof x === 'object' && !Array.isArray(x) ? x : hideAll(x);
+
 const SHELL_SPECIAL = /[\s"'\\$;|&()<>`#]/;
 
 const shellWord = (arg: string): string =>

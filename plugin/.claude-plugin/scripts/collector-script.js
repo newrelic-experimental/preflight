@@ -1616,7 +1616,10 @@ function recordedContent(value, maxLen) {
   const content = typeof value === "string" ? values.redact(value) : JSON.stringify(value, (_key, v) => {
     if (typeof v === "string") return values.redact(v);
     if (v === null || typeof v !== "object") return v;
-    if (Array.isArray(v)) return hideArgs(v, values.left());
+    if (Array.isArray(v)) {
+      return isPair(v) ? [v[0], hideNamed(v[1])] : hideArgs(v, values.left());
+    }
+    const pair = Object.entries(v).some(([k, x]) => PAIR_NAME.test(k) && namesSecret(x));
     const keys = /* @__PURE__ */ new Set();
     return Object.fromEntries(
       Object.entries(v).map(([k, x]) => {
@@ -1624,9 +1627,8 @@ function recordedContent(value, maxLen) {
         let key = base;
         for (let n = 2; keys.has(key); n++) key = `${base} (${n})`;
         keys.add(key);
-        if (!SECRET_KEY.test(k)) return [key, x];
-        if (Array.isArray(x)) return [key, x.map((e) => isScalar(e) ? REDACTED : e)];
-        return [key, isScalar(x) ? REDACTED : x];
+        const named = namesSecret(k) || pair && PAIR_VALUE.test(k);
+        return [key, named ? hideNamed(x) : x];
       })
     );
   });
@@ -1634,6 +1636,17 @@ function recordedContent(value, maxLen) {
 }
 var REDACTED = "[REDACTED]";
 var isScalar = (x) => typeof x === "string" || typeof x === "number";
+var namesSecret = (x) => typeof x === "string" && SECRET_KEY.test(x);
+var PAIR_NAME = /^(?:name|key)$/i;
+var PAIR_VALUE = /^value$/i;
+var isPair = (v) => v.length === 2 && namesSecret(v[0]) && !String(v[0]).startsWith("-");
+var hideAll = (x) => {
+  if (isScalar(x)) return REDACTED;
+  if (Array.isArray(x)) return x.map(hideAll);
+  if (x === null || typeof x !== "object") return x;
+  return Object.fromEntries(Object.entries(x).map(([k, e]) => [k, hideAll(e)]));
+};
+var hideNamed = (x) => x !== null && typeof x === "object" && !Array.isArray(x) ? x : hideAll(x);
 var SHELL_SPECIAL = /[\s"'\\$;|&()<>`#]/;
 var shellWord = (arg) => arg !== "" && !SHELL_SPECIAL.test(arg) ? arg : `'${arg.replaceAll("'", `'\\''`)}'`;
 var MAX_ARG_PROBE_CHARS = 262144;

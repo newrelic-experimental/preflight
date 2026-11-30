@@ -1821,9 +1821,11 @@ describe('collector-script', () => {
 
       it('hides the words it has no budget to read in a long array with secrets at both ends', () => {
         process.env.NEW_RELIC_AI_MCP_MAX_CONTENT_LENGTH = '1048576';
-        const [input] = recorded({
-          args: ['--token', 'hunter2', ...many, '--password', 'hunter2'],
-        });
+        const args = ['--token', 'hunter2', ...many, '--password', 'hunter2'];
+        const [input] = recorded({ args });
+        const stored = (input as { args: string[] }).args;
+        expect(stored.slice(0, 3)).toEqual(['--token', '[REDACTED]', many[0]]);
+        expect(stored.at(-3)).toBe('[REDACTED]');
         expect(JSON.stringify(input)).not.toContain('hunter2');
       });
 
@@ -1865,11 +1867,88 @@ describe('collector-script', () => {
         [{ token: [111, 222] }, { token: ['[REDACTED]', '[REDACTED]'] }],
         [{ password: ['--password', 'hunter2'] }, { password: ['[REDACTED]', '[REDACTED]'] }],
         [
-          { secret: ['hunter2', { note: 'kept' }, true] },
-          { secret: ['[REDACTED]', { note: 'kept' }, true] },
+          { secret: ['hunter2', { note: 'hunter2', n: 5 }, true] },
+          { secret: ['[REDACTED]', { note: '[REDACTED]', n: '[REDACTED]' }, true] },
         ],
-      ])('hides each string and number of an array under a secret key in %j', (value, stored) => {
+        [{ token: [['hunter2'], 'x'] }, { token: [['[REDACTED]'], '[REDACTED]'] }],
+        [
+          { password: [[['--password', 'hunter2']], [{ a: ['hunter2'] }]] },
+          { password: [[['[REDACTED]', '[REDACTED]']], [{ a: ['[REDACTED]'] }]] },
+        ],
+      ])(
+        'hides every string and number at any depth of an array under a secret key in %j',
+        (value, stored) => {
+          expect(recorded(value)).toEqual([stored, stored]);
+        },
+      );
+
+      it.each([
+        [
+          { env: [{ name: 'API_TOKEN', value: 'hunter2' }] },
+          { env: [{ name: 'API_TOKEN', value: '[REDACTED]' }] },
+        ],
+        [
+          { headers: [{ name: 'Authorization', value: 'Basic aHVudGVyMg==' }] },
+          { headers: [{ name: 'Authorization', value: '[REDACTED]' }] },
+        ],
+        [
+          { headers: [['Authorization', 'Basic aHVudGVyMg==']] },
+          { headers: [['Authorization', '[REDACTED]']] },
+        ],
+        [
+          { params: [{ key: 'apiKey', value: 'hunter2', type: 'text' }] },
+          { params: [{ key: 'apiKey', value: '[REDACTED]', type: 'text' }] },
+        ],
+        [
+          { Tags: [{ Key: 'db_password', Value: 123456 }] },
+          { Tags: [{ Key: 'db_password', Value: '[REDACTED]' }] },
+        ],
+        [
+          { env: [{ name: 'TOKEN', value: ['hunter2', ['hunter2']] }] },
+          { env: [{ name: 'TOKEN', value: ['[REDACTED]', ['[REDACTED]']] }] },
+        ],
+        [{ pair: ['secret', 123456] }, { pair: ['secret', '[REDACTED]'] }],
+      ])('hides the value of a pair whose name names a secret in %j', (value, stored) => {
         expect(recorded(value)).toEqual([stored, stored]);
+      });
+
+      it('hides a header pair value whole, as the command string hides a Name:value header', () => {
+        const [input] = recorded({ headers: [['Authorization', 'Basic aHVudGVyMg==']] });
+        expect(input).toEqual({ headers: [['Authorization', '[REDACTED]']] });
+        expect(redactSensitive("http x Authorization:'Basic aHVudGVyMg=='")).toBe(
+          "http x Authorization:'[REDACTED]'",
+        );
+      });
+
+      it('keeps pairs whose name does not name a secret', () => {
+        const value = {
+          env: [
+            { name: 'path', value: '/tmp' },
+            { key: 'max_tokens', value: 1024 },
+            { name: 'password_file', value: '/etc/pw' },
+            { name: 'API_TOKEN', description: 'the token' },
+            { label: 'note', value: 'API_TOKEN' },
+          ],
+          headers: [
+            ['Accept', 'json'],
+            ['passwordPolicy', 'strict'],
+            ['token_count', 7],
+            ['API_TOKEN', 'is', 'set'],
+          ],
+        };
+
+        expect(recorded(value)).toEqual([value, value]);
+      });
+
+      it('walks an object under a secret key as usual', () => {
+        const value = {
+          token: { token_type: 'bearer', expires_in: 3600, access_token: 'hunter2' },
+        };
+
+        expect(recorded(value)).toEqual([
+          { token: { token_type: 'bearer', expires_in: 3600, access_token: '[REDACTED]' } },
+          { token: { token_type: 'bearer', expires_in: 3600, access_token: '[REDACTED]' } },
+        ]);
       });
 
       it('keeps arrays under keys that only mention a secret', () => {
