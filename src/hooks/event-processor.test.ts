@@ -423,6 +423,94 @@ describe('HookEventProcessor', () => {
     });
   });
 
+  describe('two completions for one call', () => {
+    const failedPost = makePostEvent({
+      tool: 'Bash',
+      toolUseId: 'toolu_002',
+      timestamp: 1150,
+      success: false,
+      outputSize: 64,
+    });
+    const succeededPost = { ...failedPost, success: true };
+    const failure = makeFailureEvent({ timestamp: 1200 });
+    const pre = makePreEvent({ tool: 'Bash', toolUseId: 'toolu_002', timestamp: 1000 });
+
+    let amends: ToolCallRecord[];
+    function finalRecords(events: HookEvent[]): ToolCallRecord[] {
+      amends = [];
+      const processor = new HookEventProcessor({
+        store,
+        onRecord,
+        onRecordAmend: (record) => amends.push(record),
+      });
+      processor.processEvents(events);
+      return records.map((r) =>
+        amends.filter((a) => a.id === r.id).reduce((prev, a) => amendRecord(prev, a), r),
+      );
+    }
+
+    it.each([
+      ['a failed post, then a failure event', [pre, failedPost, failure]],
+      ['a failure event, then a failed post', [pre, failure, failedPost]],
+      ['a succeeded post, then a failure event', [pre, succeededPost, failure]],
+      ['a failure event, then a succeeded post', [pre, failure, succeededPost]],
+      ['a failed post, then a failure event, with no pre', [failedPost, failure]],
+    ])('records %s once, failed, with the error text', (_label, events) => {
+      expect(finalRecords(events)).toMatchObject([
+        {
+          toolUseId: 'toolu_002',
+          success: false,
+          error: 'Command exited with non-zero status code 1',
+          outputSizeBytes: 64,
+          durationMs: events[0] === pre ? (events[1] as PostHookEvent).timestamp - 1000 : null,
+        },
+      ]);
+    });
+
+    it("takes the later report's tool output where the first had none", () => {
+      const withExitCode = { ...failedPost, toolOutput: { exitCode: 1 } };
+      expect(finalRecords([pre, failure, withExitCode])).toMatchObject([{ exitCode: 1 }]);
+    });
+
+    it("keeps the first report's value where both reports carry one", () => {
+      const larger = { ...failedPost, outputSize: 128 };
+      expect(finalRecords([pre, failedPost, larger, failure])).toMatchObject([
+        { outputSizeBytes: 64 },
+      ]);
+    });
+
+    it('amends once when the same report repeats', () => {
+      finalRecords([pre, failedPost, failure, failure]);
+      expect(amends).toHaveLength(1);
+    });
+
+    it.each([
+      ['a post', succeededPost],
+      ['a failure event', failure],
+    ])('records a pre and %s as one record, unamended', (_label, completion) => {
+      const onRecordAmend = jest.fn();
+      const processor = new HookEventProcessor({ store, onRecord, onRecordAmend });
+      processor.processEvents([pre, completion]);
+
+      expect(records).toMatchObject([{ success: completion.success }]);
+      expect(onRecordAmend).not.toHaveBeenCalled();
+    });
+
+    it('keeps at most maxPendingEvents completed calls to amend', () => {
+      const amends: ToolCallRecord[] = [];
+      const processor = new HookEventProcessor({
+        store,
+        onRecord,
+        maxPendingEvents: 1,
+        onRecordAmend: (record) => amends.push(record),
+      });
+      processor.processEvents([failedPost, makePostEvent({ toolUseId: 'toolu_other' }), failure]);
+
+      expect(records).toHaveLength(3);
+      expect(amends).toEqual([]);
+    });
+  });
+
   describe('processEvents() — orphaned post (no matching pre)', () => {
     it('creates a record with durationMs: null that keeps the post event cwd', () => {
       const processor = new HookEventProcessor({ store, onRecord });

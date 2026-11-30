@@ -80,8 +80,10 @@ export interface VsCodeMcpServerConfig {
 // Generators
 // ---------------------------------------------------------------------------
 
-// GitHub's Copilot hooks reference lists PostToolUseFailure for the Copilot
-// CLI. VS Code Copilot Chat reads the same file but has no such event.
+// GitHub's Copilot CLI hooks reference lists PostToolUseFailure
+// (docs.github.com/en/copilot/reference/copilot-cli-reference/cli-hooks-reference#hook-events).
+// VS Code Copilot Chat reads the same file, and its hooks reference documents
+// no such event (code.visualstudio.com/docs/agents/reference/hooks-reference).
 const COPILOT_HOOK_EVENTS = ['PreToolUse', 'PostToolUse', 'PostToolUseFailure'] as const;
 type CopilotHookEvent = (typeof COPILOT_HOOK_EVENTS)[number];
 
