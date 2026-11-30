@@ -3652,6 +3652,30 @@ describe('stdio integration', () => {
         );
       }, 40000);
 
+      it('a pending engine the ppid corrects before the cap keeps the turns its wrong guess drained before and after the guess', async () => {
+        await withPendingEngine(
+          '300',
+          async (env, _adopt, close) => {
+            const storage = env.NEW_RELIC_AI_MCP_STORAGE_PATH;
+            await subagentTurn(storage, 'conv-guess', 'msg_sub_1');
+            await guessFromCwd(storage, 'conv-guess');
+            await subagentTurn(storage, 'conv-guess', 'msg_sub_2');
+            const ppidCrumbs = resolve(breadcrumbRoot(storage, 'claude-code'), 'session-by-ppid');
+            mkdirSync(ppidCrumbs, { recursive: true });
+            writeFileSync(resolve(ppidCrumbs, `${process.pid}.txt`), 'conv-corrected');
+            const corrected = () => existsSync(resolve(storage, 'active-conv-corrected.pid'));
+            expect(await until(corrected, (adopted) => adopted)).toBe(true);
+            await new Promise((r) => setTimeout(r, 1000));
+            await close();
+
+            expect(savedSession(storage, 'conv-guess')?.tokensInput).toBe(200000);
+          },
+          () => [],
+          'claude-code',
+          { NR_AI_PENDING_CONFIRMATION_CAP_MS: '120000' },
+        );
+      }, 40000);
+
       it('a pending engine that stops saves the subagent turn it drained before the guess', async () => {
         await withCappedEngine('600000', async (env, _adopt, close) => {
           const storage = env.NEW_RELIC_AI_MCP_STORAGE_PATH;
@@ -3919,9 +3943,10 @@ describe('stdio integration', () => {
                 .split('\n')
                 .filter((s) => s === id).length;
             const savedOnce = savesOf('conv-saved');
+            const ownerSaves = savesOf('real-owner-session');
             await until(
               () => savesOf('real-owner-session'),
-              (n) => n > 2,
+              (n) => n > ownerSaves + 1,
             );
             expect(savesOf('conv-saved')).toBe(savedOnce);
             await close();
