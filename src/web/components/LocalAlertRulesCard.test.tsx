@@ -155,6 +155,17 @@ describe('LocalAlertRulesCard', () => {
     });
   });
 
+  it('sends an emptied threshold as null, never as 0', async () => {
+    const server = renderCard({ rules: [DAILY], file: CLEAN_FILE });
+    const row = (await screen.findAllByTestId('local-alert-rule'))[0]!;
+    fireEvent.click(within(row).getByRole('button', { name: 'Edit' }));
+    fireEvent.change(screen.getByLabelText('Threshold'), { target: { value: '' } });
+    expect(screen.getByLabelText('Threshold')).toHaveValue(null);
+    fireEvent.click(screen.getByRole('button', { name: 'Save rules' }));
+    await waitFor(() => expect(server.posts).toHaveLength(1));
+    expect(server.posts[0]!.rules[0]!.threshold).toBeNull();
+  });
+
   it('shows the server field errors and keeps the draft when a save is rejected', async () => {
     renderCard({ rules: [DAILY], file: CLEAN_FILE }, () =>
       json({ error: 'validation_failed', errors: ['rules[0].threshold: Required'] }, 400),

@@ -53,6 +53,16 @@ const SAVE_ERROR_COPY: Record<string, string> = {
     'rules.json cannot be rewritten safely right now. Fix it by hand, then reload this page.',
 };
 
+// An emptied number field becomes NaN, which serializes to null and is
+// rejected by the server, rather than silently saving as 0.
+function parseNumberInput(value: string): number {
+  return value.trim() === '' ? Number.NaN : Number(value);
+}
+
+function numberInputValue(value: number): number | string {
+  return Number.isNaN(value) ? '' : value;
+}
+
 function hasWindow(type: LocalAlertRuleType): boolean {
   return (
     type === 'cost.window' ||
@@ -159,8 +169,8 @@ function RuleForm({ rule, onChange }: RuleFormProps): JSX.Element {
             type="number"
             step="any"
             className={`${INPUT_CLASS} w-24`}
-            value={rule.threshold}
-            onChange={(e) => onChange({ threshold: Number(e.target.value) })}
+            value={numberInputValue(rule.threshold)}
+            onChange={(e) => onChange({ threshold: parseNumberInput(e.target.value) })}
           />
         </span>
       </Field>
@@ -170,8 +180,8 @@ function RuleForm({ rule, onChange }: RuleFormProps): JSX.Element {
             type="number"
             min={5}
             className={`${INPUT_CLASS} w-24`}
-            value={rule.windowSeconds}
-            onChange={(e) => onChange({ windowSeconds: Number(e.target.value) })}
+            value={numberInputValue(rule.windowSeconds)}
+            onChange={(e) => onChange({ windowSeconds: parseNumberInput(e.target.value) })}
           />
         </Field>
       )}
@@ -239,8 +249,8 @@ function RuleForm({ rule, onChange }: RuleFormProps): JSX.Element {
           type="number"
           min={0}
           className={`${INPUT_CLASS} w-24`}
-          value={rule.deduplicateSeconds}
-          onChange={(e) => onChange({ deduplicateSeconds: Number(e.target.value) })}
+          value={numberInputValue(rule.deduplicateSeconds)}
+          onChange={(e) => onChange({ deduplicateSeconds: parseNumberInput(e.target.value) })}
         />
       </Field>
       <Field label="Notify via">
