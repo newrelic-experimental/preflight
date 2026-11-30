@@ -1099,10 +1099,12 @@ function processHook(raw: string, cliEvent?: string): void {
     // anti-pattern/task-completion metrics, not a behavior to special-case
     // away.
     // GitHub Copilot CLI sends the tool's result under `tool_result`, not
-    // `tool_response`, and signals outcome with `result_type: 'success' |
-    // 'failure'` rather than a `success` boolean (confirmed against the CLI's
-    // own runtime, which serializes `toolResult`/`resultType`/
-    // `text_result_for_llm` and fires a matching `postToolUseFailure` event).
+    // `tool_response`, with a `result_type` string rather than a `success`
+    // boolean. Its hooks reference fires postToolUse only after a tool
+    // succeeds and postToolUseFailure after it fails, so `result_type` is
+    // 'success' here unless another postToolUse hook rewrites the result to
+    // 'failure', in which case postToolUseFailure fires next
+    // (docs.github.com/en/copilot/reference/copilot-cli-reference/cli-hooks-reference#hook-events).
     // Without this alias every Copilot CLI tool call recorded outputSize 0,
     // no output metadata, and success: true unconditionally.
     const toolResponse = data.tool_response ?? data.tool_result;
