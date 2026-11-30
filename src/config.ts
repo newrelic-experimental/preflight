@@ -541,7 +541,7 @@ function inferProjectId(): string | null {
   return projectIdFromRemote(getGitRemoteUrl());
 }
 
-function parseEnvBool(raw: string | undefined): boolean | undefined {
+export function parseEnvBool(raw: string | undefined): boolean | undefined {
   const val = raw?.trim().toLowerCase();
   if (val === 'true' || val === '1' || val === 'yes' || val === 'y' || val === 'on') return true;
   if (val === 'false' || val === '0' || val === 'no' || val === 'n' || val === 'off') return false;

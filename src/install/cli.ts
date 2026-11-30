@@ -1905,6 +1905,14 @@ export function createInstallProgram(): Command {
       ).choices(Object.keys(RETENTION_PRESETS)),
     )
     .action(async (opts: Record<string, unknown>) => {
+      // The wizard's menus need a terminal; piped stdin can't drive them.
+      if (process.stdin.isTTY !== true || process.stdout.isTTY !== true) {
+        print(
+          '\n✗ `preflight setup` needs a terminal. Run it yourself in one, or write ~/.newrelic-preflight/config.json directly (see docs/ADVANCED.md).',
+        );
+        process.exitCode = 1;
+        return;
+      }
       try {
         const { runSetupWizard } = await import('./setup-wizard.js');
         await runSetupWizard({

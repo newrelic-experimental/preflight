@@ -16,6 +16,7 @@ import {
   DEFAULT_STORAGE_PATH,
   RETENTION_PRESETS,
   isRetentionPolicy,
+  parseEnvBool,
 } from '../config.js';
 import type { Mode, RetentionPolicy } from '../config.js';
 import { migrateStoragePath } from './migrate.js';
@@ -308,7 +309,7 @@ export async function runSetupWizard(
           label: 'local',
           hint: 'keep all data on this machine, run a local dashboard',
         },
-        { value: 'both', label: 'both', hint: 'ship to NR and run the local dashboard' },
+        { value: 'both', label: 'both', hint: 'ship to New Relic and run the local dashboard' },
       ],
       initialValue: existingMode,
     });
@@ -387,8 +388,8 @@ export async function runSetupWizard(
       }
 
       // Step 2b: Environment / region. --staging pre-selects the region and
-      // skips this question entirely — staging is never shown in the menu
-      // or matched against typed input; it's reachable only via the flag.
+      // skips this question entirely. Staging is offered in the menu only as
+      // "keep" for a config an earlier --staging run wrote, so Enter keeps it.
       const existingCollectorHost =
         typeof existing.collectorHost === 'string' ? existing.collectorHost : null;
       const autoEnv = suggestRegionFromLicenseKey(licenseKey);
@@ -398,11 +399,17 @@ export async function runSetupWizard(
         resolvedEnv = 'staging';
         print('Environment: Staging (--staging flag)');
       } else {
+        const keep =
+          existingCollectorHost !== null && !REGIONS.some((r) => r.key === existingCollectorHost)
+            ? existingCollectorHost
+            : null;
         resolvedEnv = await ask.select({
           message: 'Which environment?',
-          options: REGIONS.map((r) => ({ value: r.key, label: r.menuLabel, hint: r.displayHost })),
-          // A staging collectorHost from an earlier --staging run isn't in the menu.
-          initialValue: REGIONS.some((r) => r.key === defaultEnv) ? defaultEnv : 'us',
+          options: [
+            ...(keep ? [{ value: keep, label: `Keep ${keep}`, hint: 'from your config' }] : []),
+            ...REGIONS.map((r) => ({ value: r.key, label: r.menuLabel, hint: r.displayHost })),
+          ],
+          initialValue: keep ?? (REGIONS.some((r) => r.key === defaultEnv) ? defaultEnv : 'us'),
         });
       }
       collectorHost = resolvedEnv === 'us' ? null : resolvedEnv;
@@ -941,18 +948,18 @@ export async function runSetupWizard(
     }
 
     // Last question: usage reports, asked only when nothing else (highSecurity,
-    // DO_NOT_TRACK, the env var, CI, config.json) already decides it.
+    // DO_NOT_TRACK, the env var, CI, config.json) already decides it. The
+    // highSecurity and storage values follow the server's env-over-file order.
     await askUsageReportsInWizard({
-      highSecurity: config.highSecurity === true,
+      highSecurity:
+        parseEnvBool(process.env.NEW_RELIC_AI_HIGH_SECURITY) ?? config.highSecurity === true,
       configValue: typeof config.usageReports === 'boolean' ? config.usageReports : undefined,
+      storagePath:
+        process.env.NEW_RELIC_AI_MCP_STORAGE_PATH ??
+        (typeof config.storagePath === 'string' ? config.storagePath : undefined),
       print,
     });
 
-    // The MCP server is launched automatically by Claude Code based on the
-    // .mcp.json entry written above — there is no manual start step. Telling
-    // users to run `preflight --stdio` themselves leads them to
-    // start a second process that competes with the auto-launched one for
-    // the buffer file lock and produces interleaved metrics.
     // The MCP server is launched automatically by Claude Code based on the
     // .mcp.json entry written above — there is no manual start step. Telling
     // users to run `preflight --stdio` themselves leads them to
@@ -968,6 +975,11 @@ export async function runSetupWizard(
     } else if (!dashboardRunning) {
       nextSteps.push('', `Then open the dashboard: ${dashboardUrl}`);
     }
+    nextSteps.push(
+      '',
+      'On first launch only nr_observe_health and nr_observe_get_config are listed, until',
+      'the first tool call fires the hook. All tools appear automatically after that.',
+    );
     note(nextSteps.join('\n'), 'Next steps');
     if (dashboardRunning) {
       const open = await ask.confirm({

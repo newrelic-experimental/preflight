@@ -63,12 +63,15 @@ export const ANSWER_MESSAGES: Record<TerminalAnswer, string> = {
 export interface WizardUsageReportsOptions {
   readonly highSecurity: boolean;
   readonly configValue: boolean | undefined;
+  /** The storage root the server will use, so the answer lands where the server reads it. */
+  readonly storagePath: string | undefined;
   readonly print: (msg?: string) => void;
 }
 
-/** Runs after the wizard closes its readline interface, so the two never share stdin. */
+/** The setup wizard's last question. */
 export async function askUsageReportsInWizard(opts: WizardUsageReportsOptions): Promise<void> {
-  const consent = readConsent(usageReportsDir());
+  const dir = usageReportsDir(opts.storagePath);
+  const consent = readConsent(dir);
   const r = resolveUsageReports({
     highSecurity: opts.highSecurity,
     configValue: opts.configValue,
@@ -80,5 +83,5 @@ export async function askUsageReportsInWizard(opts: WizardUsageReportsOptions): 
   }
   if (!mayPrompt(consent) || !process.stdin.isTTY || !process.stdout.isTTY) return;
   opts.print('');
-  opts.print(ANSWER_MESSAGES[await askInTerminal('setup_wizard')]);
+  opts.print(ANSWER_MESSAGES[await askInTerminal('setup_wizard', dir)]);
 }

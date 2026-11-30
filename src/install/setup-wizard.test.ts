@@ -1612,6 +1612,28 @@ describe('setupWizard environment and nrApiKey steps', () => {
     expect(Object.keys(written)).not.toContain('collectorHost');
   });
 
+  it('keeps an existing staging host on a blank environment answer', async () => {
+    mockedFs.readFileSync.mockReturnValue(JSON.stringify({ collectorHost: 'staging' }));
+    answers('cloud', '12345', 'NRLIC-test', '', '', 'tester', '', '', '', '', 'n');
+
+    await runSetupWizard();
+
+    const writtenJson = mockedFs.writeFileSync.mock.calls[0][1] as string;
+    const written = JSON.parse(writtenJson) as Record<string, unknown>;
+    expect(written.collectorHost).toBe('staging');
+  });
+
+  it('moves an existing staging host to a region chosen in the menu', async () => {
+    mockedFs.readFileSync.mockReturnValue(JSON.stringify({ collectorHost: 'staging' }));
+    answers('cloud', '12345', 'NRLIC-test', 'eu', '', 'tester', '', '', '', '', 'n');
+
+    await runSetupWizard();
+
+    const writtenJson = mockedFs.writeFileSync.mock.calls[0][1] as string;
+    const written = JSON.parse(writtenJson) as Record<string, unknown>;
+    expect(written.collectorHost).toBe('eu');
+  });
+
   it('--staging flag pre-selects staging and skips the environment question', async () => {
     // One fewer prompt than the interactive flow above — no environment
     // question is asked at all.
