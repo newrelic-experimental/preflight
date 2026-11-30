@@ -3033,6 +3033,29 @@ describe('api-handler GET /api/usage-insights', () => {
   });
 });
 
+describe('api-handler GET /api/alerts/rules', () => {
+  it('returns the engine rule statuses as JSON', async () => {
+    const statuses = [{ id: 'r1', name: 'R1', type: 'budget.daily', firing: true }];
+    const handler = createApiHandler({
+      alertEngine: { getRuleStatuses: () => statuses },
+    } as unknown as Parameters<typeof createApiHandler>[0]);
+    const req = { method: 'GET', url: '/api/alerts/rules' } as IncomingMessage;
+    const { res, status, body } = fakeRes();
+    await handler(req, res);
+    expect(status()).toBe(200);
+    expect(JSON.parse(body())).toEqual(statuses);
+  });
+
+  it('returns 404 when the alert engine is missing (cloud mode or alerts disabled)', async () => {
+    const handler = createApiHandler({});
+    const req = { method: 'GET', url: '/api/alerts/rules' } as IncomingMessage;
+    const { res, status, body } = fakeRes();
+    await handler(req, res);
+    expect(status()).toBe(404);
+    expect(JSON.parse(body())).toEqual({ error: 'not_found' });
+  });
+});
+
 describe('api-handler GET /api/alerts/recent', () => {
   it('returns alertLog.readRecent(50) entries as JSON', async () => {
     const fakeEntries = [

@@ -2135,6 +2135,7 @@ async function main(): Promise<void> {
           claudeMdTracker,
           collaborationProfiler,
           alertLog,
+          alertEngine,
           taskDetector,
           efficiencyScorer,
           qualityProxyTracker,

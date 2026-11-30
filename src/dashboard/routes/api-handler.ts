@@ -122,6 +122,7 @@ import {
   handleSendDigest,
   isDigestWebhookCommandConfigured,
 } from '../../tools/cross-session-tools.js';
+import type { LocalAlertRuleStatus } from '../../alerts/local-alert-engine.js';
 import type { AlertEvent } from '../live-event-bus.js';
 import type {
   AgentCall,
@@ -610,6 +611,7 @@ export interface ApiHandlerDeps {
     computeTeamBaseline: () => { developerCount: number };
   };
   readonly alertLog?: { readRecent: (limit: number) => Promise<AlertEvent[]> };
+  readonly alertEngine?: { getRuleStatuses: () => readonly LocalAlertRuleStatus[] };
   readonly taskDetector?: {
     getCompletedTasks: () => readonly { toolCalls: readonly ToolCallRecord[] }[];
     getCurrentTask: () => { toolCalls: readonly ToolCallRecord[] } | null;
@@ -2959,6 +2961,17 @@ export function createApiHandler(
       res.writeHead(500, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ error: 'internal' }));
     }
+  });
+
+  routes.set('GET /api/alerts/rules', (_req, res) => {
+    // 404 when the engine is not constructed (cloud-only mode or
+    // alerts.enabled=false), matching /api/alerts/recent.
+    if (!deps.alertEngine) {
+      res.writeHead(404, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'not_found' }));
+      return;
+    }
+    jsonOk(res, deps.alertEngine.getRuleStatuses());
   });
 
   routes.set('GET /api/quality-proxy', (_req, res) => {
