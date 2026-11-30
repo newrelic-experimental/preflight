@@ -18,13 +18,32 @@ import {
   readFileSync,
   readdirSync,
   renameSync,
+  rmSync,
   statSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { createLogger } from '../core/index.js';
+import { renameIntoPlace } from './rename-into-place.js';
+import {
+  captureLegacyIndex,
+  createOnce,
+  foldSessionFiles,
+  LEGACY_PREFIX,
+  listDirOrEmpty,
+  newWriterId,
+  readWriterFiles,
+  writeAtomic,
+  writerFileBody,
+  WRITERS_DIR,
+  type IndexFile,
+  type Producer,
+  type SaveResult,
+  type SessionWriter,
+  type WriterContribution,
+} from './session-writers.js';
 import { redactIdentifier, redactSensitive } from '../config.js';
 import { stripRepoNameCredentials } from '../lib/git-remote.js';
 import { isSyntheticSessionId, type SessionNameSource } from '../hooks/session-resolver.js';
@@ -38,7 +57,7 @@ import type {
   TokenBreakdown,
   UsdBreakdown,
 } from './types.js';
-import type { SessionTracker } from '../metrics/session-tracker.js';
+import type { CallCounts, SessionMetrics, SessionTracker } from '../metrics/session-tracker.js';
 import type {
   CostTracker,
   CostMetrics,
@@ -60,12 +79,17 @@ import type {
   TurnCostAttributor,
   CostAttributionMetrics,
 } from '../metrics/turn-cost-attributor.js';
-import type { TaskDetector } from '../metrics/task-detector.js';
+import type { TaskDetector, TaskMetrics, TaskSeedAggregate } from '../metrics/task-detector.js';
 import type { AntiPatternDetector } from '../metrics/anti-patterns.js';
-import type { EfficiencyScorer, EfficiencyScoreComponents } from '../metrics/efficiency-score.js';
+import type {
+  EfficiencyScore,
+  EfficiencyScorer,
+  EfficiencyScoreComponents,
+} from '../metrics/efficiency-score.js';
 import type { TranscriptMessageTracker } from '../metrics/transcript-message-tracker.js';
 import type { SessionOutcomeRecord } from '../metrics/instruction-drift-tracker.js';
 import type { AntiPattern } from '../metrics/anti-patterns.js';
+import { parsePrRepo } from '../metrics/pr-ref.js';
 import {
   ToolSelectionScorer,
   toToolSelectionSummary,
@@ -239,6 +263,14 @@ export interface FullSessionSummary extends SessionSummary {
   readonly observerCompletedAt?: number;
   readonly platform?: string;
   readonly instructionPromptHash?: string | null;
+  /**
+   * Agent-team link for a split-pane teammate session: `session-<first 8
+   * characters of the lead's session id>`. A team's cost is the sum over
+   * sessions sharing a `teamName` plus the lead whose session id starts with
+   * that suffix. Unset outside agent teams.
+   */
+  readonly teamName?: string;
+  readonly teammateName?: string;
   readonly timeline?: ReplayTimelineEntry[];
   /**
    * Tool-selection quality summary for this session, computed once at save
@@ -474,6 +506,8 @@ function mergeAttribution(
 // side could have produced on its own.
 const MAX_TIMELINE_ENTRIES = 10_000;
 
+const legacyTimelineKey = (e: ReplayTimelineEntry): string => `${e.timestamp}:${e.toolName}`;
+
 /**
  * Union two timelines instead of picking whichever is longer. A Claude Code
  * `--stdio` resume starts the new process with an empty in-memory timeline;
@@ -492,18 +526,30 @@ function mergeTimeline(
   incoming: readonly ReplayTimelineEntry[] | undefined,
 ): ReplayTimelineEntry[] | undefined {
   if (existing === undefined && incoming === undefined) return undefined;
-  const legacyKey = (e: ReplayTimelineEntry): string => `${e.timestamp}:${e.toolName}`;
   const all = [...(existing ?? []), ...(incoming ?? [])];
-  const legacyKeysWithId = new Set(all.filter((e) => e.toolUseId).map(legacyKey));
+  const legacyKeysWithId = new Set(all.filter((e) => e.toolUseId).map(legacyTimelineKey));
   const byKey = new Map<string, ReplayTimelineEntry>();
   for (const entry of all) {
     if (entry.toolUseId) byKey.set(`id:${entry.toolUseId}`, entry);
-    else if (!legacyKeysWithId.has(legacyKey(entry))) byKey.set(legacyKey(entry), entry);
+    else if (!legacyKeysWithId.has(legacyTimelineKey(entry))) {
+      byKey.set(legacyTimelineKey(entry), entry);
+    }
   }
   const merged = [...byKey.values()].sort((a, b) => a.timestamp - b.timestamp);
   return merged.length > MAX_TIMELINE_ENTRIES
     ? merged.slice(merged.length - MAX_TIMELINE_ENTRIES)
     : merged;
+}
+
+/** The tool name of each call a saved timeline holds with a toolUseId, keyed by that id. */
+export function savedToolNameByUseId(
+  summary: Pick<FullSessionSummary, 'timeline'> | null | undefined,
+): Map<string, string> {
+  const byId = new Map<string, string>();
+  for (const entry of summary?.timeline ?? []) {
+    if (entry.toolUseId) byId.set(entry.toolUseId, entry.toolName);
+  }
+  return byId;
 }
 
 /** Exact-only (non-byte-estimated) share of the cost and token totals. */
@@ -579,7 +625,7 @@ function subtractRecord(
   b: Readonly<Record<string, number>>,
 ): Record<string, number> {
   const out: Record<string, number> = {};
-  for (const [k, v] of Object.entries(a)) out[k] = Math.max(0, v - (b[k] ?? 0));
+  for (const [k, v] of Object.entries(a)) out[k] = less(v, b[k] ?? 0);
   return out;
 }
 
@@ -807,8 +853,13 @@ export function mergeSummaries(
       : existing.toolSelectionMetrics;
 
   const timeline = mergeTimeline(existing.timeline, incoming.timeline);
+  // An owner's completed yields only to an in-progress checkpoint stamped
+  // after it: the aggregator stamps last activity and an engine stamps its
+  // own wall clock, so either can pass a completion only on a real resume.
   const outcomeSource =
-    existing.outcome === 'completed' && existing.observerCompletedAt === undefined
+    existing.outcome === 'completed' &&
+    existing.observerCompletedAt === undefined &&
+    !(incoming.outcome === 'in progress' && incoming.endTime > existing.endTime)
       ? existing
       : incoming;
 
@@ -847,6 +898,8 @@ export function mergeSummaries(
         ? incoming.platform
         : (existing.platform ?? incoming.platform),
     instructionPromptHash: incoming.instructionPromptHash ?? existing.instructionPromptHash,
+    teamName: incoming.teamName ?? existing.teamName,
+    teammateName: incoming.teammateName ?? existing.teammateName,
     toolBreakdown: mergeCounts(existing.toolBreakdown, incoming.toolBreakdown),
     skillBreakdown: mergeCounts(existing.skillBreakdown, incoming.skillBreakdown),
     filesRead: union(existing.filesRead, incoming.filesRead),
@@ -903,6 +956,623 @@ export function mergeSummaries(
   };
 }
 
+/** Whether two files' timelines hold one call, by the identity `mergeTimeline` dedupes on. */
+function sharesTimelineEntry(x: FullSessionSummary, y: FullSessionSummary): boolean {
+  return (y.timeline ?? []).some(heldIn(x.timeline ?? []));
+}
+
+/** The calls added so far, by the keys `mergeTimeline` dedupes on. */
+export function callIndex(): {
+  readonly has: (e: ReplayTimelineEntry) => boolean;
+  readonly add: (e: ReplayTimelineEntry) => void;
+} {
+  const ids = new Set<string>();
+  const keys = new Set<string>();
+  const keysWithoutId = new Set<string>();
+  return {
+    has: (e) =>
+      e.toolUseId
+        ? ids.has(e.toolUseId) || keysWithoutId.has(legacyTimelineKey(e))
+        : keys.has(legacyTimelineKey(e)),
+    add: (e) => {
+      if (e.toolUseId) ids.add(e.toolUseId);
+      else keysWithoutId.add(legacyTimelineKey(e));
+      keys.add(legacyTimelineKey(e));
+    },
+  };
+}
+
+/** Whether `entries` hold an entry's call, by the keys `mergeTimeline` dedupes on. */
+function heldIn(entries: readonly ReplayTimelineEntry[]): (e: ReplayTimelineEntry) => boolean {
+  const index = callIndex();
+  for (const e of entries) index.add(e);
+  return index.has;
+}
+
+/**
+ * A file with more calls than its capped timeline shows has dropped some.
+ * Trackers keep the newest entries, and files from older builds kept the first,
+ * so the dropped ones lie before or after the kept ones. `other` may be among them if
+ * it fits in that gap, on one side of the kept entries, inside `capped`'s span.
+ */
+function mayHoldDroppedEntries(capped: FullSessionSummary, other: FullSessionSummary): boolean {
+  const kept = capped.timeline ?? [];
+  const seen = other.timeline ?? [];
+  if (kept.length < MAX_TIMELINE_ENTRIES || seen.length > capped.toolCallCount - kept.length) {
+    return false;
+  }
+  return (
+    (capped.startTime <= other.startTime && seen[seen.length - 1].timestamp < kept[0].timestamp) ||
+    (other.endTime <= capped.endTime && seen[0].timestamp > kept[kept.length - 1].timestamp)
+  );
+}
+
+/**
+ * Files connected by shared activity, directly or through another file. Split files hold separate
+ * activity and share no timeline entry; copies of one stretch share entries.
+ */
+function groupBySharedActivity(files: readonly FullSessionSummary[]): FullSessionSummary[][] {
+  const ungrouped = new Set(files);
+  const groups: FullSessionSummary[][] = [];
+  for (const seed of files) {
+    if (!ungrouped.delete(seed)) continue;
+    const group = [seed];
+    for (const member of group) {
+      for (const other of ungrouped) {
+        if (
+          sharesTimelineEntry(member, other) ||
+          mayHoldDroppedEntries(member, other) ||
+          mayHoldDroppedEntries(other, member)
+        ) {
+          ungrouped.delete(other);
+          group.push(other);
+        }
+      }
+    }
+    groups.push(group);
+  }
+  return groups;
+}
+
+/**
+ * Oldest writer first. Contents break a tie on end time so a combine cannot
+ * depend on the order files were listed.
+ */
+export function byWriteOrder(x: FullSessionSummary, y: FullSessionSummary): number {
+  return x.endTime - y.endTime || JSON.stringify(x).localeCompare(JSON.stringify(y));
+}
+
+/**
+ * Of two copies of one stretch, the one further along last. Calls and exact cost
+ * only grow, so they hold even when an older build saved a superseded copy again.
+ */
+function byProgress(x: FullSessionSummary, y: FullSessionSummary): number {
+  return (
+    x.toolCallCount - y.toolCallCount ||
+    exactTotalsOf(x).costUsd - exactTotalsOf(y).costUsd ||
+    byWriteOrder(x, y)
+  );
+}
+
+/**
+ * Combine every file for one session id, of which there must be at least one. Copies of one stretch
+ * share activity and max-merge, the copy further along last. Groups hold separate activity and add.
+ * A file without a timeline has repeated another file's spend on real installs, so it max-merges
+ * under the sum. No current writer drops a timeline it saves onto, so the sum is the latest state
+ * and its ledger is kept.
+ */
+export function combineSessionFiles(files: readonly FullSessionSummary[]): FullSessionSummary {
+  const separate = groupBySharedActivity(files.filter((f) => f.timeline?.length))
+    .map((group) => maxMerge(group.sort(byProgress)))
+    .sort(byWriteOrder);
+  const withoutTimeline = files.filter((f) => !f.timeline?.length).sort(byWriteOrder);
+  const added = separate.length > 0 ? [separate.reduce((a, b) => addSummaries(a, b))] : [];
+  return maxMerge([...withoutTimeline, ...added]);
+}
+
+/**
+ * Folds `files` with `mergeSummaries`, which keeps the last ledger. A file without a ledger cannot
+ * say which of its totals were estimated, so it is read as holding that ledger too. Its total then
+ * competes with the other files' exact share plus the ledger, not the exact share alone.
+ */
+function maxMerge(files: readonly FullSessionSummary[]): FullSessionSummary {
+  const ledger = [...files].reverse().find((f) => f.byteEstimates)?.byteEstimates;
+  return files
+    .map((f) =>
+      f.byteEstimates || !ledger ? f : { ...f, exactTotals: undefined, byteEstimates: ledger },
+    )
+    .reduce((acc, next) => mergeSummaries(acc, next));
+}
+
+type SummaryField = keyof {
+  [K in keyof FullSessionSummary as string extends K ? never : number extends K ? never : K]: 0;
+};
+
+/**
+ * What a sum of separate activity takes from `mergeSummaries`: identity, the
+ * time span and timeline, labels picked from one side, unions, the outcome, and
+ * transcript message counts, since every process reads the transcript from its
+ * first byte and so each file already counts the earlier files' messages.
+ */
+type Span = 'sessionId' | 'developer' | 'startTime' | 'endTime' | 'durationMs' | 'timeline';
+type Labels = 'sessionName' | 'sessionNameSource' | 'sessionIntent' | 'repoName' | 'model';
+type Picks =
+  'platform' | 'instructionPromptHash' | 'teamName' | 'teammateName' | 'toolSelectionMetrics';
+type Unions = 'filesRead' | 'filesModified' | 'firstActivityByDayMs';
+type Outcome = 'outcome' | 'observerCompletedAt';
+type TranscriptCounts = 'userMessages' | 'assistantMessages' | 'userCorrections';
+type FromMerge = Span | Labels | Picks | Unions | Outcome | TranscriptCounts;
+
+/** Every other field. A field added to the summary must be given a sum here. */
+type AddedFields = { readonly [K in Exclude<SummaryField, FromMerge>]-?: FullSessionSummary[K] };
+
+/** Sums two files holding separate activity, `b` the newer writer. */
+export function addSummaries(a: FullSessionSummary, b: FullSessionSummary): FullSessionSummary {
+  const merged = mergeSummaries(a, b);
+  const ledger = addOptional(a.byteEstimates, b.byteEstimates, addLedgers);
+  const [exactA, exactB] = [exactTotalsOf(a), exactTotalsOf(b)];
+  const exactTotals: ExactTotals = {
+    costUsd: exactA.costUsd + exactB.costUsd,
+    inputTokens: exactA.inputTokens + exactB.inputTokens,
+    outputTokens: exactA.outputTokens + exactB.outputTokens,
+    costByDayUsd: addRecord(exactA.costByDayUsd, exactB.costByDayUsd),
+  };
+  const scores = addEfficiencyScores(a, b) ?? merged;
+  const added: AddedFields = {
+    toolCallCount: a.toolCallCount + b.toolCallCount,
+    toolBreakdown: addRecord(a.toolBreakdown, b.toolBreakdown),
+    skillBreakdown: addRecord(a.skillBreakdown, b.skillBreakdown),
+    linesAdded: a.linesAdded + b.linesAdded,
+    linesRemoved: a.linesRemoved + b.linesRemoved,
+    bashCommandCount: a.bashCommandCount + b.bashCommandCount,
+    testRunCount: a.testRunCount + b.testRunCount,
+    testPassCount: a.testPassCount + b.testPassCount,
+    buildRunCount: a.buildRunCount + b.buildRunCount,
+    buildPassCount: a.buildPassCount + b.buildPassCount,
+    estimatedCostUsd:
+      a.estimatedCostUsd === null && b.estimatedCostUsd === null
+        ? null
+        : exactTotals.costUsd + (ledger?.costUsd ?? 0),
+    subagentCostUsd: a.subagentCostUsd + b.subagentCostUsd,
+    costByDayUsd:
+      a.costByDayUsd === undefined && b.costByDayUsd === undefined
+        ? undefined
+        : addRecord(exactTotals.costByDayUsd, ledger?.costByDayUsd ?? {}),
+    subagentCostByDayUsd: addOptional(a.subagentCostByDayUsd, b.subagentCostByDayUsd, addRecord),
+    ...addCallUsageParts(a, b),
+    byteEstimates: ledger,
+    exactTotals,
+    tokensInput: exactTotals.inputTokens + (ledger?.inputTokens ?? 0),
+    tokensOutput: exactTotals.outputTokens + (ledger?.outputTokens ?? 0),
+    tokensThinking: a.tokensThinking + b.tokensThinking,
+    tokensCacheRead: a.tokensCacheRead + b.tokensCacheRead,
+    tokensCacheCreation: a.tokensCacheCreation + b.tokensCacheCreation,
+    selfReportCount: addOptional(a.selfReportCount, b.selfReportCount, (x, y) => x + y),
+    cacheSavingsUsd: a.cacheSavingsUsd + b.cacheSavingsUsd,
+    efficiencyScore: scores.efficiencyScore,
+    efficiencyScoreSampleCount: scores.efficiencyScoreSampleCount,
+    efficiencyScoreComponents: scores.efficiencyScoreComponents,
+    antiPatterns: [...a.antiPatterns, ...b.antiPatterns],
+    taskCount: a.taskCount + b.taskCount,
+    taskSuccessRate: addedTaskSuccessRate(a, b),
+    toolSuccessRate: weightedRate(
+      a.toolSuccessRate,
+      a.toolCallCount,
+      b.toolSuccessRate,
+      b.toolCallCount,
+    ),
+    contextCompressions: a.contextCompressions + b.contextCompressions,
+    agentSpawns: a.agentSpawns + b.agentSpawns,
+    costByWorkflowRunId: addEach(a.costByWorkflowRunId, b.costByWorkflowRunId, addRecord),
+    modelBreakdown: addEach(a.modelBreakdown, b.modelBreakdown, addFields),
+    qualityProxy: addFields(a.qualityProxy, b.qualityProxy),
+    attribution: addOptional(a.attribution, b.attribution, addAttribution),
+  };
+  return { ...merged, ...added };
+}
+
+function addOptional<T>(a: T | undefined, b: T | undefined, add: (x: T, y: T) => T): T | undefined {
+  return a !== undefined && b !== undefined ? add(a, b) : (a ?? b);
+}
+
+/** Per-key sum of two objects whose values are all numbers. */
+function addFields<T extends { readonly [K in keyof T]: number }>(a: T, b: T): T {
+  const out = { ...a } as Record<string, number>;
+  for (const [key, value] of Object.entries(b) as [string, number][]) {
+    out[key] = (out[key] ?? 0) + value;
+  }
+  return out as T;
+}
+
+/** Per-key `add` over the union of keys; a key on one side only is kept as it is. */
+function addEach<T>(
+  a: Readonly<Record<string, T>>,
+  b: Readonly<Record<string, T>>,
+  add: (x: T, y: T) => T,
+): Record<string, T> {
+  const out: Record<string, T> = { ...a };
+  for (const [key, value] of Object.entries(b)) {
+    out[key] = key in out ? add(out[key], value) : value;
+  }
+  return out;
+}
+
+type CallUsageField = 'unpricedByModel' | 'estimatedByModel' | 'unpricedByDay' | 'estimatedByDay';
+type CallUsageParts = Pick<ByteEstimateLedger, CallUsageField>;
+type AddedCallUsage = { readonly [K in CallUsageField]-?: CallUsageParts[K] };
+
+/** The call counts a summary or a ledger holds, per model and per day. */
+function addCallUsageParts(a: CallUsageParts, b: CallUsageParts): AddedCallUsage {
+  return {
+    unpricedByModel: addOptional(a.unpricedByModel, b.unpricedByModel, addCallUsageRecords),
+    estimatedByModel: addOptional(a.estimatedByModel, b.estimatedByModel, addCallUsageRecords),
+    unpricedByDay: addCallUsageByDay(
+      [a.unpricedByModel, a.unpricedByDay, undefined],
+      [b.unpricedByModel, b.unpricedByDay, undefined],
+    ),
+    estimatedByDay: addCallUsageByDay(
+      [a.estimatedByModel, a.estimatedByDay, undefined],
+      [b.estimatedByModel, b.estimatedByDay, undefined],
+    ),
+  };
+}
+
+/** Day buckets add, unless a file counted calls without them, which no day can be named for. */
+function addCallUsageByDay<T extends CallUsage>(
+  a: CallUsageByDaySide<T>,
+  b: CallUsageByDaySide<T>,
+): CallUsageByDay<T> | undefined {
+  if (a[1] === undefined && b[1] === undefined) return undefined;
+  if (legacySideAddsCalls(a, undefined) || legacySideAddsCalls(b, undefined)) return undefined;
+  return combineCallUsageByDay(a[1], b[1], addCallUsageRecords);
+}
+
+function addLedgers(a: ByteEstimateLedger, b: ByteEstimateLedger): ByteEstimateLedger {
+  return {
+    costUsd: a.costUsd + b.costUsd,
+    inputTokens: a.inputTokens + b.inputTokens,
+    outputTokens: a.outputTokens + b.outputTokens,
+    costByModel: addRecord(a.costByModel, b.costByModel),
+    costByDayUsd: addRecord(a.costByDayUsd, b.costByDayUsd),
+    ...addCallUsageParts(a, b),
+  };
+}
+
+function addAttribution(a: SessionAttribution, b: SessionAttribution): SessionAttribution {
+  const buckets: Partial<Record<AttributionFacet, Record<string, AttributionBucket>>> = {};
+  for (const facet of new Set([...Object.keys(a.buckets), ...Object.keys(b.buckets)])) {
+    const key = facet as AttributionFacet;
+    buckets[key] = addEach(a.buckets[key] ?? {}, b.buckets[key] ?? {}, addBucket);
+  }
+  return {
+    buckets,
+    highContextCostUsd: a.highContextCostUsd + b.highContextCostUsd,
+    apiDurationMs:
+      a.apiDurationMs === null && b.apiDurationMs === null
+        ? null
+        : (a.apiDurationMs ?? 0) + (b.apiDurationMs ?? 0),
+  };
+}
+
+/** A side with tokens or cost but no split would leave the summed split short of the sum. */
+function addBucket(x: AttributionBucket, y: AttributionBucket): AttributionBucket {
+  const tokensCovered = (s: AttributionBucket) => s.breakdown !== undefined || s.tokens === 0;
+  const breakdown =
+    tokensCovered(x) && tokensCovered(y)
+      ? addOptional(x.breakdown, y.breakdown, addFields)
+      : undefined;
+  const splitCoversCost = (s: AttributionBucket) => s.breakdownUsd !== undefined || s.costUsd === 0;
+  const breakdownUsd =
+    splitCoversCost(x) && splitCoversCost(y)
+      ? addOptional(x.breakdownUsd, y.breakdownUsd, addFields)
+      : undefined;
+  return {
+    costUsd: x.costUsd + y.costUsd,
+    tokens: x.tokens + y.tokens,
+    count: x.count + y.count,
+    durationMs: x.durationMs + y.durationMs,
+    ...(breakdown ? { breakdown } : {}),
+    ...(breakdownUsd ? { breakdownUsd } : {}),
+  };
+}
+
+type ScoreField = 'efficiencyScore' | 'efficiencyScoreSampleCount' | 'efficiencyScoreComponents';
+
+/**
+ * The sample-weighted average `EfficiencyScorer.seedFromPersisted()` would
+ * build, or null when either side cannot be weighted.
+ */
+function addEfficiencyScores(
+  a: FullSessionSummary,
+  b: FullSessionSummary,
+): Pick<FullSessionSummary, ScoreField> | null {
+  const [countA, countB] = [a.efficiencyScoreSampleCount ?? 0, b.efficiencyScoreSampleCount ?? 0];
+  const [partsA, partsB] = [a.efficiencyScoreComponents, b.efficiencyScoreComponents];
+  if (a.efficiencyScore === null || b.efficiencyScore === null || !partsA || !partsB) {
+    return null;
+  }
+  if (countA === 0 || countB === 0) return null;
+  const avg = (x: number, y: number): number => (x * countA + y * countB) / (countA + countB);
+  return {
+    efficiencyScore: avg(a.efficiencyScore, b.efficiencyScore),
+    efficiencyScoreSampleCount: countA + countB,
+    efficiencyScoreComponents: {
+      speed: avg(partsA.speed, partsB.speed),
+      correctness: avg(partsA.correctness, partsB.correctness),
+      autonomy: avg(partsA.autonomy, partsB.autonomy),
+      firstAttemptQuality: avg(partsA.firstAttemptQuality, partsB.firstAttemptQuality),
+    },
+  };
+}
+
+/**
+ * The rate is tests passed over tests run, rounded as `buildSessionSummary`
+ * rounds it, so those counts rebuild it when both files ran tests.
+ */
+function addedTaskSuccessRate(a: FullSessionSummary, b: FullSessionSummary): number | null {
+  if (a.testRunCount === 0 || b.testRunCount === 0) {
+    return weightedRate(a.taskSuccessRate, a.taskCount, b.taskSuccessRate, b.taskCount);
+  }
+  const rate = (a.testPassCount + b.testPassCount) / (a.testRunCount + b.testRunCount);
+  return Math.round(rate * 1000) / 1000;
+}
+
+function weightedRate(
+  rateA: number | null,
+  weightA: number,
+  rateB: number | null,
+  weightB: number,
+): number | null {
+  if (rateA === null || rateB === null) return rateA ?? rateB;
+  if (weightA + weightB === 0) return (rateA + rateB) / 2;
+  return (rateA * weightA + rateB * weightB) / (weightA + weightB);
+}
+
+/**
+ * What `total` holds beyond `part`, so that `addSummaries` of the two gives
+ * `total` back wherever `total` covers `part`. The rules clamp:
+ * - every count, cost and token total stops at zero, and a breakdown keeps only
+ *   `total`'s keys, so a part larger than the total leaves nothing, never less;
+ * - the exact share and the byte-estimate ledger subtract apart, and a total
+ *   saved before the ledger existed loses the part's estimates as exact cost;
+ * - rates and score means are taken out by weight and clamp to [0, 1], and
+ *   none is left once the part's weight reaches the total's;
+ * - the fields `addSummaries` takes from `mergeSummaries` stay `total`'s, since
+ *   that merge keeps the larger or newer side. The transcript message counts
+ *   are among them, as every writer reads the transcript whole;
+ * - the timeline drops the calls `part` holds, by toolUseId or, where an entry
+ *   has none, by `(timestamp, toolName)` as `mergeTimeline` dedupes them.
+ */
+export function subtractSummaries(
+  total: FullSessionSummary,
+  part: FullSessionSummary,
+): FullSessionSummary {
+  const ledger =
+    total.byteEstimates && part.byteEstimates
+      ? subtractLedgers(total.byteEstimates, part.byteEstimates)
+      : total.byteEstimates;
+  const exactT = exactTotalsOf(total);
+  const exactP = exactTotalsOf(
+    total.byteEstimates ? part : { ...part, exactTotals: undefined, byteEstimates: undefined },
+  );
+  const exactTotals: ExactTotals = {
+    costUsd: less(exactT.costUsd, exactP.costUsd),
+    inputTokens: less(exactT.inputTokens, exactP.inputTokens),
+    outputTokens: less(exactT.outputTokens, exactP.outputTokens),
+    costByDayUsd: subtractRecord(exactT.costByDayUsd, exactP.costByDayUsd),
+  };
+  const left: AddedFields = {
+    toolCallCount: less(total.toolCallCount, part.toolCallCount),
+    toolBreakdown: subtractRecord(total.toolBreakdown, part.toolBreakdown),
+    skillBreakdown: subtractRecord(total.skillBreakdown, part.skillBreakdown),
+    linesAdded: less(total.linesAdded, part.linesAdded),
+    linesRemoved: less(total.linesRemoved, part.linesRemoved),
+    bashCommandCount: less(total.bashCommandCount, part.bashCommandCount),
+    testRunCount: less(total.testRunCount, part.testRunCount),
+    testPassCount: less(total.testPassCount, part.testPassCount),
+    buildRunCount: less(total.buildRunCount, part.buildRunCount),
+    buildPassCount: less(total.buildPassCount, part.buildPassCount),
+    estimatedCostUsd:
+      total.estimatedCostUsd === null ? null : exactTotals.costUsd + (ledger?.costUsd ?? 0),
+    subagentCostUsd: less(total.subagentCostUsd, part.subagentCostUsd),
+    costByDayUsd:
+      total.costByDayUsd && addRecord(exactTotals.costByDayUsd, ledger?.costByDayUsd ?? {}),
+    subagentCostByDayUsd:
+      total.subagentCostByDayUsd &&
+      subtractRecord(total.subagentCostByDayUsd, part.subagentCostByDayUsd ?? {}),
+    ...subtractCallUsageParts(total, part),
+    byteEstimates: ledger,
+    exactTotals,
+    tokensInput: exactTotals.inputTokens + (ledger?.inputTokens ?? 0),
+    tokensOutput: exactTotals.outputTokens + (ledger?.outputTokens ?? 0),
+    tokensThinking: less(total.tokensThinking, part.tokensThinking),
+    tokensCacheRead: less(total.tokensCacheRead, part.tokensCacheRead),
+    tokensCacheCreation: less(total.tokensCacheCreation, part.tokensCacheCreation),
+    selfReportCount:
+      total.selfReportCount === undefined
+        ? undefined
+        : less(total.selfReportCount, part.selfReportCount ?? 0),
+    cacheSavingsUsd: less(total.cacheSavingsUsd, part.cacheSavingsUsd),
+    ...subtractEfficiencyScores(total, part),
+    antiPatterns: withoutEach(total.antiPatterns, part.antiPatterns),
+    taskCount: less(total.taskCount, part.taskCount),
+    taskSuccessRate: taskSuccessRateLeft(total, part),
+    toolSuccessRate: rateLeft(
+      total.toolSuccessRate,
+      total.toolCallCount,
+      part.toolSuccessRate,
+      part.toolCallCount,
+    ),
+    contextCompressions: less(total.contextCompressions, part.contextCompressions),
+    agentSpawns: less(total.agentSpawns, part.agentSpawns),
+    costByWorkflowRunId: subtractEach(
+      total.costByWorkflowRunId,
+      part.costByWorkflowRunId,
+      subtractRecord,
+    ),
+    modelBreakdown: subtractEach(total.modelBreakdown, part.modelBreakdown, subtractFields),
+    qualityProxy: subtractFields(total.qualityProxy, part.qualityProxy),
+    attribution:
+      total.attribution && part.attribution
+        ? subtractAttribution(total.attribution, part.attribution)
+        : total.attribution,
+  };
+  return { ...total, timeline: timelineWithout(total.timeline, part.timeline), ...left };
+}
+
+function less(a: number, b: number): number {
+  return Math.max(0, a - b);
+}
+
+function clampUnit(x: number): number {
+  return Math.min(1, Math.max(0, x));
+}
+
+function subtractEach<T>(
+  a: Readonly<Record<string, T>>,
+  b: Readonly<Record<string, T>>,
+  subtract: (x: T, y: T) => T,
+): Record<string, T> {
+  const out: Record<string, T> = {};
+  for (const [key, value] of Object.entries(a))
+    out[key] = key in b ? subtract(value, b[key]) : value;
+  return out;
+}
+
+function subtractFields<T extends { readonly [K in keyof T]: number }>(a: T, b: Partial<T>): T {
+  return subtractRecord(a as Record<string, number>, b as Record<string, number>) as T;
+}
+
+function withoutEach<T>(items: readonly T[], taken: readonly T[]): T[] {
+  const owed = new Map<string, number>();
+  for (const key of taken.map((t) => JSON.stringify(t))) owed.set(key, (owed.get(key) ?? 0) + 1);
+  return items.filter((item) => {
+    const key = JSON.stringify(item);
+    const n = owed.get(key) ?? 0;
+    owed.set(key, n - 1);
+    return n <= 0;
+  });
+}
+
+function timelineWithout(
+  entries: readonly ReplayTimelineEntry[] | undefined,
+  taken: readonly ReplayTimelineEntry[] | undefined,
+): ReplayTimelineEntry[] | undefined {
+  if (entries === undefined) return undefined;
+  const held = heldIn(taken ?? []);
+  return entries.filter((e) => !held(e));
+}
+
+export function subtractCallUsageParts(a: CallUsageParts, b: CallUsageParts): AddedCallUsage {
+  return {
+    unpricedByModel: a.unpricedByModel && subtractCallUsage(a.unpricedByModel, b.unpricedByModel),
+    estimatedByModel:
+      a.estimatedByModel && subtractCallUsage(a.estimatedByModel, b.estimatedByModel),
+    unpricedByDay:
+      a.unpricedByDay && combineCallUsageByDay(a.unpricedByDay, b.unpricedByDay, subtractCallUsage),
+    estimatedByDay:
+      a.estimatedByDay &&
+      combineCallUsageByDay(a.estimatedByDay, b.estimatedByDay, subtractCallUsage),
+  };
+}
+
+function subtractLedgers(a: ByteEstimateLedger, b: ByteEstimateLedger): ByteEstimateLedger {
+  return {
+    costUsd: less(a.costUsd, b.costUsd),
+    inputTokens: less(a.inputTokens, b.inputTokens),
+    outputTokens: less(a.outputTokens, b.outputTokens),
+    costByModel: subtractRecord(a.costByModel, b.costByModel),
+    costByDayUsd: subtractRecord(a.costByDayUsd, b.costByDayUsd),
+    ...subtractCallUsageParts(a, b),
+  };
+}
+
+function subtractAttribution(a: SessionAttribution, b: SessionAttribution): SessionAttribution {
+  const buckets: Partial<Record<AttributionFacet, Record<string, AttributionBucket>>> = {};
+  for (const facet of Object.keys(a.buckets) as AttributionFacet[]) {
+    buckets[facet] = subtractEach(a.buckets[facet] ?? {}, b.buckets[facet] ?? {}, subtractBucket);
+  }
+  return {
+    buckets,
+    highContextCostUsd: less(a.highContextCostUsd, b.highContextCostUsd),
+    apiDurationMs: a.apiDurationMs === null ? null : less(a.apiDurationMs, b.apiDurationMs ?? 0),
+  };
+}
+
+function subtractBucket(x: AttributionBucket, y: AttributionBucket): AttributionBucket {
+  const breakdown =
+    x.breakdown && (y.breakdown !== undefined || y.tokens === 0)
+      ? subtractFields(x.breakdown, y.breakdown ?? {})
+      : undefined;
+  const breakdownUsd =
+    x.breakdownUsd && (y.breakdownUsd !== undefined || y.costUsd === 0)
+      ? subtractFields(x.breakdownUsd, y.breakdownUsd ?? {})
+      : undefined;
+  return {
+    costUsd: less(x.costUsd, y.costUsd),
+    tokens: less(x.tokens, y.tokens),
+    count: less(x.count, y.count),
+    durationMs: less(x.durationMs, y.durationMs),
+    ...(breakdown ? { breakdown } : {}),
+    ...(breakdownUsd ? { breakdownUsd } : {}),
+  };
+}
+
+type Scores = { readonly [K in ScoreField]-?: FullSessionSummary[K] };
+
+function subtractEfficiencyScores(t: FullSessionSummary, p: FullSessionSummary): Scores {
+  const [countT, countP] = [t.efficiencyScoreSampleCount ?? 0, p.efficiencyScoreSampleCount ?? 0];
+  const [partsT, partsP] = [t.efficiencyScoreComponents, p.efficiencyScoreComponents];
+  const unweighable = countT === 0 || countP === 0 || !partsT || !partsP;
+  if (t.efficiencyScore === null || p.efficiencyScore === null || unweighable) {
+    return {
+      efficiencyScore: t.efficiencyScore,
+      efficiencyScoreSampleCount: t.efficiencyScoreSampleCount,
+      efficiencyScoreComponents: t.efficiencyScoreComponents,
+    };
+  }
+  if (countT <= countP) {
+    return {
+      efficiencyScore: null,
+      efficiencyScoreSampleCount: 0,
+      efficiencyScoreComponents: null,
+    };
+  }
+  const off = (x: number, y: number): number => unweigh(x, countT, y, countP);
+  return {
+    efficiencyScore: off(t.efficiencyScore, p.efficiencyScore),
+    efficiencyScoreSampleCount: countT - countP,
+    efficiencyScoreComponents: {
+      speed: off(partsT.speed, partsP.speed),
+      correctness: off(partsT.correctness, partsP.correctness),
+      autonomy: off(partsT.autonomy, partsP.autonomy),
+      firstAttemptQuality: off(partsT.firstAttemptQuality, partsP.firstAttemptQuality),
+    },
+  };
+}
+
+function rateLeft(
+  rateT: number | null,
+  weightT: number,
+  rateP: number | null,
+  weightP: number,
+): number | null {
+  if (rateT === null || rateP === null) return rateT;
+  return weightT > weightP ? unweigh(rateT, weightT, rateP, weightP) : null;
+}
+
+function unweigh(x: number, wT: number, y: number, wP: number): number {
+  return clampUnit((x * wT - y * wP) / (wT - wP));
+}
+
+function taskSuccessRateLeft(t: FullSessionSummary, p: FullSessionSummary): number | null {
+  const runs = less(t.testRunCount, p.testRunCount);
+  if (runs === 0 || p.testRunCount === 0) {
+    return rateLeft(t.taskSuccessRate, t.taskCount, p.taskSuccessRate, p.taskCount);
+  }
+  return clampUnit(Math.round((less(t.testPassCount, p.testPassCount) / runs) * 1000) / 1000);
+}
+
 export class SessionStore {
   private readonly sessionsDir: string;
 
@@ -921,7 +1591,7 @@ export class SessionStore {
   saveSession(
     summary: FullSessionSummary,
   ): { readonly previous: FullSessionSummary | null } | null {
-    if (!/^[A-Za-z0-9_-]{1,128}$/.test(summary.sessionId) || summary.sessionId === 'unknown') {
+    if (!isValidSessionId(summary.sessionId)) {
       logger.warn('Rejecting invalid sessionId for file path', { sessionId: summary.sessionId });
       return null;
     }
@@ -941,13 +1611,13 @@ export class SessionStore {
     // merged (inflated, since counters take the max) result to a NEW file
     // while leaving the OLD file on disk untouched — the session then
     // appeared twice in history with overlapping, double-counted totals.
-    const { existing: existingWithPath, filesRead } = this.loadSessionWithPath(summary.sessionId);
+    const { existing, filesRead } = this.loadSessionFiles(summary.sessionId);
 
     // Every MCP server process checkpoints every 30s, including windows that
     // never saw a tool call or a token. Writing those first-time files filled
     // history with model-less zero-activity rows that dragged down every
     // per-session average. An existing file is handled by the guard below.
-    if (!existingWithPath && !hasRecordedUsage(summary)) {
+    if (!existing && !hasRecordedUsage(summary)) {
       logger.debug('Skipping first write of a session with no recorded usage', {
         sessionId: summary.sessionId,
       });
@@ -966,8 +1636,7 @@ export class SessionStore {
     // non-empty one. A summary with cost or tokens but no tool calls, such as
     // a restarted dashboard's parent-only rollup, is not empty: it merges.
     let toWrite: FullSessionSummary = summary;
-    if (existingWithPath) {
-      const { summary: existing } = existingWithPath;
+    if (existing) {
       if (hasRecordedUsage(existing) && !hasRecordedUsage(summary)) {
         logger.warn('Refusing to overwrite recorded session with an empty summary', {
           sessionId: summary.sessionId,
@@ -984,6 +1653,13 @@ export class SessionStore {
       // modelBreakdown {} and a lower toolCallCount. Merge non-destructively
       // instead: counters take the max (they only ever grow, so max never
       // regresses and never double-counts overlapping views).
+      //
+      // `existing` combines every split file for this id, and every writer
+      // counts from that record: a resumed engine is seeded from it, and a
+      // rollup adds its own calls to its count. A writer that never read it,
+      // such as an older build, max-merges as it would into one file. It is
+      // not classified like a sibling file: a resumed timeline restarts empty
+      // and would look disjoint.
       toWrite = mergeSummaries(existing, summary);
     }
 
@@ -991,32 +1667,38 @@ export class SessionStore {
     // incoming write's own — mergeSummaries() takes Math.min() of the two,
     // so this is normally the existing file's own date; recomputing here
     // keeps the filename consistent with what's actually written.
-    const startDate = new Date(toWrite.startTime);
-    if (!isFinite(startDate.getTime())) {
-      throw new Error(`Invalid startTime for session ${toWrite.sessionId}: ${toWrite.startTime}`);
-    }
-    const date = startDate.toISOString().slice(0, 10);
-    const filename = `${date}_${toWrite.sessionId}.json`;
-    const filepath = resolve(this.sessionsDir, filename);
-    if (!filepath.startsWith(this.sessionsDir + sep)) {
-      throw new Error(`Session path escaped storage directory: ${filepath}`);
-    }
+    const filepath = this.indexPath(toWrite);
+    const content = JSON.stringify(toWrite, null, 2) + '\n';
+    return this.replaceIndex(toWrite.sessionId, filepath, content, filesRead)
+      ? { previous: existing }
+      : null;
+  }
 
+  /**
+   * Writes `content` to `filepath` and sets aside every other file in
+   * `filesRead`. Returns false, writing nothing, when an unparsed file at
+   * `filepath` changed since it was read or cannot be copied aside, or when
+   * the write fails.
+   */
+  private replaceIndex(
+    sessionId: string,
+    filepath: string,
+    content: string,
+    filesRead: readonly SessionFileRead[],
+  ): boolean {
+    const filename = basename(filepath);
     const unparsedFilesReplaced = filesRead.filter(
-      (file) =>
-        file.parsed.kind !== 'clean' &&
-        (file.filepath === filepath || file.filepath === existingWithPath?.filepath),
+      (file) => file.parsed.kind !== 'clean' && file.filepath === filepath,
     );
 
     // Write-then-rename so two processes saving the same session id can never
     // interleave bytes in the target file (the temp name does not end in .json,
     // so loaders never see it).
-    const content = JSON.stringify(toWrite, null, 2) + '\n';
     const tmpPath = `${filepath}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
     try {
       try {
         writeFileSync(tmpPath, content, { mode: 0o600 });
-        if (!unparsedFilesReplaced.every(copiedAsideUnchanged)) return null;
+        if (!unparsedFilesReplaced.every(copiedAsideUnchanged)) return false;
         renameIntoPlace(tmpPath, filepath, content);
       } finally {
         try {
@@ -1025,78 +1707,225 @@ export class SessionStore {
           // Renamed into place, or never written.
         }
       }
-      // The merge landed on a different filename than where the existing
-      // record lived (a date-rollover case) — remove the now-superseded
-      // file so the session isn't left duplicated across two files.
-      if (existingWithPath && existingWithPath.filepath !== filepath) {
+      // Every other file the record was combined from is now superseded. A
+      // file rewritten since it was read holds data this write lacks, so it
+      // stays for the next save to fold in. Superseded files are renamed, not
+      // deleted: the add-vs-max choice is a heuristic, and a `*.merged` copy
+      // (which loaders ignore) keeps those files' bytes. It cannot undo a wrong
+      // combine alone, because the earliest file is overwritten by the combined
+      // record and has no copy.
+      for (const file of filesRead) {
+        if (file.parsed.kind === 'unreadable' || file.filepath === filepath) continue;
         try {
-          unlinkSync(existingWithPath.filepath);
+          if (!readFileSync(file.filepath).equals(file.bytes)) continue;
+          renameSync(file.filepath, `${file.filepath}.${Date.now()}.merged`);
         } catch (err) {
-          logger.warn('Failed to remove superseded session file after merge', {
-            sessionId: toWrite.sessionId,
-            stalePath: existingWithPath.filepath,
+          logger.warn('Failed to set aside superseded session file after merge', {
+            sessionId,
+            stalePath: file.filepath,
             error: err instanceof Error ? err.message : String(err),
           });
         }
       }
-      logger.debug('Session saved', { sessionId: toWrite.sessionId, filename });
-      return { previous: existingWithPath?.summary ?? null };
+      logger.debug('Session saved', { sessionId, filename });
+      return true;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       logger.warn('Failed to save session file', {
-        sessionId: toWrite.sessionId,
+        sessionId,
         filename,
         error: message,
       });
-      return null;
+      return false;
     }
   }
 
-  loadSession(sessionId: string): FullSessionSummary | null {
-    return this.loadSessionWithPath(sessionId).existing?.summary ?? null;
+  /** One per process and producer. Each session it saves gets one file of its own. */
+  writer(producer: Producer): SessionWriter {
+    const id = newWriterId(producer);
+    return {
+      id,
+      save: (contribution) => this.saveContribution(id, contribution),
+      retire: (sessionId) => this.retireContribution(id, sessionId),
+    };
+  }
+
+  private saveContribution(writerId: string, contribution: WriterContribution): SaveResult {
+    const { sessionId } = contribution.summary;
+    if (!isValidSessionId(sessionId)) return { kind: 'skipped', reason: 'invalid-session-id' };
+    if (!hasRecordedUsage(contribution.summary) && !this.loadSession(sessionId)) {
+      return { kind: 'skipped', reason: 'no-recorded-usage' };
+    }
+    try {
+      const folded = this.project(sessionId, (dir) =>
+        writeAtomic(join(dir, `${writerId}.json`), writerFileBody(contribution)),
+      );
+      return { kind: 'saved', retracted: Boolean(folded?.retracted) };
+    } catch (err) {
+      const error = err instanceof Error ? err.message : String(err);
+      logger.warn('Failed to save a session writer file', { sessionId, error });
+      return { kind: 'failed', error };
+    }
+  }
+
+  private retireContribution(writerId: string, sessionId: string): void {
+    if (!isValidSessionId(sessionId)) return;
+    const own = join(this.sessionsDir, WRITERS_DIR, sessionId, `${writerId}.json`);
+    if (!existsSync(own)) return;
+    try {
+      this.project(sessionId, () => rmSync(own, { force: true }));
+    } catch (err) {
+      logger.warn('Failed to retire a session writer file', { sessionId, error: String(err) });
+    }
   }
 
   /**
-   * Like loadSession(), but also returns the file path it was loaded from — used by saveSession() to detect and clean up a stale file after a merge relocates a session to a different filename.
+   * Runs `writeOwn` between reading the session and rewriting its index. The
+   * index is read before the writer files: read the other way round, a writer
+   * an older build already folded into the index is missed, and its capture
+   * counts that writer twice. Each index file this design did not write is
+   * captured on its own before anything replaces it. Returns null when no
+   * writer file is left.
+   */
+  private project(sessionId: string, writeOwn: (dir: string) => void): WriterContribution | null {
+    const dir = join(this.sessionsDir, WRITERS_DIR, sessionId);
+    const reads = this.readIndexFiles(sessionId);
+    const before = readWriterFiles(this.sessionsDir, sessionId);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    for (const { bytes, parsed } of reads) {
+      if (parsed.kind === 'unreadable') continue;
+      for (const capture of captureLegacyIndex([parsed], before?.writers ?? [])) {
+        createOnce(join(dir, `${LEGACY_PREFIX}${sha16(bytes)}.json`), writerFileBody(capture));
+      }
+    }
+    writeOwn(dir);
+
+    const after = readWriterFiles(this.sessionsDir, sessionId);
+    if (!after) {
+      // Nothing was captured, so every index file read is a projection. One
+      // rewritten since is an older build's, and stays.
+      for (const read of reads) {
+        if (read.parsed.kind !== 'unreadable' && unchanged(read)) {
+          rmSync(read.filepath, { force: true });
+        }
+      }
+      // A writer that saved while the index was going has no index to list it.
+      return readWriterFiles(this.sessionsDir, sessionId)
+        ? this.project(sessionId, () => {})
+        : null;
+    }
+    // Every index file read is now a capture or a projection, so none is folded again.
+    const folded = foldSessionFiles([], after);
+    const projection = {
+      ...folded.summary,
+      contributions: { version: 1, writers: after.writers.length },
+    };
+    const content = JSON.stringify(projection, null, 2) + '\n';
+    if (!this.replaceIndex(sessionId, this.indexPath(folded.summary), content, reads)) {
+      throw new Error('The index was not rewritten');
+    }
+    return folded;
+  }
+
+  private indexPath({ sessionId, startTime }: FullSessionSummary): string {
+    const startDate = new Date(startTime);
+    if (!isFinite(startDate.getTime())) {
+      throw new Error(`Invalid startTime for session ${sessionId}: ${startTime}`);
+    }
+    const filepath = resolve(this.sessionsDir, `${formatDate(startDate)}_${sessionId}.json`);
+    if (!filepath.startsWith(this.sessionsDir + sep)) {
+      throw new Error(`Session path escaped storage directory: ${filepath}`);
+    }
+    return filepath;
+  }
+
+  loadSession(sessionId: string): FullSessionSummary | null {
+    return this.loadSessionFiles(sessionId).existing;
+  }
+
+  /**
+   * Like loadSession(), but also returns every file it read, so saveSession()
+   * can set aside the ones the combined record supersedes.
    *
    * An unreadable file is skipped rather than ending the search: returning null
    * there made saveSession() treat the session as new and start a fresh file
-   * on every later save. Sibling files for one id are not merged here,
-   * because files split that way hold disjoint activity that mergeSummaries'
-   * per-counter max would drop.
+   * on every later save.
    */
-  private loadSessionWithPath(sessionId: string): {
-    readonly existing: { readonly summary: FullSessionSummary; readonly filepath: string } | null;
+  private loadSessionFiles(sessionId: string): {
+    readonly existing: FullSessionSummary | null;
     readonly filesRead: readonly SessionFileRead[];
   } {
-    if (!existsSync(this.sessionsDir)) return { existing: null, filesRead: [] };
+    const filesRead = this.readIndexFiles(sessionId);
+    return { existing: this.combineWithWriterFiles(sessionId, filesRead), filesRead };
+  }
 
-    const names = readdirSync(this.sessionsDir)
-      .filter((file) => parseSessionFilename(file)?.sessionId === sessionId)
-      .sort();
-    const filesRead: SessionFileRead[] = [];
-    for (const file of names) {
-      const filepath = resolve(this.sessionsDir, file);
+  private readIndexFiles(sessionId: string): SessionFileRead[] {
+    if (!existsSync(this.sessionsDir)) return [];
+    const listFiles = () => this.listSessionFiles().filter((f) => f.sessionId === sessionId);
+    return this.readListedFiles(listFiles(), listFiles);
+  }
+
+  private combineWithWriterFiles(
+    sessionId: string,
+    reads: readonly SessionFileRead[],
+    hasWriterDir = true,
+    keep: (read: SessionFileRead) => boolean = () => true,
+  ): FullSessionSummary | null {
+    if (reads.length === 0) return null;
+    const parsed = (rs: readonly SessionFileRead[]) =>
+      rs.flatMap(({ parsed }) => (parsed.kind === 'unreadable' ? [] : [parsed]));
+    const files = hasWriterDir ? readWriterFiles(this.sessionsDir, sessionId) : null;
+    if (files) return foldSessionFiles(parsed(reads), files).summary;
+    const index = parsed(reads.filter(keep));
+    return index.length > 0 ? combineSessionFiles(index.map((f) => f.summary)) : null;
+  }
+
+  private listSessionFiles(): SessionFileInfo[] {
+    return readdirSync(this.sessionsDir)
+      .sort()
+      .flatMap((file) => parseSessionFilename(file) ?? []);
+  }
+
+  /**
+   * Reads the listed files. One that vanished after the listing was set aside
+   * by a concurrent save, and the file that save wrote holds its activity, so
+   * what was read so far must not be combined and saved over it. Reads a fresh
+   * listing instead. A listing that does not change names a file that can never
+   * be read, such as a dangling symlink, and that file is skipped.
+   */
+  private readListedFiles(
+    listed: readonly SessionFileInfo[],
+    relist: () => readonly SessionFileInfo[],
+  ): SessionFileRead[] {
+    const reads: SessionFileRead[] = [];
+    let vanished = false;
+    for (const { filename } of listed) {
+      const filepath = resolve(this.sessionsDir, filename);
       try {
         const bytes = readFileSync(filepath);
-        filesRead.push({
+        reads.push({
           filepath,
           bytes,
           parsed: parseSessionFile(bytes.toString('utf-8'), filepath),
         });
-      } catch {
-        logger.warn('Failed to read session file', { file });
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') vanished = true;
+        else logger.warn('Failed to read session file', { file: filename });
       }
     }
+    if (!vanished) return reads;
 
-    for (const { filepath, parsed } of filesRead) {
-      const summary = usableSummary(
-        parsed,
-        () => names.length - filesRead.filter((f) => f.parsed.kind === 'unreadable').length,
-      );
-      if (summary) return { existing: { summary, filepath }, filesRead };
+    const fresh = relist();
+    if (
+      fresh.length === listed.length &&
+      fresh.every((f, i) => f.filename === listed[i].filename)
+    ) {
+      logger.warn('Skipping a listed session file that cannot be found', {
+        sessionId: listed[0].sessionId,
+      });
+      return reads;
     }
-    return { existing: null, filesRead };
+    return this.readListedFiles(fresh, relist);
   }
 
   listSessions(options?: ListSessionsOptions): SessionFileInfo[] {
@@ -1105,13 +1934,7 @@ export class SessionStore {
     const sinceDate = options?.since ? formatDate(options.since) : null;
     const results: SessionFileInfo[] = [];
 
-    const names = readdirSync(this.sessionsDir);
-    const parsingFilesForId = parsingFileCounter(
-      this.sessionsDir,
-      names.flatMap((name) => parseSessionFilename(name) ?? []),
-    );
-
-    for (const file of names) {
+    for (const file of readdirSync(this.sessionsDir)) {
       if (!file.endsWith('.json')) continue;
 
       const parsed = parseSessionFilename(file);
@@ -1121,12 +1944,8 @@ export class SessionStore {
 
       if (options?.developer) {
         try {
-          const filepath = join(this.sessionsDir, file);
-          const summary = usableSummary(
-            parseSessionFile(readFileSync(filepath, 'utf-8'), filepath),
-            () => parsingFilesForId(parsed.sessionId),
-          );
-          if (!summary || summary.developer !== options.developer) continue;
+          const summary = readSessionFile(join(this.sessionsDir, file));
+          if (summary?.developer !== options.developer) continue;
         } catch {
           continue;
         }
@@ -1147,55 +1966,77 @@ export class SessionStore {
     const modifiedSinceMs = options?.includeModifiedSince?.getTime() ?? null;
     const results: FullSessionSummary[] = [];
 
-    const sessionFiles = readdirSync(this.sessionsDir).flatMap(
-      (file) => parseSessionFilename(file) ?? [],
-    );
-    const parsingFilesForId = parsingFileCounter(this.sessionsDir, sessionFiles);
-
-    for (const parsed of sessionFiles) {
-      const file = parsed.filename;
-      if (sinceDate && parsed.date < sinceDate) {
-        if (modifiedSinceMs === null) continue;
-        try {
-          if (statSync(join(this.sessionsDir, file)).mtimeMs < modifiedSinceMs) continue;
-        } catch {
-          continue;
-        }
-      }
-
+    const modifiedSince = (file: SessionFileInfo): boolean => {
+      if (modifiedSinceMs === null) return false;
       try {
-        const filepath = join(this.sessionsDir, file);
-        const session = usableSummary(
-          parseSessionFile(readFileSync(filepath, 'utf-8'), filepath),
-          () => parsingFilesForId(parsed.sessionId),
-        );
-        if (!session) continue;
-
-        // Synthetic session IDs (`local-*`, `proxy-*`, `pending-*`) are
-        // MCP-internal bookkeeping from --local / proxy modes, never a real
-        // Claude Code session. persistSession() in src/index.ts already
-        // refuses to write new ones; any that still exist on disk are stale
-        // artifacts from before that guard shipped. Filtering them here
-        // means every consumer of this loader (and of loadTodaySessions() /
-        // loadSessionsOverlappingToday(), which both delegate to it) gets
-        // clean data without re-implementing the same check.
-        if (isSyntheticSessionId(session.sessionId)) continue;
-
-        if (options?.developer && session.developer !== options.developer) continue;
-
-        results.push(session);
+        return statSync(join(this.sessionsDir, file.filename)).mtimeMs >= modifiedSinceMs;
       } catch {
-        logger.warn('Failed to read session file', { file });
+        return false;
       }
+    };
+
+    // For a session without writer files, a `since` load combines only the files
+    // in its window. Combining the whole id would either pull a long session's
+    // lifetime totals into a recent window or drop its recent activity because
+    // its first file is old. Sessions with writer files load whole, below.
+    const inWindow = (file: SessionFileInfo): boolean =>
+      !sinceDate || file.date >= sinceDate || modifiedSince(file);
+
+    const filesById = new Map<string, SessionFileInfo[]>();
+    for (const file of this.listSessionFiles()) {
+      const group = filesById.get(file.sessionId);
+      if (group) group.push(file);
+      else filesById.set(file.sessionId, [file]);
+    }
+
+    const writerDirs = new Set(listDirOrEmpty(join(this.sessionsDir, WRITERS_DIR)));
+    for (const [sessionId, files] of filesById) {
+      // Writer files hold the whole session, so the window and the developer
+      // filter only pick it, and a capture must see every index file it was
+      // taken from. Every index file is read before the writer files.
+      const whole = writerDirs.has(sessionId);
+      const wanted = (f: SessionFileInfo) => whole || inWindow(f);
+      const first = files.filter(wanted);
+      if (!first.some(inWindow)) continue;
+      const reads = this.readListedFiles(first, () =>
+        this.listSessionFiles().filter((f) => f.sessionId === sessionId && wanted(f)),
+      );
+      const picked = (read: SessionFileRead): boolean =>
+        inWindow(parseSessionFilename(basename(read.filepath))!) &&
+        (!options?.developer ||
+          (read.parsed.kind !== 'unreadable' &&
+            read.parsed.summary.developer === options.developer));
+      if (!reads.some(picked)) continue;
+      const session = this.combineWithWriterFiles(sessionId, reads, whole, picked);
+      if (!session) continue;
+
+      // Synthetic session IDs (`local-*`, `proxy-*`, `pending-*`) are
+      // MCP-internal bookkeeping from --local / proxy modes, never a real
+      // Claude Code session. persistSession() in src/index.ts already
+      // refuses to write new ones; any that still exist on disk are stale
+      // artifacts from before that guard shipped. Filtering them here
+      // means every consumer of this loader (and of loadTodaySessions() /
+      // loadSessionsOverlappingToday(), which both delegate to it) gets
+      // clean data without re-implementing the same check.
+      if (isSyntheticSessionId(session.sessionId)) continue;
+
+      results.push(session);
     }
 
     return results.sort((a, b) => a.startTime - b.startTime);
   }
 
+  /**
+   * Sessions that started since local midnight. File names carry the UTC date,
+   * so `loadAllSessions({ since })` only narrows to a day that may begin up to
+   * a day before the cutoff; the start time is what decides, so every
+   * timezone returns the same sessions.
+   */
   loadTodaySessions(): FullSessionSummary[] {
     const today = new Date();
     today.setHours(0, 0, 0, 0);
-    return this.loadAllSessions({ since: today });
+    const startOfToday = today.getTime();
+    return this.loadAllSessions({ since: today }).filter((s) => s.startTime >= startOfToday);
   }
 
   /**
@@ -1272,6 +2113,8 @@ export interface BuildSessionSummarySources {
   outcome?: string;
   platform?: string;
   instructionPromptHash?: string | null;
+  teamName?: string;
+  teammateName?: string;
   /**
    * Re-runs the agent attribution join on each tool call before the anti-pattern
    * and tool-selection analyses. By save time `SubagentWatcher` has tailed more
@@ -1362,7 +2205,55 @@ function buildAttribution(
   };
 }
 
+/** How a summary reads each tracker: with every seed it holds, or only this writer's own work. */
+interface TrackerReads {
+  readonly calls: (tracker: SessionTracker, metrics: SessionMetrics) => CallCounts;
+  readonly cost: (tracker: CostTracker) => CostMetrics;
+  readonly models: (tracker: ModelUsageTracker) => Readonly<Record<string, ModelBreakdownEntry>>;
+  readonly quality: (tracker: QualityProxyTracker) => QualityProxyRawCounts;
+  readonly efficiency: (scorer: EfficiencyScorer) => [EfficiencyScore | null, number];
+  readonly tasksCompleted: (detector: TaskDetector, metrics: TaskMetrics) => number;
+  readonly seededTasks: (metrics: TaskMetrics) => TaskSeedAggregate | null;
+}
+
+const HELD: TrackerReads = {
+  calls: (_, metrics) => metrics,
+  cost: (tracker) => tracker.getMetrics(),
+  models: (tracker) => tracker.getRawBreakdown(),
+  quality: (tracker) => tracker.getRawCounts(),
+  efficiency: (scorer) => [scorer.getSessionAverage(), scorer.getSessionSampleCount()],
+  tasksCompleted: (_, metrics) => metrics.totalTasksCompleted,
+  seededTasks: (metrics) => metrics.seededAggregate,
+};
+
+const OWN: TrackerReads = {
+  calls: (tracker) => tracker.getOwnCallCounts(),
+  cost: (tracker) => tracker.getOwnMetrics(),
+  models: (tracker) => tracker.getOwnRawBreakdown(),
+  quality: (tracker) => tracker.getOwnRawCounts(),
+  efficiency: (scorer) => [scorer.getOwnSessionAverage(), scorer.getScores().length],
+  tasksCompleted: (detector) => detector.getOwnTasksCompleted(),
+  seededTasks: () => null,
+};
+
 export function buildSessionSummary(sources: BuildSessionSummarySources): FullSessionSummary {
+  return summaryOf(sources, HELD);
+}
+
+/**
+ * This writer's own share of the session, which is `buildSessionSummary`
+ * without any seed. Its start is the session tracker's own: a capture judges
+ * whether an older build's file may hold this writer by that start, and the
+ * session's saved start would lie in every such file's span.
+ */
+export function buildContribution(sources: BuildSessionSummarySources): WriterContribution {
+  return {
+    summary: summaryOf(sources, OWN),
+    retracted: sources.costTracker?.hasRetractedEstimates() ?? false,
+  };
+}
+
+function summaryOf(sources: BuildSessionSummarySources, reads: TrackerReads): FullSessionSummary {
   const {
     sessionTracker,
     costTracker,
@@ -1374,7 +2265,8 @@ export function buildSessionSummary(sources: BuildSessionSummarySources): FullSe
   } = sources;
 
   const sessionMetrics = sessionTracker.getMetrics();
-  const costMetrics = costTracker?.getMetrics() ?? null;
+  const calls = reads.calls(sessionTracker, sessionMetrics);
+  const costMetrics = costTracker ? reads.cost(costTracker) : null;
   const turnAttributionMetrics = sources.turnCostAttributor?.getMetrics() ?? null;
   const attribution =
     sources.costTracker || sources.turnCostAttributor
@@ -1416,16 +2308,17 @@ export function buildSessionSummary(sources: BuildSessionSummarySources): FullSe
     // Fold in pre-restart totals recovered by TaskDetector.seedFromPersisted()
     // — see TaskMetrics.seededAggregate's doc comment for why these can't be
     // represented as a synthetic entry in completedTasks above.
-    if (taskMetrics.seededAggregate) {
-      for (const f of taskMetrics.seededAggregate.filesRead) allFilesRead.add(f);
-      for (const f of taskMetrics.seededAggregate.filesModified) allFilesModified.add(f);
-      totalLinesAdded += taskMetrics.seededAggregate.linesAdded;
-      totalLinesRemoved += taskMetrics.seededAggregate.linesRemoved;
-      totalTestsRun += taskMetrics.seededAggregate.testsRun;
-      totalTestsPassed += taskMetrics.seededAggregate.testsPassed;
-      totalBuildsRun += taskMetrics.seededAggregate.buildRun;
-      totalBuildsPassed += taskMetrics.seededAggregate.buildPassed;
-      totalAgentSpawns += taskMetrics.seededAggregate.agentSpawns;
+    const seeded = reads.seededTasks(taskMetrics);
+    if (seeded) {
+      for (const f of seeded.filesRead) allFilesRead.add(f);
+      for (const f of seeded.filesModified) allFilesModified.add(f);
+      totalLinesAdded += seeded.linesAdded;
+      totalLinesRemoved += seeded.linesRemoved;
+      totalTestsRun += seeded.testsRun;
+      totalTestsPassed += seeded.testsPassed;
+      totalBuildsRun += seeded.buildRun;
+      totalBuildsPassed += seeded.buildPassed;
+      totalAgentSpawns += seeded.agentSpawns;
     }
   }
 
@@ -1449,7 +2342,9 @@ export function buildSessionSummary(sources: BuildSessionSummarySources): FullSe
       : null;
 
   // Efficiency score
-  const efficiencyAvg = efficiencyScorer?.getSessionAverage() ?? null;
+  const [efficiencyAvg, efficiencySamples] = efficiencyScorer
+    ? reads.efficiency(efficiencyScorer)
+    : [null, 0];
 
   // Task success rate: ratio of test passes to test runs across all tasks
   const taskSuccessRate =
@@ -1472,6 +2367,7 @@ export function buildSessionSummary(sources: BuildSessionSummarySources): FullSe
     skillName: tc.toolName === 'Skill' && tc.skillName ? tc.skillName : undefined,
     agentType: tc.toolName === 'Agent' && tc.agentType ? tc.agentType : undefined,
     createdPrNumber: tc.createdPrNumber,
+    createdPrRepo: parsePrRepo(tc.createdPrRepo),
     mcpPrNumber: tc.mcpPrNumber,
     mcpPrRepo: tc.mcpPrRepo,
     runInBackground: tc.runInBackground === true || undefined,
@@ -1496,10 +2392,10 @@ export function buildSessionSummary(sources: BuildSessionSummarySources): FullSe
     // Recalculate durationMs from wall-clock times rather than trusting the
     // tracker's accumulated value, which can lag if polling is infrequent.
     durationMs: now - sessionMetrics.sessionStartTime,
-    toolCallCount: sessionMetrics.toolCallCount,
+    toolCallCount: calls.toolCallCount,
     developer,
     model: costMetrics?.model ?? null,
-    toolBreakdown: { ...sessionMetrics.toolCallCountByTool },
+    toolBreakdown: { ...calls.toolCallCountByTool },
     skillBreakdown: skillInvocationCounts(
       sources.turnCostAttributor?.getMetrics(sessionMetrics.sessionId),
     ),
@@ -1507,7 +2403,7 @@ export function buildSessionSummary(sources: BuildSessionSummarySources): FullSe
     filesModified: [...allFilesModified].sort().map((f) => redactSensitive(f)),
     linesAdded: totalLinesAdded,
     linesRemoved: totalLinesRemoved,
-    bashCommandCount: sessionMetrics.bashCommandsRun,
+    bashCommandCount: calls.bashCommandsRun,
     testRunCount: totalTestsRun,
     testPassCount: totalTestsPassed,
     buildRunCount: totalBuildsRun,
@@ -1562,12 +2458,14 @@ export function buildSessionSummary(sources: BuildSessionSummarySources): FullSe
     tokensCacheCreation: costMetrics?.totalCacheCreationTokens ?? 0,
     cacheSavingsUsd: costMetrics?.totalCacheSavingsUsd ?? 0,
     efficiencyScore: efficiencyAvg?.score ?? null,
-    efficiencyScoreSampleCount: efficiencyScorer?.getSessionSampleCount() ?? 0,
+    efficiencyScoreSampleCount: efficiencySamples,
     efficiencyScoreComponents: efficiencyAvg?.components ?? null,
     antiPatterns,
-    taskCount: (taskMetrics?.totalTasksCompleted ?? 0) + (taskMetrics?.currentTaskActive ? 1 : 0),
+    taskCount:
+      (taskDetector && taskMetrics ? reads.tasksCompleted(taskDetector, taskMetrics) : 0) +
+      (taskMetrics?.currentTaskActive ? 1 : 0),
     taskSuccessRate,
-    toolSuccessRate: sessionMetrics.toolSuccessRate,
+    toolSuccessRate: calls.toolSuccessRate,
     contextCompressions: 0,
     agentSpawns: totalAgentSpawns,
     userMessages: transcriptMessageMetrics?.userMessages ?? 0,
@@ -1576,11 +2474,15 @@ export function buildSessionSummary(sources: BuildSessionSummarySources): FullSe
     outcome: sources.outcome ?? 'completed',
     platform: sources.platform,
     instructionPromptHash: sources.instructionPromptHash ?? null,
+    ...(sources.teamName !== undefined && { teamName: sources.teamName }),
+    ...(sources.teammateName !== undefined && { teammateName: sources.teammateName }),
     timeline: timeline.length > 0 ? timeline : undefined,
     toolSelectionMetrics: toolSelectionResult,
-    modelBreakdown: sources.modelUsageTracker?.getRawBreakdown() ?? {},
+    modelBreakdown: sources.modelUsageTracker ? reads.models(sources.modelUsageTracker) : {},
     costByWorkflowRunId: costMetrics?.costByWorkflowRunId ?? {},
-    qualityProxy: sources.qualityProxyTracker?.getRawCounts() ?? ZERO_QUALITY_PROXY_COUNTS,
+    qualityProxy: sources.qualityProxyTracker
+      ? reads.quality(sources.qualityProxyTracker)
+      : ZERO_QUALITY_PROXY_COUNTS,
     attribution,
   };
 }
@@ -1616,6 +2518,15 @@ export function sessionSummaryToDriftRecord(
 // Helpers
 // ---------------------------------------------------------------------------
 
+function isValidSessionId(sessionId: string): boolean {
+  return /^[A-Za-z0-9_-]{1,128}$/.test(sessionId) && sessionId !== 'unknown';
+}
+
+/** Names a capture by the index file it was taken from, so two writers make one file. */
+function sha16(bytes: Buffer): string {
+  return createHash('sha256').update(bytes).digest('hex').slice(0, 16);
+}
+
 function formatDate(date: Date): string {
   return date.toISOString().slice(0, 10);
 }
@@ -1628,7 +2539,7 @@ function formatDate(date: Date): string {
  * runtime guard stays exactly as defensive as before (a legacy on-disk file
  * from an older build may not match this shape).
  */
-interface SerializedFullSessionSummary {
+export interface SerializedFullSessionSummary {
   readonly sessionId?: unknown;
   readonly sessionName?: unknown;
   readonly sessionNameSource?: unknown;
@@ -1685,6 +2596,8 @@ interface SerializedFullSessionSummary {
   readonly observerCompletedAt?: unknown;
   readonly platform?: unknown;
   readonly instructionPromptHash?: unknown;
+  readonly teamName?: unknown;
+  readonly teammateName?: unknown;
   readonly timeline?: Array<Record<string, unknown>>;
   readonly toolSelectionMetrics?: unknown;
   readonly modelBreakdown?: Record<string, unknown>;
@@ -2131,6 +3044,8 @@ export function deserializeFullSessionSummary(
     platform: typeof obj.platform === 'string' ? obj.platform : undefined,
     instructionPromptHash:
       typeof obj.instructionPromptHash === 'string' ? obj.instructionPromptHash : null,
+    ...(typeof obj.teamName === 'string' && { teamName: obj.teamName }),
+    ...(typeof obj.teammateName === 'string' && { teammateName: obj.teammateName }),
     timeline: Array.isArray(obj.timeline)
       ? obj.timeline
           .filter(
@@ -2159,6 +3074,7 @@ export function deserializeFullSessionSummary(
               typeof e.createdPrNumber === 'string' && /^\d{1,9}$/.test(e.createdPrNumber)
                 ? e.createdPrNumber
                 : undefined,
+            createdPrRepo: parsePrRepo(e.createdPrRepo),
             mcpPrNumber:
               typeof e.mcpPrNumber === 'string' && /^\d{1,9}$/.test(e.mcpPrNumber)
                 ? e.mcpPrNumber
@@ -2179,8 +3095,7 @@ export function deserializeFullSessionSummary(
 }
 
 type ParsedSessionFile =
-  | { readonly kind: 'clean' | 'recovered'; readonly summary: FullSessionSummary }
-  | { readonly kind: 'unreadable' };
+  ({ readonly kind: 'clean' | 'recovered' } & IndexFile) | { readonly kind: 'unreadable' };
 
 interface SessionFileRead {
   readonly filepath: string;
@@ -2190,82 +3105,39 @@ interface SessionFileRead {
 
 const warnedKeys = new Set<string>();
 
-function warnOnce(key: string, message: string, data: Record<string, unknown>): void {
+export function warnOnce(key: string, message: string, data: Record<string, unknown>): void {
   if (warnedKeys.has(key)) return;
   warnedKeys.add(key);
   logger.warn(message, data);
 }
 
 function parseSessionFile(raw: string, filepath: string): ParsedSessionFile {
-  const summary = parseSummary(raw);
-  if (summary) return { kind: 'clean', summary };
+  const clean = parseDocument(raw);
+  if (clean) return { kind: 'clean', ...clean };
 
   const first = firstTopLevelJsonDocument(raw);
-  const recovered = first === null ? null : parseSummary(first);
+  const recovered = first === null ? null : parseDocument(first);
   const file = basename(filepath);
   if (recovered) {
     warnOnce(`recovered:${filepath}`, 'Recovered first JSON document from corrupt session file', {
       file,
     });
-    return { kind: 'recovered', summary: recovered };
+    return { kind: 'recovered', ...recovered };
   }
   warnOnce(`unreadable:${filepath}`, 'Failed to deserialize session file', { file });
   return { kind: 'unreadable' };
 }
 
-/**
- * A recovered document is used only when its file is the only one of its id
- * that parses. Beside a parsing sibling it may repeat activity the sibling
- * already holds, so adding the two could double count. It stays unread there,
- * as it was before recovery existed, until a session's split files are
- * combined. A sibling that parses as unreadable holds nothing to double count,
- * so it does not hide the recovered file. A sibling that cannot be read at all
- * might hold anything, so it counts as parsing. The count includes the file
- * itself and is only asked for when the file is recovered.
- */
-function usableSummary(
-  parsed: ParsedSessionFile,
-  parsingFilesForId: () => number,
-): FullSessionSummary | null {
-  if (parsed.kind === 'unreadable') return null;
-  return parsed.kind === 'clean' || parsingFilesForId() === 1 ? parsed.summary : null;
-}
-
-/**
- * Counts, per session id, the files that parse as clean or recovered. A file
- * that cannot be read at all might hold anything, so it counts as parsing.
- * Reads an id's files once, on first ask.
- */
-function parsingFileCounter(
-  sessionsDir: string,
-  files: readonly SessionFileInfo[],
-): (sessionId: string) => number {
-  const filenamesById = new Map<string, string[]>();
-  for (const { sessionId, filename } of files) {
-    filenamesById.set(sessionId, [...(filenamesById.get(sessionId) ?? []), filename]);
-  }
-  const counts = new Map<string, number>();
-  return (sessionId) => {
-    const known = counts.get(sessionId);
-    if (known !== undefined) return known;
-    const count = (filenamesById.get(sessionId) ?? []).filter((filename) => {
-      const filepath = join(sessionsDir, filename);
-      try {
-        return parseSessionFile(readFileSync(filepath, 'utf-8'), filepath).kind !== 'unreadable';
-      } catch {
-        return true;
-      }
-    }).length;
-    counts.set(sessionId, count);
-    return count;
-  };
+function readSessionFile(filepath: string): FullSessionSummary | null {
+  const parsed = parseSessionFile(readFileSync(filepath, 'utf-8'), filepath);
+  return parsed.kind === 'unreadable' ? null : parsed.summary;
 }
 
 /**
  * Parse a raw session JSON string and extract known fields. Delegates field
  * extraction to `deserializeFullSessionSummary` to avoid duplication.
  */
-function parseSummary(raw: string): FullSessionSummary | null {
+function parseDocument(raw: string): IndexFile | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -2273,7 +3145,19 @@ function parseSummary(raw: string): FullSessionSummary | null {
     return null;
   }
   if (typeof parsed !== 'object' || parsed === null) return null;
-  return deserializeFullSessionSummary(parsed as SerializedFullSessionSummary);
+  const { contributions } = parsed as { contributions?: unknown };
+  return {
+    summary: deserializeFullSessionSummary(parsed as SerializedFullSessionSummary),
+    isProjection: typeof contributions === 'object' && contributions !== null,
+  };
+}
+
+function unchanged({ filepath, bytes }: SessionFileRead): boolean {
+  try {
+    return readFileSync(filepath).equals(bytes);
+  } catch {
+    return false;
+  }
 }
 
 function copiedAsideUnchanged(file: SessionFileRead): boolean {
@@ -2313,42 +3197,6 @@ function hasCorruptCopy(file: SessionFileRead): boolean {
   });
 }
 
-const RENAME_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
-const RENAME_BACKOFF_MS = [10, 20, 40, 80];
-const SLEEP_CELL = new Int32Array(new SharedArrayBuffer(4));
-
-/**
- * Windows refuses to rename over a file another process has open, which
- * antivirus scanners do briefly after each write. Retry with backoff, then
- * write the target directly so saves never silently stop.
- */
-function renameIntoPlace(tmpPath: string, filepath: string, content: string): void {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      renameSync(tmpPath, filepath);
-      return;
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code ?? '';
-      if (!RENAME_RETRY_CODES.has(code)) throw err;
-      if (process.platform !== 'win32' || attempt === RENAME_BACKOFF_MS.length) break;
-      Atomics.wait(SLEEP_CELL, 0, 0, RENAME_BACKOFF_MS[attempt]);
-    }
-  }
-  try {
-    writeFileSync(filepath, content, { mode: 0o600 });
-  } catch (err) {
-    warnOnce(
-      `rename-failed:${filepath}`,
-      'Could not rename session file into place and the direct write failed too',
-      { file: basename(filepath), error: err instanceof Error ? err.message : String(err) },
-    );
-    throw err;
-  }
-  warnOnce(`rename:${filepath}`, 'Could not rename session file into place; wrote it directly', {
-    file: basename(filepath),
-  });
-}
-
 /** Returns the leading `{...}` of `raw` (string- and escape-aware), or null if it never closes. */
 function firstTopLevelJsonDocument(raw: string): string | null {
   const start = raw.search(/\S/);
@@ -2371,7 +3219,7 @@ function firstTopLevelJsonDocument(raw: string): string | null {
   return null;
 }
 
-function parseSessionFilename(filename: string): SessionFileInfo | null {
+export function parseSessionFilename(filename: string): SessionFileInfo | null {
   // Expected format: YYYY-MM-DD_sessionId.json
   const match = filename.match(/^(\d{4}-\d{2}-\d{2})_(.+)\.json$/);
   if (!match) return null;

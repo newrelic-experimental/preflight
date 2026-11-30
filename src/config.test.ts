@@ -13,6 +13,7 @@ import {
   validateConfigFile,
   resolveCompanionMode,
   findReceiverDoubleCount,
+  resolveStartupLogLevel,
 } from './config.js';
 import type { CompanionModeSource, McpServerConfig } from './config.js';
 
@@ -38,6 +39,7 @@ beforeEach(() => {
   delete process.env.NEW_RELIC_AI_MCP_BUFFER_PATH;
   delete process.env.NEW_RELIC_AI_MCP_PORT;
   delete process.env.NEW_RELIC_AI_MCP_LOG_LEVEL;
+  delete process.env.NEW_RELIC_AI_LOG_LEVEL;
   delete process.env.NEW_RELIC_AI_MCP_HARVEST_EVENTS_MS;
   delete process.env.NEW_RELIC_AI_MCP_HARVEST_METRICS_MS;
   delete process.env.NEW_RELIC_HOST;
@@ -222,6 +224,37 @@ describe('loadMcpConfig()', () => {
     });
     expect(config.port).toBe(7777);
     expect(config.logLevel).toBe('error');
+  });
+
+  it('uses NEW_RELIC_AI_LOG_LEVEL when no flag or NEW_RELIC_AI_MCP_LOG_LEVEL is set', () => {
+    process.env.NEW_RELIC_LICENSE_KEY = 'test-key';
+    process.env.NEW_RELIC_ACCOUNT_ID = '12345';
+    process.env.NEW_RELIC_AI_LOG_LEVEL = 'error';
+    const configPath = writeConfigFile({ logLevel: 'warn' });
+
+    const config = loadMcpConfig({ config: configPath });
+    expect(config.logLevel).toBe('error');
+  });
+
+  it('prefers NEW_RELIC_AI_MCP_LOG_LEVEL over NEW_RELIC_AI_LOG_LEVEL', () => {
+    process.env.NEW_RELIC_LICENSE_KEY = 'test-key';
+    process.env.NEW_RELIC_ACCOUNT_ID = '12345';
+    process.env.NEW_RELIC_AI_MCP_LOG_LEVEL = 'debug';
+    process.env.NEW_RELIC_AI_LOG_LEVEL = 'error';
+    const configPath = writeConfigFile({});
+
+    const config = loadMcpConfig({ config: configPath });
+    expect(config.logLevel).toBe('debug');
+  });
+
+  it('uses the config file logLevel only when no flag or environment variable sets it', () => {
+    process.env.NEW_RELIC_LICENSE_KEY = 'test-key';
+    process.env.NEW_RELIC_ACCOUNT_ID = '12345';
+    const configPath = writeConfigFile({ logLevel: 'warn' });
+    expect(loadMcpConfig({ config: configPath }).logLevel).toBe('warn');
+
+    process.env.NEW_RELIC_AI_MCP_LOG_LEVEL = 'debug';
+    expect(loadMcpConfig({ config: configPath }).logLevel).toBe('debug');
   });
 
   it('uses correct default values', () => {
@@ -700,6 +733,37 @@ describe('loadMcpConfig()', () => {
     process.env.NEW_RELIC_AI_PRICING_REFRESH = 'true';
     const config = loadMcpConfig({ config: writeConfigFile({ pricingRefresh: true }) });
     expect(config.pricingRefresh).toBe(false);
+  });
+
+  it('experimentalArtifacts defaults to false', () => {
+    process.env.NEW_RELIC_LICENSE_KEY = 'test-key';
+    process.env.NEW_RELIC_ACCOUNT_ID = '12345';
+    const config = loadMcpConfig({ config: writeConfigFile({}) });
+    expect(config.experimentalArtifacts).toBe(false);
+  });
+
+  it('experimentalArtifacts env var true enables it', () => {
+    process.env.NEW_RELIC_LICENSE_KEY = 'test-key';
+    process.env.NEW_RELIC_ACCOUNT_ID = '12345';
+    process.env.NEW_RELIC_AI_EXPERIMENTAL_ARTIFACTS = 'true';
+    const config = loadMcpConfig({ config: writeConfigFile({}) });
+    expect(config.experimentalArtifacts).toBe(true);
+  });
+
+  it('experimentalArtifacts config-file key enables it', () => {
+    process.env.NEW_RELIC_LICENSE_KEY = 'test-key';
+    process.env.NEW_RELIC_ACCOUNT_ID = '12345';
+    const config = loadMcpConfig({ config: writeConfigFile({ experimentalArtifacts: true }) });
+    expect(config.experimentalArtifacts).toBe(true);
+  });
+
+  it('highSecurity forces experimentalArtifacts off even when env var and file say true', () => {
+    process.env.NEW_RELIC_LICENSE_KEY = 'test-key';
+    process.env.NEW_RELIC_ACCOUNT_ID = '12345';
+    process.env.NEW_RELIC_AI_HIGH_SECURITY = 'true';
+    process.env.NEW_RELIC_AI_EXPERIMENTAL_ARTIFACTS = 'true';
+    const config = loadMcpConfig({ config: writeConfigFile({ experimentalArtifacts: true }) });
+    expect(config.experimentalArtifacts).toBe(false);
   });
 
   it('highSecurity=true set via env var', () => {
@@ -3250,6 +3314,47 @@ describe('resolveCompanionMode()', () => {
   });
 });
 
+describe('resolveStartupLogLevel()', () => {
+  it('prefers the CLI level over every environment variable and the config file', () => {
+    process.env.NEW_RELIC_AI_MCP_LOG_LEVEL = 'debug';
+    process.env.NEW_RELIC_AI_LOG_LEVEL = 'error';
+    const configPath = writeConfigFile({ logLevel: 'info' });
+    expect(resolveStartupLogLevel('warn', configPath)).toBe('warn');
+  });
+
+  it('prefers NEW_RELIC_AI_MCP_LOG_LEVEL, then NEW_RELIC_AI_LOG_LEVEL, then the config file', () => {
+    const configPath = writeConfigFile({ logLevel: 'info' });
+    process.env.NEW_RELIC_AI_LOG_LEVEL = 'error';
+    process.env.NEW_RELIC_AI_MCP_LOG_LEVEL = 'debug';
+    expect(resolveStartupLogLevel(undefined, configPath)).toBe('debug');
+    delete process.env.NEW_RELIC_AI_MCP_LOG_LEVEL;
+    expect(resolveStartupLogLevel(undefined, configPath)).toBe('error');
+    delete process.env.NEW_RELIC_AI_LOG_LEVEL;
+    expect(resolveStartupLogLevel(undefined, configPath)).toBe('info');
+  });
+
+  it('reads logLevel from the config file when no flag or variable sets it', () => {
+    expect(resolveStartupLogLevel(undefined, writeConfigFile({ logLevel: 'warn' }))).toBe('warn');
+  });
+
+  it('ignores an invalid environment value and falls through to the next source', () => {
+    process.env.NEW_RELIC_AI_MCP_LOG_LEVEL = 'verbose';
+    process.env.NEW_RELIC_AI_LOG_LEVEL = 'Error';
+    expect(resolveStartupLogLevel(undefined, writeConfigFile({ logLevel: 'warn' }))).toBe('error');
+    process.env.NEW_RELIC_AI_LOG_LEVEL = 'loud';
+    expect(resolveStartupLogLevel(undefined, writeConfigFile({ logLevel: 'warn' }))).toBe('warn');
+  });
+
+  it('treats a config file that fails to load as empty instead of throwing', () => {
+    const configPath = resolve(tmpDir, 'broken.json');
+    writeFileSync(configPath, '{ not json');
+    process.env.NEW_RELIC_AI_LOG_LEVEL = 'error';
+    expect(resolveStartupLogLevel(undefined, configPath)).toBe('error');
+    delete process.env.NEW_RELIC_AI_LOG_LEVEL;
+    expect(resolveStartupLogLevel(undefined, configPath)).toBe('info');
+  });
+});
+
 describe('redactSensitive() — secrets passed as command arguments', () => {
   const AWS_SECRET = 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY';
 
@@ -3388,6 +3493,7 @@ describe('redactSensitive() — secrets passed as command arguments', () => {
   ])('a %s argument right after a letter or digit', (_rule, before, argument) => {
     it.each([
       ['a JSON-escaped line break', JSON.stringify({ command: `${before}\n${argument}` })],
+      ['a JSON-escaped line continuation', JSON.stringify({ command: `${before}\\\n${argument}` })],
       ['a JSON-escaped tab', JSON.stringify({ command: `${before}\t${argument}` })],
       ['a JSON \\u escape', JSON.stringify({ command: `${before}\u0007${argument}` })],
       ['an ANSI colour code', `${before} \u001b[32m${argument}`],
@@ -3403,6 +3509,7 @@ describe('redactSensitive() — secrets passed as command arguments', () => {
     ['repeated quoted mysql -p flags', `mysql${' " -p'.repeat(209_000)}`],
     ['a mysql -e quote that never closes', `mysql -e "${'x -p '.repeat(209_000)}`],
     ['repeated line continuations', `mysql${' \\\n -p'.repeat(150_000)}`],
+    ['one word of glued line continuations', `mysql x${'\\\n'.repeat(400_000)}n`],
     ['repeated unclosed --token quotes', '--token "'.repeat(116_000)],
     ['a chain of hyphenated flag words', '--a-'.repeat(262_000)],
     ['repeated unclosed escaped header quotes', '-H \\"Api-Key: '.repeat(75_000)],

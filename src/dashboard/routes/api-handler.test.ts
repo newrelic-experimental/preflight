@@ -234,6 +234,83 @@ describe('api-handler GET /api/sessions', () => {
     expect(ids).toEqual(['chat-only', 'tools']);
   });
 
+  describe('ids filter', () => {
+    const makeHandler = () => {
+      const fakeSessions = Array.from({ length: 120 }, (_v, i) => ({
+        sessionId: `sess-${i}`,
+        toolCallCount: i + 1,
+      }));
+      return createApiHandler({
+        sessionStore: {
+          loadTodaySessions: () => [],
+          listSessions: () => fakeSessions,
+          loadSession: () => null,
+        } as unknown as Parameters<typeof createApiHandler>[0]['sessionStore'],
+      });
+    };
+
+    it('returns a session outside the newest page when requested by id', async () => {
+      const req = { method: 'GET', url: '/api/sessions?ids=sess-0' } as IncomingMessage;
+      const { res, body } = fakeRes();
+      await makeHandler()(req, res);
+      const result = JSON.parse(body()) as Array<{ sessionId: string }>;
+      expect(result.map((s) => s.sessionId)).toEqual(['sess-0']);
+    });
+
+    it('returns every requested session even past the default limit of 50', async () => {
+      const ids = Array.from({ length: 80 }, (_v, i) => `sess-${i}`);
+      const req = { method: 'GET', url: `/api/sessions?ids=${ids.join(',')}` } as IncomingMessage;
+      const { res, body } = fakeRes();
+      await makeHandler()(req, res);
+      const result = JSON.parse(body()) as Array<{ sessionId: string }>;
+      expect(result).toHaveLength(80);
+    });
+
+    it('returns an empty list for an unknown id', async () => {
+      const req = { method: 'GET', url: '/api/sessions?ids=nope' } as IncomingMessage;
+      const { res, body } = fakeRes();
+      await makeHandler()(req, res);
+      expect(JSON.parse(body())).toEqual([]);
+    });
+
+    const makeLiveHandler = () =>
+      createApiHandler({
+        sessionStore: {
+          loadTodaySessions: () => [],
+          listSessions: () => [{ sessionId: 'sess-0', toolCallCount: 1 }],
+          loadSession: () => null,
+        } as unknown as Parameters<typeof createApiHandler>[0]['sessionStore'],
+        sessionTracker: {
+          getMetrics: () => ({
+            sessionId: 'live-session',
+            sessionName: null,
+            sessionStartTime: 1000,
+            sessionDurationMs: 500,
+            toolCallCount: 3,
+          }),
+        } as unknown as Parameters<typeof createApiHandler>[0]['sessionTracker'],
+      });
+
+    it('leaves out the live session when its id is not requested', async () => {
+      const req = { method: 'GET', url: '/api/sessions?ids=sess-0' } as IncomingMessage;
+      const { res, body } = fakeRes();
+      await makeLiveHandler()(req, res);
+      const result = JSON.parse(body()) as Array<{ sessionId: string }>;
+      expect(result.map((s) => s.sessionId)).toEqual(['sess-0']);
+    });
+
+    it('includes the live session when its id is requested', async () => {
+      const req = {
+        method: 'GET',
+        url: '/api/sessions?ids=sess-0,live-session',
+      } as IncomingMessage;
+      const { res, body } = fakeRes();
+      await makeLiveHandler()(req, res);
+      const result = JSON.parse(body()) as Array<{ sessionId: string }>;
+      expect(result.map((s) => s.sessionId)).toEqual(['sess-0', 'live-session']);
+    });
+  });
+
   it('uses default limit of 50 when not specified', async () => {
     const fakeSessions = Array.from({ length: 100 }, (_v, i) => ({
       filename: `2026-05-${String(i + 1).padStart(2, '0')}_sess-${i}.json`,
@@ -470,6 +547,32 @@ describe('api-handler GET /api/sessions', () => {
     expect(status()).toBe(200);
     const result = JSON.parse(body()) as Array<{ sessionId: string }>;
     expect(result.some((s) => s.sessionId === 'other-process-session')).toBe(true);
+  });
+
+  it('omits unrequested live stub rows when filtering by ids', async () => {
+    const now = Date.now();
+    const handler = createApiHandler({
+      sessionStore: {
+        loadTodaySessions: () => [],
+        listSessions: () => [],
+        loadAllSessions: () => [],
+        loadSession: () => null,
+      } as unknown as Parameters<typeof createApiHandler>[0]['sessionStore'],
+      liveSessionRegistry: {
+        getLiveSessions: () => [],
+        getLastActivity: () => null,
+        getSessionName: () => null,
+      } as unknown as Parameters<typeof createApiHandler>[0]['liveSessionRegistry'],
+      localStore: {
+        peekAllBuffers: () => [
+          { mode: 'post', sessionId: 'other-process-session', timestamp: now - 1_000 },
+        ],
+      } as unknown as Parameters<typeof createApiHandler>[0]['localStore'],
+    });
+    const req = { method: 'GET', url: '/api/sessions?ids=someone-else' } as IncomingMessage;
+    const { res, body } = fakeRes();
+    await handler(req, res);
+    expect(JSON.parse(body())).toEqual([]);
   });
 
   it('keeps a session in the list once it goes idle past the 3-minute live window', async () => {
@@ -2599,6 +2702,7 @@ describe('api-handler GET /api/cost-per-tool', () => {
       sessionId: 'attributed',
       startTime: Date.now() - 2 * 86_400_000,
       estimatedCostUsd: 1,
+      toolCallCount: 5,
       attribution: {
         buckets: {
           tool: { Read: { costUsd: 0.5, tokens: 200, count: 4, durationMs: 100 } },
@@ -2613,8 +2717,8 @@ describe('api-handler GET /api/cost-per-tool', () => {
       sessionId: 'unattributed',
       startTime: Date.now() - 3 * 86_400_000,
       estimatedCostUsd: 2,
+      toolCallCount: 1,
     };
-    let receivedSince: Date | undefined;
     const handler = createApiHandler({
       turnCostAttributor: {
         getMetrics: () => {
@@ -2627,8 +2731,7 @@ describe('api-handler GET /api/cost-per-tool', () => {
         },
         listSessions: () => [],
         loadSession: () => null,
-        loadAllSessions: (opts?: { since?: Date }) => {
-          receivedSince = opts?.since;
+        loadAllSessions: () => {
           return [attributedSession, unattributedSession];
         },
       } as unknown as Parameters<typeof createApiHandler>[0]['sessionStore'],
@@ -2637,10 +2740,6 @@ describe('api-handler GET /api/cost-per-tool', () => {
     const { res, status, body } = fakeRes();
     await handler(req, res);
     expect(status()).toBe(200);
-    expect(receivedSince).toBeInstanceOf(Date);
-    // Widened by one extra day past the 7-day window, same as usage-insights.
-    const ageMs = Date.now() - (receivedSince as Date).getTime();
-    expect(ageMs).toBeGreaterThanOrEqual(8 * 86_400_000);
     const result = JSON.parse(body());
     expect(result.turns).toEqual([]);
     expect(result.costByToolType.Read).toEqual({
@@ -2664,7 +2763,6 @@ describe('api-handler GET /api/cost-per-tool', () => {
   });
 
   it('clamps ?days= to [1,90], same as GET /api/usage-insights', async () => {
-    let receivedSince: Date | undefined;
     const handler = createApiHandler({
       turnCostAttributor: {
         getMetrics: () => ({
@@ -2679,8 +2777,7 @@ describe('api-handler GET /api/cost-per-tool', () => {
         loadTodaySessions: () => [],
         listSessions: () => [],
         loadSession: () => null,
-        loadAllSessions: (opts?: { since?: Date }) => {
-          receivedSince = opts?.since;
+        loadAllSessions: () => {
           return [];
         },
       } as unknown as Parameters<typeof createApiHandler>[0]['sessionStore'],
@@ -2688,9 +2785,6 @@ describe('api-handler GET /api/cost-per-tool', () => {
     const req = { method: 'GET', url: '/api/cost-per-tool?days=9999' } as IncomingMessage;
     const { res, body } = fakeRes();
     await handler(req, res);
-    expect(receivedSince).toBeInstanceOf(Date);
-    const ageMs = Date.now() - (receivedSince as Date).getTime();
-    expect(ageMs).toBeGreaterThanOrEqual(90 * 86_400_000);
     const result = JSON.parse(body());
     expect(result.totalSessionCount).toBe(0);
     expect(result.attributedSessionCount).toBe(0);
@@ -2759,6 +2853,7 @@ describe('api-handler GET /api/usage-insights', () => {
             sessionId: 's1',
             startTime: Date.now() - 86_400_000,
             estimatedCostUsd: 2,
+            toolCallCount: 1,
             durationMs: 0,
             subagentCostUsd: 0,
             tokensInput: 0,
@@ -2766,6 +2861,7 @@ describe('api-handler GET /api/usage-insights', () => {
             tokensCacheRead: 0,
             tokensCacheCreation: 0,
             toolBreakdown: {},
+            antiPatterns: [],
           },
         ],
       } as unknown as Parameters<typeof createApiHandler>[0]['sessionStore'],
@@ -2781,14 +2877,12 @@ describe('api-handler GET /api/usage-insights', () => {
   });
 
   it('clamps the days parameter to [1,90]', async () => {
-    let receivedSince: Date | undefined;
     const handler = createApiHandler({
       sessionStore: {
         loadTodaySessions: () => [],
         listSessions: () => [],
         loadSession: () => null,
-        loadAllSessions: (opts?: { since?: Date }) => {
-          receivedSince = opts?.since;
+        loadAllSessions: () => {
           return [];
         },
       } as unknown as Parameters<typeof createApiHandler>[0]['sessionStore'],
@@ -2798,9 +2892,6 @@ describe('api-handler GET /api/usage-insights', () => {
     await handler(req, res);
     const result = JSON.parse(body());
     expect(result.windowDays).toBe(90);
-    expect(receivedSince).toBeInstanceOf(Date);
-    const ageMs = Date.now() - (receivedSince as Date).getTime();
-    expect(ageMs).toBeGreaterThanOrEqual(90 * 86_400_000);
   });
 
   it('clamps a sub-1 or non-numeric days parameter up to 1', async () => {
@@ -2836,6 +2927,7 @@ describe('api-handler GET /api/usage-insights', () => {
             {
               ...sinceLastMidnight,
               estimatedCostUsd: 2,
+              toolCallCount: 1,
               durationMs: 0,
               subagentCostUsd: 0,
               tokensInput: 0,
@@ -2843,6 +2935,7 @@ describe('api-handler GET /api/usage-insights', () => {
               tokensCacheRead: 0,
               tokensCacheCreation: 0,
               toolBreakdown: {},
+              antiPatterns: [],
             },
             {
               ...beforeMidnight,
@@ -2854,6 +2947,7 @@ describe('api-handler GET /api/usage-insights', () => {
               tokensCacheRead: 0,
               tokensCacheCreation: 0,
               toolBreakdown: {},
+              antiPatterns: [],
             },
           ];
         },
@@ -2863,13 +2957,60 @@ describe('api-handler GET /api/usage-insights', () => {
     const { res, status, body } = fakeRes();
     await handler(req, res);
     expect(status()).toBe(200);
-    expect(receivedSince).toBeInstanceOf(Date);
-    const sinceAgeMs = Date.now() - (receivedSince as Date).getTime();
-    expect(sinceAgeMs).toBeGreaterThanOrEqual(2 * 86_400_000 - 1000);
+    // The fetch reaches back past local midnight, so no file dated today is skipped.
+    expect((receivedSince as Date).getTime()).toBeLessThan(todayStart);
     const result = JSON.parse(body());
     expect(result.windowDays).toBe(1);
     expect(result.sessionCount).toBe(1);
     expect(result.totalCostUsd).toBe(2);
+  });
+
+  it.each([
+    ['/api/usage-insights?window=today', 1],
+    ['/api/usage-insights?days=7', 7],
+    ['/api/cost-per-tool?days=7', 7],
+    ['/api/usage-insights?days=9999', 90],
+    ['/api/cost-per-tool?days=9999', 90],
+  ])(
+    '%s loads files written since its first local midnight, or dated a day before',
+    async (url, days) => {
+      jest.useFakeTimers({ now: new Date(2026, 5, 10, 15).getTime(), doNotFake: ['nextTick'] });
+      const loadAllSessions = jest.fn(() => []);
+      const handler = createApiHandler({
+        turnCostAttributor: {} as Parameters<typeof createApiHandler>[0]['turnCostAttributor'],
+        sessionStore: { loadAllSessions } as unknown as Parameters<
+          typeof createApiHandler
+        >[0]['sessionStore'],
+      });
+      await handler({ method: 'GET', url } as IncomingMessage, fakeRes().res);
+      jest.useRealTimers();
+      const startMs = new Date(2026, 5, 10 - (days - 1)).getTime();
+      expect(loadAllSessions).toHaveBeenCalledWith({
+        since: new Date(startMs - 86_400_000),
+        includeModifiedSince: new Date(startMs),
+      });
+    },
+  );
+
+  it('window=today also loads older-dated session files modified since local midnight', async () => {
+    let receivedOpts: { since?: Date; includeModifiedSince?: Date } | undefined;
+    const handler = createApiHandler({
+      sessionStore: {
+        loadTodaySessions: () => [],
+        listSessions: () => [],
+        loadSession: () => null,
+        loadAllSessions: (opts?: { since?: Date; includeModifiedSince?: Date }) => {
+          receivedOpts = opts;
+          return [];
+        },
+      } as unknown as Parameters<typeof createApiHandler>[0]['sessionStore'],
+    });
+    const req = { method: 'GET', url: '/api/usage-insights?window=today' } as IncomingMessage;
+    const { res } = fakeRes();
+    await handler(req, res);
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    expect(receivedOpts?.includeModifiedSince?.getTime()).toBe(startOfToday.getTime());
   });
 
   it('window=today takes precedence over days, which stays unaffected when omitted', async () => {
@@ -3128,6 +3269,19 @@ describe('api-handler GET /api/sessions/live', () => {
 });
 
 describe('api-handler GET /api/sessions/today/aggregate', () => {
+  const LATEST_FIXTURE_OFFSET_MS = 20_000;
+  const MIDNIGHT_GUARD_MS = 1_000;
+  beforeEach(
+    async () => {
+      const fixturesInPastAt =
+        localStartOfDay(Date.now() + MIDNIGHT_GUARD_MS) + LATEST_FIXTURE_OFFSET_MS + 1;
+      while (Date.now() < fixturesInPastAt) {
+        await new Promise((resolve) => setTimeout(resolve, fixturesInPastAt - Date.now()));
+      }
+    },
+    LATEST_FIXTURE_OFFSET_MS + MIDNIGHT_GUARD_MS + 5_000,
+  );
+
   it('aggregates tool calls and costs across buffer + persisted sessions', async () => {
     const now = Date.now();
     const startOfDay = new Date(now);
@@ -4349,10 +4503,10 @@ describe('api-handler GET /api/sessions/today/aggregate', () => {
         endTime: startMs + 10_000,
         estimatedCostUsd: 10,
         timeline: [
-          { timestamp: startMs - 30 * 60 * 1000 },
-          { timestamp: startMs + 1_000 },
-          { timestamp: startMs + 2_000 },
-          { timestamp: startMs + 3_000 },
+          { timestamp: startMs - 30 * 60 * 1000, toolName: 'Read' },
+          { timestamp: startMs + 1_000, toolName: 'Read' },
+          { timestamp: startMs + 2_000, toolName: 'Read' },
+          { timestamp: startMs + 3_000, toolName: 'Read' },
         ],
       };
 
@@ -4399,9 +4553,9 @@ describe('api-handler GET /api/sessions/today/aggregate', () => {
       costByDayUsd: { [olderKey]: 7, [todayKey]: 1.25 },
       antiPatterns: [{}, {}, {}],
       timeline: [
-        { timestamp: todayStart - 3 * 24 * 60 * 60 * 1000 },
-        { timestamp: todayStart - 24 * 60 * 60 * 1000 },
-        { timestamp: todayStart + 1_000 },
+        { timestamp: todayStart - 3 * 24 * 60 * 60 * 1000, toolName: 'Read' },
+        { timestamp: todayStart - 24 * 60 * 60 * 1000, toolName: 'Read' },
+        { timestamp: todayStart + 1_000, toolName: 'Read' },
       ],
     };
     const handler = createApiHandler({
@@ -4424,6 +4578,36 @@ describe('api-handler GET /api/sessions/today/aggregate', () => {
     expect(parsed.antiPatternCount).toBe(0);
   });
 
+  it("counts today's tool calls of a session that started before midnight", async () => {
+    const todayStart = localStartOfDay();
+    const crossMidnight = {
+      sessionId: 'cross-midnight',
+      startTime: todayStart - 30 * 60_000,
+      endTime: todayStart + 10 * 60_000,
+      estimatedCostUsd: 1,
+      antiPatterns: [],
+      timeline: [
+        { timestamp: todayStart - 20 * 60_000, durationMs: 10, toolName: 'Read' },
+        { timestamp: todayStart + 5 * 60_000, durationMs: 10, toolName: 'Read' },
+        { timestamp: todayStart + 6 * 60_000, durationMs: 10, toolName: 'Read' },
+      ],
+    };
+    const handler = createApiHandler({
+      localStore: { peekAllBuffers: () => [] },
+      sessionStore: {
+        loadTodaySessions: () => [],
+        loadSessionsOverlappingToday: () => [crossMidnight],
+        listSessions: () => [],
+        loadSession: () => null,
+      } as unknown as Parameters<typeof createApiHandler>[0]['sessionStore'],
+    });
+    const req = { method: 'GET', url: '/api/sessions/today/aggregate' } as IncomingMessage;
+    const { res, body } = fakeRes();
+    await handler(req, res);
+    const parsed = JSON.parse(body()) as { toolCallCount: number };
+    expect(parsed.toolCallCount).toBe(2);
+  });
+
   it('keeps the lifetime anti-pattern count of a session that started within the last day', async () => {
     const todayStart = localStartOfDay();
     const todayKey = localDateKey(todayStart);
@@ -4435,8 +4619,8 @@ describe('api-handler GET /api/sessions/today/aggregate', () => {
       costByDayUsd: { [todayKey]: 2 },
       antiPatterns: [{}, {}],
       timeline: [
-        { timestamp: todayStart - 12 * 60 * 60 * 1000 },
-        { timestamp: todayStart + 1_000 },
+        { timestamp: todayStart - 12 * 60 * 60 * 1000, toolName: 'Read' },
+        { timestamp: todayStart + 1_000, toolName: 'Read' },
       ],
     };
     const handler = createApiHandler({
@@ -4743,6 +4927,47 @@ describe('api-handler GET /api/sessions/today/aggregate', () => {
     expect(parsed.sessionStatus.sessionIds.ready_for_review).toEqual(['pr-session-1']);
   });
 
+  it.each([
+    ['stays ready_for_review', [], ['yday-pr'], []],
+    ['clears ready_for_review once it merges today', ['gh pr merge 42 --squash'], [], ['yday-pr']],
+  ])('a PR created yesterday %s', async (_name, todayCommands, ready, completed) => {
+    const startOfDay = new Date();
+    startOfDay.setHours(0, 0, 0, 0);
+    const startMs = startOfDay.getTime();
+    const bash = (timestamp: number, command: string, extra = {}) => ({
+      timestamp,
+      durationMs: 500,
+      toolName: 'Bash',
+      success: true,
+      command,
+      ...extra,
+    });
+
+    const handler = createApiHandler({
+      localStore: { peekAllBuffers: () => [] },
+      sessionStore: {
+        loadTodaySessions: () => [
+          {
+            sessionId: 'yday-pr',
+            timeline: [
+              bash(startMs - 3_600_000, 'gh pr create --fill', { createdPrNumber: '42' }),
+              bash(startMs + 10_000, 'ls'),
+              ...todayCommands.map((c, i) => bash(startMs + 20_000 + i, c)),
+            ],
+          },
+        ],
+        listSessions: () => [],
+        loadSession: () => null,
+      } as unknown as Parameters<typeof createApiHandler>[0]['sessionStore'],
+    });
+    const req = { method: 'GET', url: '/api/sessions/today/aggregate' } as IncomingMessage;
+    const { res, body } = fakeRes();
+    await handler(req, res);
+    const parsed = JSON.parse(body()) as SessionStatusPayload;
+    expect(parsed.sessionStatus.sessionIds.ready_for_review).toEqual(ready);
+    expect(parsed.sessionStatus.sessionIds.completed).toEqual(completed);
+  });
+
   it('clears ready_for_review once the PR number captured at create is merged', async () => {
     const now = Date.now();
     const startOfDay = new Date(now);
@@ -4794,6 +5019,7 @@ describe('api-handler GET /api/sessions/today/aggregate', () => {
       repoName?: string;
       cwd?: string;
       createdPrNumber?: string;
+      createdPrRepo?: string;
       success?: boolean;
       runInBackground?: boolean;
     },
@@ -4812,6 +5038,7 @@ describe('api-handler GET /api/sessions/today/aggregate', () => {
           command,
           cwd: extra.cwd,
           createdPrNumber: extra.createdPrNumber,
+          createdPrRepo: extra.createdPrRepo,
           runInBackground: extra.runInBackground,
         },
       ],
@@ -4908,6 +5135,164 @@ describe('api-handler GET /api/sessions/today/aggregate', () => {
         mcpPrSession('creator', 10_000, { ...mcpCreate, mcpPrRepo: 'acme/app' }, root),
         mcpPrSession('merger', 20_000, { ...mcpMerge, mcpPrRepo: 'acme/other' }, root),
       ]);
+      expect(parsed.sessionStatus.sessionIds.ready_for_review).toEqual(['creator']);
+    });
+  });
+
+  describe('two separate clones of one GitHub repo', () => {
+    let roots: string[];
+    const clone = (remote: string): string => {
+      const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pr-874-')));
+      const env = { ...process.env, GIT_DIR: undefined, GIT_WORK_TREE: undefined };
+      spawnSync('git', ['init', '-q'], { cwd: root, env, stdio: 'ignore' });
+      spawnSync('git', ['remote', 'add', 'origin', remote], { cwd: root, env, stdio: 'ignore' });
+      roots.push(root);
+      return root;
+    };
+    beforeEach(() => {
+      roots = [];
+    });
+    afterEach(() => {
+      for (const root of roots) fs.rmSync(root, { recursive: true, force: true });
+    });
+    const create = { createdPrNumber: '42', createdPrRepo: 'acme/app' };
+
+    it('clears ready_for_review when the PR created in one clone is merged from the other', async () => {
+      const a = clone('https://github.com/acme/app.git');
+      const b = clone('git@github.com:Acme/App.git');
+      const parsed = await statusFor([
+        prSession('creator', 10_000, 'gh pr create --fill', { cwd: a, ...create }),
+        prSession('merger', 20_000, 'gh pr merge 42 --squash', { cwd: b }),
+      ]);
+      expect(parsed.sessionStatus.sessionIds.ready_for_review).toEqual([]);
+      expect([...parsed.sessionStatus.sessionIds.completed].sort()).toEqual(['creator', 'merger']);
+    });
+
+    it('clears ready_for_review when the merge names the repo with -R from outside any clone', async () => {
+      const a = clone('https://github.com/acme/app.git');
+      const parsed = await statusFor([
+        prSession('creator', 10_000, 'gh pr create --fill', { cwd: a, ...create }),
+        prSession('merger', 20_000, 'gh pr merge 42 -R acme/app', { cwd: os.tmpdir() }),
+      ]);
+      expect(parsed.sessionStatus.sessionIds.ready_for_review).toEqual([]);
+    });
+
+    it('keeps ready_for_review when the other clone merges the same number in another repo', async () => {
+      const a = clone('https://github.com/acme/app.git');
+      const b = clone('https://github.com/acme/other.git');
+      const parsed = await statusFor([
+        prSession('creator', 10_000, 'gh pr create --fill', { cwd: a, ...create }),
+        prSession('merger', 20_000, 'gh pr merge 42', { cwd: b }),
+      ]);
+      expect(parsed.sessionStatus.sessionIds.ready_for_review).toEqual(['creator']);
+    });
+
+    it('keeps ready_for_review when a merge in the same clone names another repo with -R', async () => {
+      const a = clone('https://github.com/acme/app.git');
+      const parsed = await statusFor([
+        prSession('creator', 10_000, 'gh pr create --fill', { cwd: a, ...create }),
+        prSession('merger', 20_000, 'gh pr merge 42 -R acme/other', { cwd: a }),
+      ]);
+      expect(parsed.sessionStatus.sessionIds.ready_for_review).toEqual(['creator']);
+    });
+
+    it('keeps ready_for_review when a PR created against another repo shares a number with a merge in the same clone', async () => {
+      const a = clone('https://github.com/acme/app.git');
+      const parsed = await statusFor([
+        prSession('creator', 10_000, 'gh pr create --fill', {
+          cwd: a,
+          createdPrNumber: '42',
+          createdPrRepo: 'acme/upstream',
+        }),
+        prSession('merger', 20_000, 'gh pr merge 42', { cwd: a }),
+      ]);
+      expect(parsed.sessionStatus.sessionIds.ready_for_review).toEqual(['creator']);
+    });
+
+    it('clears ready_for_review when its own clone has several remotes and no default, so the merge has no repo', async () => {
+      const a = clone('https://github.com/fork/app.git');
+      const env = { ...process.env, GIT_DIR: undefined, GIT_WORK_TREE: undefined };
+      spawnSync('git', ['remote', 'add', 'upstream', 'https://github.com/acme/app.git'], {
+        cwd: a,
+        env,
+        stdio: 'ignore',
+      });
+      const parsed = await statusFor([
+        prSession('creator', 10_000, 'gh pr create --fill', { cwd: a, ...create }),
+        prSession('merger', 20_000, 'gh pr merge 42', { cwd: a }),
+      ]);
+      expect(parsed.sessionStatus.sessionIds.ready_for_review).toEqual([]);
+    });
+
+    it('keeps ready_for_review for a create saved before its repo was recorded', async () => {
+      const a = clone('https://github.com/acme/app.git');
+      const b = clone('https://github.com/acme/app.git');
+      const parsed = await statusFor([
+        prSession('creator', 10_000, 'gh pr create --fill', { cwd: a, createdPrNumber: '42' }),
+        prSession('merger', 20_000, 'gh pr merge 42', { cwd: b }),
+      ]);
+      expect(parsed.sessionStatus.sessionIds.ready_for_review).toEqual(['creator']);
+    });
+
+    it('still clears a create saved before its repo was recorded when its own clone merges it', async () => {
+      const a = clone('https://github.com/acme/app.git');
+      const parsed = await statusFor([
+        prSession('creator', 10_000, 'gh pr create --fill', { cwd: a, createdPrNumber: '42' }),
+        prSession('merger', 20_000, 'gh pr merge 42', { cwd: a }),
+      ]);
+      expect(parsed.sessionStatus.sessionIds.ready_for_review).toEqual([]);
+    });
+  });
+
+  describe('sessions that started before today', () => {
+    const statusWithEarlierSessions = async (
+      today: unknown[],
+      withActivityToday: unknown[],
+    ): Promise<SessionStatusPayload> => {
+      const handler = createApiHandler({
+        localStore: { peekAllBuffers: () => [] },
+        sessionStore: {
+          loadTodaySessions: () => today,
+          loadSessionsWithActivityToday: () => withActivityToday,
+          listSessions: () => [],
+          loadSession: () => null,
+        } as unknown as Parameters<typeof createApiHandler>[0]['sessionStore'],
+      });
+      const req = { method: 'GET', url: '/api/sessions/today/aggregate' } as IncomingMessage;
+      const { res, body } = fakeRes();
+      await handler(req, res);
+      return JSON.parse(body()) as SessionStatusPayload;
+    };
+    const startedYesterday = <T extends { timeline: object[] }>(session: T) => {
+      const startOfDay = new Date();
+      startOfDay.setHours(0, 0, 0, 0);
+      const startTime = startOfDay.getTime() - 3_600_000;
+      return { ...session, startTime, endTime: 0 };
+    };
+
+    it("clears ready_for_review when a session that started yesterday merges today's PR", async () => {
+      const creator = prSession('creator', 10_000, 'gh pr create --fill', {
+        repoName: 'acme/app',
+        createdPrNumber: '42',
+        createdPrRepo: 'acme/app',
+      });
+      const merger = startedYesterday(
+        prSession('merger', 20_000, 'gh pr merge 42 -R acme/app', { repoName: 'acme/app' }),
+      );
+      const parsed = await statusWithEarlierSessions([creator], [creator, merger]);
+      expect(parsed.sessionStatus.sessionIds.ready_for_review).toEqual([]);
+      expect([...parsed.sessionStatus.sessionIds.completed].sort()).toEqual(['creator', 'merger']);
+    });
+
+    it('marks a session that started yesterday and opened a PR today as ready_for_review', async () => {
+      const creator = startedYesterday(
+        prSession('creator', 10_000, 'gh pr create --fill', {
+          repoName: 'acme/app',
+          createdPrNumber: '42',
+          createdPrRepo: 'acme/app',
+        }),
+      );
+      const parsed = await statusWithEarlierSessions([], [creator]);
       expect(parsed.sessionStatus.sessionIds.ready_for_review).toEqual(['creator']);
     });
   });
@@ -10104,6 +10489,131 @@ describe('api-handler Today aggregate git identity reuse', () => {
       Date.now = realNow;
     }
     expect(gitCallCount(logFile)).toBe(afterFirst);
+  });
+});
+
+describe('api-handler GET /api/artifacts', () => {
+  const group = {
+    key: '/work/repo/.git',
+    kind: 'repo' as const,
+    label: 'acme/repo',
+    lastWrittenAt: 1_000,
+    artifacts: [],
+  };
+
+  it('returns 503 when the artifact index is not wired', async () => {
+    const handler = createApiHandler({});
+    const { res, status, body } = fakeRes();
+    await handler({ method: 'GET', url: '/api/artifacts' } as IncomingMessage, res);
+    expect(status()).toBe(503);
+    expect(JSON.parse(body())).toEqual({ error: 'unavailable', what: 'artifactIndex' });
+  });
+
+  it('passes the index groups through', async () => {
+    const handler = createApiHandler({
+      artifactIndex: { list: () => [group], find: () => null },
+    });
+    const { res, status, body } = fakeRes();
+    await handler({ method: 'GET', url: '/api/artifacts' } as IncomingMessage, res);
+    expect(status()).toBe(200);
+    expect(JSON.parse(body())).toEqual({ groups: [group] });
+  });
+});
+
+describe('api-handler GET /api/artifacts/view', () => {
+  function viewReq(url: string): IncomingMessage {
+    return { method: 'GET', url } as IncomingMessage;
+  }
+
+  it('returns 503 when the artifact index is not wired', async () => {
+    const handler = createApiHandler({});
+    const { res, status, body } = fakeRes();
+    await handler(viewReq('/api/artifacts/view?path=/a.html'), res);
+    expect(status()).toBe(503);
+    expect(JSON.parse(body())).toEqual({ error: 'unavailable', what: 'artifactIndex' });
+  });
+
+  it('returns 400 when the path parameter is missing', async () => {
+    const find = jest.fn((_p: string) => null);
+    const handler = createApiHandler({ artifactIndex: { list: () => [], find } });
+    const { res, status, body } = fakeRes();
+    await handler(viewReq('/api/artifacts/view'), res);
+    expect(status()).toBe(400);
+    expect(JSON.parse(body())).toEqual({ error: 'bad_request' });
+    expect(find).not.toHaveBeenCalled();
+  });
+
+  it('returns 404 for a path the index did not return, without reading it', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'artifact-view-'));
+    try {
+      const secretPath = path.join(dir, 'secret.html');
+      fs.writeFileSync(secretPath, 'SECRET-BODY');
+      const find = jest.fn((_p: string) => null);
+      const handler = createApiHandler({ artifactIndex: { list: () => [], find } });
+      const { res, status, body } = fakeRes();
+      await handler(viewReq(`/api/artifacts/view?path=${encodeURIComponent(secretPath)}`), res);
+      expect(find).toHaveBeenCalledWith(secretPath);
+      expect(status()).toBe(404);
+      expect(JSON.parse(body())).toEqual({ error: 'not_found' });
+      expect(body()).not.toContain('SECRET-BODY');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('returns 413 for an indexed file over the size cap without reading it', async () => {
+    const find = jest.fn((_p: string) => ({
+      path: '/big/report.html',
+      name: 'report.html',
+      relativePath: 'report.html',
+      worktreeLabel: null,
+      sessionIds: [],
+      firstWrittenAt: 1,
+      lastWrittenAt: 1,
+      writeCount: 1,
+      sizeBytes: 21 * 1024 * 1024,
+    }));
+    const handler = createApiHandler({ artifactIndex: { list: () => [], find } });
+    const { res, status, body } = fakeRes();
+    await handler(viewReq('/api/artifacts/view?path=/big/report.html'), res);
+    expect(status()).toBe(413);
+    expect(JSON.parse(body())).toEqual({ error: 'too_large' });
+  });
+
+  it('serves an indexed file with a sandboxed CSP and no same-origin grant', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'artifact-view-'));
+    try {
+      const file = path.join(dir, 'report.html');
+      fs.writeFileSync(file, '<h1>report</h1>');
+      const entry = {
+        path: file,
+        name: 'report.html',
+        relativePath: 'report.html',
+        worktreeLabel: null,
+        sessionIds: [],
+        firstWrittenAt: 1,
+        lastWrittenAt: 1,
+        writeCount: 1,
+        sizeBytes: 15,
+      };
+      const handler = createApiHandler({
+        artifactIndex: { list: () => [], find: (p: string) => (p === file ? entry : null) },
+      });
+      const { res, status, body, headers } = fakeRes();
+      await handler(viewReq(`/api/artifacts/view?path=${encodeURIComponent(file)}`), res);
+      expect(status()).toBe(200);
+      expect(body()).toBe('<h1>report</h1>');
+      expect(headers()['content-type']).toBe('text/html; charset=utf-8');
+      expect(headers()['content-length']).toBe('15');
+      const csp = headers()['content-security-policy'] ?? '';
+      expect(csp).toContain('sandbox');
+      expect(csp).toContain('allow-scripts');
+      expect(csp).not.toContain('allow-same-origin');
+      expect(headers()['x-content-type-options']).toBe('nosniff');
+      expect(headers()['referrer-policy']).toBe('no-referrer');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

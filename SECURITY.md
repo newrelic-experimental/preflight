@@ -19,6 +19,7 @@ This document captures the security practices and invariants baked into this cod
 - [ ] Outbound requests other than New Relic ingest are opt-out, forced off by `highSecurity`, fixed-host, size-capped, and schema-validated
 - [ ] Event listeners on long-lived streams use `once` + `removeAllListeners()` after terminal events
 - [ ] Error responses to HTTP clients contain only a generic code — detail goes to the logger
+- [ ] New dashboard routes that change state use a method other than GET, so the cross-origin check in `DashboardServer` covers them
 - [ ] `randomUUID()` from `node:crypto` used for all IDs (not `Math.random()`)
 
 ---
@@ -86,36 +87,45 @@ Apply the same pattern to any user-supplied string that becomes a NR event field
 
 ### `redactSecrets()` — `src/redaction-patterns.ts`
 
-One redaction pass, called by `redactSensitive()` and `redactIdentifier()` in `src/config.ts` and by `redact()` in `collector-script.ts`. It runs `REDACTION_PATTERNS`, token patterns that each redact their whole match, and four argument rules: `NAME=value`, secret flags, mysql `-p` and API-key headers. An argument rule's regex only finds where the secret starts. A scanner reads the value as one bash word, so quotes, escapes and line continuations stay in it, and an unquoted space, tab, line break, one of `; | & ( ) < >` or the backtick ends it. The scanner starts in the quote the text is in at the match, so a value inside a quoted string never reads past its closing quote. A `#` comment reads like a quote that the line break closes. The pass covers:
+One redaction pass, called by `redactSensitive()` and `redactIdentifier()` in `src/config.ts` and by `redact()` in `collector-script.ts`. It runs `REDACTION_PATTERNS`, token patterns that each redact their whole match, and nine argument rules: `NAME=value`, secret flags, mysql `-p`, curl credentials, `docker login -p`, `sshpass -p`, `redis-cli -a`, credential headers after a header flag, and credential headers written as one quoted `Name:value` word. An argument rule's regex only finds where the secret starts. The mysql, curl, docker, sshpass and redis-cli rules start at the command name, which counts when it starts a word, including right after a JSON escape or ANSI colour code (`\ncurl`, `\x1b[32mmysql`, `\u001b[32mcurl`). A scanner reads the value as one bash word, so quotes, escapes and line continuations stay in it, and an unquoted space, tab, line break, one of `; | & ( ) < >` or the backtick ends it. The scanner starts in the quote the text is in at the match, so a value inside a quoted string never reads past its closing quote. An apostrophe in prose, or the `"` before `$(`, also opens that quote, so the quote that opens a value can close it instead. The value then still takes that quoted part whole, as in `Don't: curl -u 'me:pass word' x` or `echo "$(curl -H "X-Api-Key: a b" x)"`, when the part holds only plain characters (no quote, `$`, backslash or operator), spaces and tabs on one line, with no `#` after a blank, and is at most 4096 characters long if it has a blank. Hiding such a part cannot change how the rest of the text is read. Any other part is read as before. Inside `bash -c "…"` the inner command's quote can outlast the string, as in `bash -c "curl -u a\"b"'" x'`. When the text's quote closes before one of a value's quoted parts does, the value's quotes, backslashes and `$` stay in the stored text and only the text between them is hidden, so the inner command reads the rest in the same quote. The rule cannot tell `bash -c "…"` from another quoted string, so it applies to any quote the text is in, except a `#` comment. A quoted header's word may go on after its closing quote, as in `-H 'X-Api-Key: a b'"c d"`. Plain characters and plain parts glued there are hidden too, and the scan stops at anything else, since reading such a tail to the end of its word could hide an operator inside `bash -c "…"`. The command rules read words up to the end of the command, and a line continuation at either end of a word only separates words. A JSON-escaped `\n` only separates words too, since bash keeps it in a double-quoted string such as `bash -c "…"`. A `#` comment reads like a quote that the line break closes. The pass covers:
 
-| Pattern                                                                         | What it catches                           |
-| ------------------------------------------------------------------------------- | ----------------------------------------- |
-| `API_KEY=`, `SECRET=`, `TOKEN=`, `PASSWORD=`, `PASSPHRASE=`, `PRIVATE_KEY=`, …  | Key-value secret assignments              |
-| `sk-`, `ghp_`, `gho_`, `ghs_`, `github_pat_`, `xoxb-`, `xoxp-`, `Bearer …`      | Common API token prefixes                 |
-| `-----BEGIN … -----END-----`                                                    | PEM-encoded private keys and certificates |
-| `AKIA[0-9A-Z]{16}`                                                              | AWS access key IDs                        |
-| `AIzaSy…`                                                                       | Google API keys                           |
-| `eyJ…` (three-part)                                                             | JWT tokens                                |
-| `npm_…`                                                                         | npm auth tokens                           |
-| `xox[a-z]-…`                                                                    | All Slack token types                     |
-| `glpat-…`                                                                       | GitLab personal access tokens             |
-| `sk_live_` / `sk_test_` / `rk_live_` / `rk_test_`                               | Stripe secret and restricted keys         |
-| `pypi-…`                                                                        | PyPI upload tokens                        |
-| `hf_…`                                                                          | Hugging Face tokens                       |
-| `vercel_`, `heroku_`, `dd_`, `pk_`                                              | Vercel, Heroku, Datadog and similar keys  |
-| `AC…` / `SK…` (32 hex characters)                                               | Twilio account SIDs and API keys          |
-| `user:pass@` in `https://`, `mongodb://`, `postgres://`, `mysql://`, `redis://` | Credentials embedded in URLs              |
-| `?sig=`, `?se=`, `?sp=`, `?sv=`, …                                              | Azure SAS token parameters                |
-| `--token`, `--password`, `--secret`, `--api-key` and the flags listed below     | Secret values passed as flags             |
-| Each `-p<password>` after `mysql`, `mysqldump`, `mysqladmin` or `mariadb`       | MySQL client passwords                    |
-| `-H`/`--header` with `X-Api-Key`, `Api-Key`, `X-Auth-Token`, `X-Access-Token`   | API-key headers                           |
-| `aws_secret_access_key` followed by 40 characters, bare or quoted               | AWS secret access keys                    |
+| Pattern                                                                                                                                                                        | What it catches                           |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------- |
+| `API_KEY=`, `SECRET=`, `TOKEN=`, `PASSWORD=`, `PASSPHRASE=`, `PRIVATE_KEY=`, …                                                                                                 | Key-value secret assignments              |
+| `sk-`, `ghp_`, `gho_`, `ghs_`, `github_pat_`, `xoxb-`, `xoxp-`, `Bearer …`                                                                                                     | Common API token prefixes                 |
+| `-----BEGIN … -----END-----`                                                                                                                                                   | PEM-encoded private keys and certificates |
+| `AKIA[0-9A-Z]{16}`                                                                                                                                                             | AWS access key IDs                        |
+| `AIzaSy…`                                                                                                                                                                      | Google API keys                           |
+| `eyJ…` (three-part)                                                                                                                                                            | JWT tokens                                |
+| `npm_…`                                                                                                                                                                        | npm auth tokens                           |
+| `xox[a-z]-…`                                                                                                                                                                   | All Slack token types                     |
+| `glpat-…`                                                                                                                                                                      | GitLab personal access tokens             |
+| `sk_live_` / `sk_test_` / `rk_live_` / `rk_test_`                                                                                                                              | Stripe secret and restricted keys         |
+| `pypi-…`                                                                                                                                                                       | PyPI upload tokens                        |
+| `hf_…`                                                                                                                                                                         | Hugging Face tokens                       |
+| `vercel_`, `heroku_`, `dd_`, `pk_`                                                                                                                                             | Vercel, Heroku, Datadog and similar keys  |
+| `AC…` / `SK…` (32 hex characters)                                                                                                                                              | Twilio account SIDs and API keys          |
+| `user:pass@` in `https://`, `mongodb://`, `postgres://`, `mysql://`, `redis://`                                                                                                | Credentials embedded in URLs              |
+| `?sig=`, `?se=`, `?sp=`, `?sv=`, …                                                                                                                                             | Azure SAS token parameters                |
+| `--token`, `--password`, `--secret`, `--api-key` and the flags listed below                                                                                                    | Secret values passed as flags             |
+| Each `-p<password>` after `mysql`, `mysqldump`, `mysqladmin` or `mariadb`                                                                                                      | MySQL client passwords                    |
+| The value of `-u`, `-U`, `-b`, `-t`, `--user`, `--proxy-user`, `--cookie`, `--oauth2-bearer`, `--pass`, `--proxy-pass`, `--tlspassword` and `--proxy-tlspassword` after `curl` | curl credentials                          |
+| `-H`/`--header` with `X-Api-Key`, `Api-Key`, `X-Auth-Token`, `X-Access-Token`                                                                                                  | API-key headers                           |
+| `-H`/`--header` with `Authorization: Basic` or `Proxy-Authorization: Basic`                                                                                                    | Basic auth credentials                    |
+| The same headers after `--proxy-header`, or as one quoted `Name:value` word                                                                                                    | Header credentials                        |
+| The value of `-p` after `docker login`, or after `sshpass` before its command                                                                                                  | docker and sshpass passwords              |
+| The value of `-a` or `--pass` after `redis-cli`                                                                                                                                | Redis passwords                           |
+| `aws_secret_access_key` followed by 40 characters, bare or quoted                                                                                                              | AWS secret access keys                    |
 
 The secret flags are `--token`, `--password`, `--passwd`, `--secret`, `--api-key`, `--access-key`, `--secret-key` and `--private-key`, in single-dash, underscore and `=` forms, and the same flags with more words joined in front by `-` or `_`, such as `--db-password`. Flags that name a file or stdin, such as `--token-file` and `--password-stdin`, are left alone.
 
+A header after `-H`, `--header` or `--proxy-header` is redacted whole, name included, so `curl -H "Authorization: Basic …"`, the joined `curl -H"Authorization: Basic …"` and the joined unquoted `curl -HX-Api-Key:…` are stored as `curl -H "[REDACTED]"`, `curl -H"[REDACTED]"` and `curl -H[REDACTED]`. A joined header must start with one of the credential names, so `du -Hs` and `curl -Hfoo:bar` are left as they are. The curl rule also reads `-H` at the end of a bundle of short options, so `curl -sSH X-Api-Key:…` and `curl -sHX-Api-Key:…` are stored as `curl -sSH [REDACTED]` and `curl -sH[REDACTED]`. As in curl, a value-taking option ends the bundle, so `curl -Hs X-Api-Key:…` sends the header `s` and is left as is. Other tools' bundles, such as `grep -rH` and `du -sH`, are not read. A quoted `Name:value` word with no header flag before it keeps its name and hides the value, so `http x Authorization:"Basic …"` is stored as `http x Authorization:"[REDACTED]"`.
+
+A quoted short flag or command name is not recognised, so `curl "-u" user:pass`, `"curl" -u user:pass` and `--"token" value` are stored as is. A quote inside a curl flag word is read, so `curl -"u" user:pass` is redacted, and so is a quoted long option such as `curl "--user" user:pass`. Both rules err toward hiding: a word after the command name that only looks like an option, as in `rg curl -t ts`, is redacted too.
+
 **Where applied:**
 
-- `collector-script.ts` — redacts tool input/output before writing to the hook buffer
+- `collector-script.ts` — redacts tool input/output before writing to the hook buffer. Recorded content (`inputContent`, `outputContent`, `errorDetails`, `lastAssistantMessage`) redacts each string of a structured value, keys included, before JSON encoding and before the length cap, so the pass reads the text the tool saw and not its escaped form. A value that arrives as a string is redacted as is, since the collector cannot tell whether it is already encoded.
 - `src/config.ts` — `redactSensitive()` for free-form text, `redactIdentifier()` for identifiers
 
 **Rule:** Any string that might contain secrets and is heading to a log or NR event must pass through `redactSecrets()` first. Use `redactSensitive(text)` (MCP server) or the collector's `redact()`. A loop over `REDACTION_PATTERNS` alone misses the argument rules.
@@ -206,6 +216,10 @@ const isStreaming = mediaType === 'text/event-stream';
 // Bad — matches the substring anywhere in the header, including in parameter values
 const isStreaming = (res.headers['content-type'] ?? '').includes('text/event-stream');
 ```
+
+### Dashboard request checks — `src/dashboard/dashboard-server.ts`
+
+The dashboard listens on loopback by default, but any page open in the user's browser can still send it a request. A `POST` with no body or a form-style body skips the CORS preflight, so the page cannot read the answer but the route still runs. Before any route runs, `DashboardServer` checks every request other than `GET`. Page script cannot set `Sec-Fetch-Site`, so when it is present it decides alone: `same-origin` passes and any other value (`cross-site`, `same-site`, `none`) gets 403. That keeps the dashboard working behind a proxy that rewrites `Host`. Without `Sec-Fetch-Site`, an `Origin` of `null` (a sandboxed frame or document), one that does not parse, or one whose host and port differ from the request's `Host` gets 403. Requests with neither header, such as CLI and MCP clients, pass. The `Host` check that runs first rejects any non-loopback host outside server mode, which blocks DNS rebinding.
 
 ### Error responses
 

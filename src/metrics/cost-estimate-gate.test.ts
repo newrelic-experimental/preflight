@@ -1,6 +1,6 @@
 import {
   isOwnSessionRecord,
-  isTokenEventForThisProcess,
+  isForThisProcess,
   shouldApplyCostEstimate,
 } from './cost-estimate-gate.js';
 
@@ -10,6 +10,7 @@ function makeParams(
   return {
     estimateBytes: 400,
     reportCount: 0,
+    estimatesRetracted: false,
     recordSessionId: 'session-own',
     ownSessionId: 'session-own',
     ...overrides,
@@ -19,6 +20,10 @@ function makeParams(
 describe('shouldApplyCostEstimate', () => {
   it('applies to a record from the process own session before any token report', () => {
     expect(shouldApplyCostEstimate(makeParams())).toBe(true);
+  });
+
+  it('skips once the session is retracted, though this process saw no report', () => {
+    expect(shouldApplyCostEstimate(makeParams({ estimatesRetracted: true }))).toBe(false);
   });
 
   it('applies when the record carries no session id', () => {
@@ -68,12 +73,12 @@ describe('isOwnSessionRecord', () => {
   });
 });
 
-describe('isTokenEventForThisProcess', () => {
+describe('isForThisProcess', () => {
   it('keeps every event in --local, which owns no single session', () => {
     expect(
-      isTokenEventForThisProcess({
+      isForThisProcess({
         stdio: false,
-        eventSessionId: 'session-other',
+        sessionId: 'session-other',
         ownSessionId: 'session-own',
       }),
     ).toBe(true);
@@ -81,9 +86,9 @@ describe('isTokenEventForThisProcess', () => {
 
   it('keeps a --stdio engine its own session events', () => {
     expect(
-      isTokenEventForThisProcess({
+      isForThisProcess({
         stdio: true,
-        eventSessionId: 'session-own',
+        sessionId: 'session-own',
         ownSessionId: 'session-own',
       }),
     ).toBe(true);
@@ -91,9 +96,9 @@ describe('isTokenEventForThisProcess', () => {
 
   it('keeps an event that names no session', () => {
     expect(
-      isTokenEventForThisProcess({
+      isForThisProcess({
         stdio: true,
-        eventSessionId: null,
+        sessionId: null,
         ownSessionId: 'session-own',
       }),
     ).toBe(true);
@@ -101,9 +106,9 @@ describe('isTokenEventForThisProcess', () => {
 
   it('treats another session as foreign to a --stdio engine', () => {
     expect(
-      isTokenEventForThisProcess({
+      isForThisProcess({
         stdio: true,
-        eventSessionId: 'session-other',
+        sessionId: 'session-other',
         ownSessionId: 'session-own',
       }),
     ).toBe(false);
@@ -111,9 +116,9 @@ describe('isTokenEventForThisProcess', () => {
 
   it('treats every named session as foreign while the engine id is still provisional', () => {
     expect(
-      isTokenEventForThisProcess({
+      isForThisProcess({
         stdio: true,
-        eventSessionId: 'session-own',
+        sessionId: 'session-own',
         ownSessionId: 'pending-1700000000000',
       }),
     ).toBe(false);

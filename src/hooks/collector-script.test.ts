@@ -446,6 +446,82 @@ describe('collector-script', () => {
     });
   });
 
+  describe('processHook() — classification survives redaction', () => {
+    const eaten = (target: string) => `mysql -u root --password=\nrm -rf ${target}`;
+    const entryPoints = (command: string): Array<[string, string]> => [
+      ['Bash', makePreToolUse({ tool_name: 'Bash', tool_input: { command } })],
+      [
+        'run_in_terminal',
+        makePreToolUse({ tool_name: 'run_in_terminal', tool_input: { command } }),
+      ],
+      ['beforeShellExecution', makeCursorBeforeShellExecution({ command })],
+      [
+        'pre_run_command',
+        JSON.stringify({
+          agent_action_name: 'pre_run_command',
+          tool_info: { command_line: command, cwd: '/x' },
+        }),
+      ],
+    ];
+
+    it.each(entryPoints(eaten(`${'/sandbox'}/x`)))(
+      'keeps a destructive %s command destructive when redaction eats its rm',
+      (_name, raw) => {
+        processHook(raw);
+
+        const toolInput = readBufferEvents()[0]!.toolInput as Record<string, unknown>;
+        expect(toolInput.command).not.toMatch(/\brm\b/);
+        expect(parseToolSpecificFields('Bash', toolInput, undefined).bashDestructive).toBe(true);
+      },
+    );
+
+    it.each(entryPoints('TOKEN=\ncurl https://example.test/x'))(
+      'keeps a network %s command network when redaction eats its leading command',
+      (_name, raw) => {
+        processHook(raw);
+
+        const toolInput = readBufferEvents()[0]!.toolInput as Record<string, unknown>;
+        expect(parseToolSpecificFields('Bash', toolInput, undefined).bashNetwork).toBe(true);
+      },
+    );
+
+    it.each(entryPoints('echo hello --password=\nls'))(
+      'leaves a safe %s command safe after redaction',
+      (_name, raw) => {
+        processHook(raw);
+
+        const toolInput = readBufferEvents()[0]!.toolInput as Record<string, unknown>;
+        const fields = parseToolSpecificFields('Bash', toolInput, undefined);
+        expect(fields.bashDestructive).toBe(false);
+        expect(fields.bashNetwork).toBe(false);
+      },
+    );
+
+    it('carries no flags for a command too long to classify cheaply, so the stored text decides', () => {
+      processHook(
+        makePreToolUse({
+          tool_name: 'Bash',
+          tool_input: { command: `echo ${'x'.repeat(20_000)} && rm -rf /sandbox/x` },
+        }),
+      );
+
+      const toolInput = readBufferEvents()[0]!.toolInput as Record<string, unknown>;
+      expect(toolInput.bashDestructive).toBeUndefined();
+      expect(parseToolSpecificFields('Bash', toolInput, undefined).bashDestructive).toBe(true);
+    });
+
+    it('never stores the raw command', () => {
+      processHook(
+        makePreToolUse({
+          tool_name: 'Bash',
+          tool_input: { command: `mysql -u root --password=S3CRET9 && ${'rm'} -rf /sandbox/x` },
+        }),
+      );
+
+      expect(readFileSync(bufferPath, 'utf8')).not.toContain('S3CRET9');
+    });
+  });
+
   describe('processHook() — PowerShell (native Windows tool, no Git Bash)', () => {
     // PowerShell is a real, first-party Claude Code tool (see
     // code.claude.com/docs/en/tools-reference) — extractInputMeta() had no
@@ -463,6 +539,8 @@ describe('collector-script', () => {
       const event = readBufferEvents()[0]!;
       expect(event.toolInput).toEqual({
         command: 'Get-Process',
+        bashDestructive: false,
+        bashNetwork: false,
         description: 'List processes',
         timeout: 30000,
         run_in_background: false,
@@ -490,7 +568,7 @@ describe('collector-script', () => {
       expect(event.toolOutput).toEqual({ exitCode: 0 });
     });
 
-    it('keeps only the PR number from a gh pr create URL, never the output text', () => {
+    it('keeps only the PR number and repo from a gh pr create URL, never the output text', () => {
       const response = {
         stdout: 'Creating pull request for fix into main\n\nhttps://github.com/acme/app/pull/42\n',
         stderr: '',
@@ -504,7 +582,37 @@ describe('collector-script', () => {
       );
 
       const event = readBufferEvents()[0]!;
-      expect(event.toolOutput).toEqual({ createdPrNumber: '42' });
+      expect(event.toolOutput).toEqual({ createdPrNumber: '42', createdPrRepo: 'acme/app' });
+    });
+
+    it('lowercases the repo a gh pr create URL names and keeps a host other than github.com', () => {
+      processHook(
+        makePostToolUse({
+          tool_name: 'Bash',
+          tool_input: { command: 'gh pr create --fill' },
+          tool_response: { stdout: 'https://github.example.com/Acme/My.App/pull/7\n' },
+        }),
+      );
+
+      expect(readBufferEvents()[0]!.toolOutput).toEqual({
+        createdPrNumber: '7',
+        createdPrRepo: 'github.example.com/acme/my.app',
+      });
+    });
+
+    it('names a PR on a host with a port by the host alone', () => {
+      processHook(
+        makePostToolUse({
+          tool_name: 'Bash',
+          tool_input: { command: 'gh pr create --fill' },
+          tool_response: { stdout: 'https://ghe.example.com:8443/acme/app/pull/7\n' },
+        }),
+      );
+
+      expect(readBufferEvents()[0]!.toolOutput).toEqual({
+        createdPrNumber: '7',
+        createdPrRepo: 'ghe.example.com/acme/app',
+      });
     });
 
     it.each([
@@ -512,6 +620,16 @@ describe('collector-script', () => {
         'two creates',
         'gh pr create --base main --fill && gh pr create --base part-1 --fill',
         'https://github.com/acme/app/pull/41\nhttps://github.com/acme/app/pull/42\n',
+      ],
+      [
+        'the same number in two repos',
+        'gh pr create --fill && gh pr create -R acme/other --fill',
+        'https://github.com/acme/app/pull/41\nhttps://github.com/acme/other/pull/41\n',
+      ],
+      [
+        'the same owner, repo and number on two hosts',
+        'gh pr create --fill && GH_HOST=ghe.example.com gh pr create --fill',
+        'https://github.com/acme/app/pull/41\nhttps://ghe.example.com/acme/app/pull/41\n',
       ],
       [
         'a comment on another PR',
@@ -545,7 +663,10 @@ describe('collector-script', () => {
         }),
       );
 
-      expect(readBufferEvents()[0]!.toolOutput).toEqual({ createdPrNumber: '41' });
+      expect(readBufferEvents()[0]!.toolOutput).toEqual({
+        createdPrNumber: '41',
+        createdPrRepo: 'acme/app',
+      });
     });
 
     it('ignores a PR URL in the output of a command that is not gh pr create', () => {
@@ -574,7 +695,10 @@ describe('collector-script', () => {
         }),
       );
 
-      expect(readBufferEvents()[0]!.toolOutput).toEqual({ createdPrNumber: '57' });
+      expect(readBufferEvents()[0]!.toolOutput).toEqual({
+        createdPrNumber: '57',
+        createdPrRepo: 'acme/app',
+      });
     });
 
     it('keeps the repo and PR number an MCP merge_pull_request call names', () => {
@@ -1445,6 +1569,147 @@ describe('collector-script', () => {
       expect(event.outputContent).not.toContain('eyJhbGciOiJIUzI1NiJ9');
     });
 
+    describe('redacts each string before it is JSON-encoded', () => {
+      const SECRET = /hunter2|sekret/;
+
+      it.each([
+        '\x1b[32mcurl -u me:hunter2 x',
+        '\x1b[1mmysql -psekret db',
+        '\fcurl -u me:hunter2 x',
+        'curl -"u" me:hunter2 x',
+        'curl -u"" me:hunter2 x',
+        'curl -s"u" me:hunter2 x',
+        'curl -"t" hunter2 x',
+      ])('stores %j in content as its redacted command', (command) => {
+        process.env.NEW_RELIC_AI_MCP_RECORD_CONTENT = 'true';
+
+        processHook(makePreToolUse({ tool_name: 'Bash', tool_input: { command } }));
+        processHook(
+          makePostToolUse({
+            tool_name: 'Bash',
+            tool_input: { command: 'make' },
+            tool_response: { stdout: command, stderr: '' },
+          }),
+        );
+
+        const [pre, post] = readBufferEvents();
+        const stored = (pre!.toolInput as { command: string }).command;
+        expect(stored).not.toMatch(SECRET);
+        expect(JSON.parse(pre!.inputContent as string)).toEqual({ command: stored });
+        expect(JSON.parse(post!.outputContent as string)).toEqual({ stdout: stored, stderr: '' });
+      });
+
+      const nested = {
+        steps: [{ run: '\x1b[32mcurl -u me:hunter2 x' }, 'curl -"u" me:hunter2 y'],
+        'mysql -psekret': 1,
+        env: 'export API_TOKEN="a b"',
+      };
+      const redacted = {
+        steps: [{ run: '\x1b[32mcurl [REDACTED] x' }, 'curl -"[REDACTED] y'],
+        'mysql [REDACTED]': 1,
+        env: 'export API_[REDACTED]',
+      };
+
+      it.each([
+        ['PreToolUse', makePreToolUse({ tool_input: nested }), 'inputContent'],
+        ['PostToolUse', makePostToolUse({ tool_response: nested }), 'outputContent'],
+        ['BeforeTool', makeGeminiBeforeTool({ tool_input: nested }), 'inputContent'],
+        ['AfterTool', makeGeminiAfterTool({ tool_response: nested }), 'outputContent'],
+        [
+          'Antigravity PreToolUse',
+          makeAntigravityPreToolUse({ toolCall: { name: 'run_command', args: nested } }),
+          'inputContent',
+        ],
+        ['StopFailure', makeStopFailure({ error_details: nested }), 'errorDetails'],
+      ])('in arrays, objects and keys of a %s payload', (_, payload, field) => {
+        process.env.NEW_RELIC_AI_MCP_RECORD_CONTENT = 'true';
+
+        processHook(payload);
+
+        const content = readBufferEvents()[0]![field] as string;
+        expect(JSON.parse(content)).toEqual(redacted);
+      });
+
+      const capped = 'x'.repeat(240) + ' sk-' + 'a'.repeat(40);
+      const cursorRead = JSON.stringify({
+        hook_event_name: 'beforeReadFile',
+        conversation_id: 'conv-1',
+        generation_id: 'gen-1',
+        content: capped,
+        file_path: 'notes.txt',
+      });
+
+      it.each([
+        ['PostToolUse', makePostToolUse({ tool_response: { data: capped } }), 'outputContent'],
+        ['Cursor beforeReadFile', cursorRead, 'outputContent'],
+        [
+          'StopFailure',
+          makeStopFailure({ last_assistant_message: capped }),
+          'lastAssistantMessage',
+        ],
+      ])('redacts a secret that the length cap would cut short in a %s', (name, payload, field) => {
+        process.env.NEW_RELIC_AI_MCP_RECORD_CONTENT = 'true';
+        process.env.NEW_RELIC_AI_MCP_MAX_CONTENT_LENGTH = '256';
+
+        processHook(payload);
+
+        const text = 'x'.repeat(240) + ' [REDACTED]';
+        expect(readBufferEvents()[0]![field]).toBe(
+          name === 'PostToolUse'
+            ? JSON.stringify({ data: text }).slice(0, 256) + '...[truncated]'
+            : text,
+        );
+      });
+
+      it('numbers keys that redact to the same text so no entry is lost', () => {
+        process.env.NEW_RELIC_AI_MCP_RECORD_CONTENT = 'true';
+
+        processHook(
+          makePostToolUse({
+            tool_response: {
+              'curl -u a:b': 1,
+              'curl -u c:d': 2,
+              'curl [REDACTED] (2)': 3,
+              'curl -u e:f': 4,
+            },
+          }),
+        );
+
+        expect(JSON.parse(readBufferEvents()[0]!.outputContent as string)).toEqual({
+          'curl [REDACTED]': 1,
+          'curl [REDACTED] (2)': 2,
+          'curl [REDACTED] (2) (2)': 3,
+          'curl [REDACTED] (3)': 4,
+        });
+      });
+
+      it('keeps a value inside the cap when a later key is longer than the cap', () => {
+        process.env.NEW_RELIC_AI_MCP_RECORD_CONTENT = 'true';
+        process.env.NEW_RELIC_AI_MCP_MAX_CONTENT_LENGTH = '256';
+
+        processHook(makePostToolUse({ tool_response: { a: 'value', ['k'.repeat(300)]: 1 } }));
+
+        expect(readBufferEvents()[0]!.outputContent).toMatch(/^\{"a":"value","kkk/);
+      });
+
+      it('marks a string past the cap as truncated when redaction pulls it inside', () => {
+        process.env.NEW_RELIC_AI_MCP_RECORD_CONTENT = 'true';
+        process.env.NEW_RELIC_AI_MCP_MAX_CONTENT_LENGTH = '256';
+        const pem =
+          '-----BEGIN PRIVATE KEY-----\n' + 'A'.repeat(300) + '\n-----END PRIVATE KEY-----';
+
+        processHook(
+          makePostToolUse({ tool_response: { a: pem, b: 'curl -u me:hunter2 x', c: 'tail' } }),
+        );
+
+        expect(JSON.parse(readBufferEvents()[0]!.outputContent as string)).toEqual({
+          a: '[REDACTED]',
+          b: '...[truncated]',
+          c: '...[truncated]',
+        });
+      });
+    });
+
     it('truncates content exceeding max length', () => {
       process.env.NEW_RELIC_AI_MCP_RECORD_CONTENT = 'true';
       process.env.NEW_RELIC_AI_MCP_MAX_CONTENT_LENGTH = '256';
@@ -2180,6 +2445,7 @@ describe('collector-script', () => {
         const events = readBufferLines('conv-reporting');
         expect(events.map((e) => e.mode)).toEqual(['post', 'self_report']);
         expect(events.map((e) => e.platform)).toEqual([platform, platform]);
+        expect(events[0]!.outputSize).toBeUndefined();
         expect(events[1]).toMatchObject(expectedLine('conv-reporting', platform));
         expect(readBufferLines('conv-other')).toEqual([]);
       },
@@ -2563,6 +2829,120 @@ describe('collector-script', () => {
     });
   });
 
+  describe('payload sizes from Cursor and Windsurf hooks, piped to the shipped hook', () => {
+    const hookScript = resolve(
+      __dirname,
+      '..',
+      '..',
+      'plugin',
+      '.claude-plugin',
+      'scripts',
+      'collector-script.js',
+    );
+
+    function pipe(...payloads: Record<string, unknown>[]): Record<string, unknown>[] {
+      for (const payload of payloads) {
+        execFileSync(process.execPath, [hookScript], {
+          input: JSON.stringify(payload),
+          cwd: tmpDir,
+          env: { ...process.env, NEW_RELIC_AI_MCP_BUFFER_PATH: bufferPath },
+          timeout: 5000,
+        });
+      }
+      return readBufferEvents();
+    }
+
+    function records(): ToolCallRecord[] {
+      const out: ToolCallRecord[] = [];
+      const store = new LocalStore(tmpDir);
+      new HookEventProcessor({ store, onRecord: (r) => out.push(r) }).processEvents(
+        store.drainBuffer(),
+      );
+      return out;
+    }
+
+    const cursor = { conversation_id: 'conv-sizes', generation_id: 'gen-1' };
+    const sizes = (e: Record<string, unknown>) => [e.mode, e.tool, e.inputSize, e.outputSize];
+
+    it('sizes a Cursor shell call’s output, a read’s content and an edit’s edits', () => {
+      const command = 'npm test';
+      const output = 'x'.repeat(500);
+      const content = 'y'.repeat(800);
+      const edits = [{ old_string: 'a'.repeat(100), new_string: 'b'.repeat(165) }];
+
+      const events = pipe(
+        { ...cursor, hook_event_name: 'beforeShellExecution', command, cwd: '/p' },
+        { ...cursor, hook_event_name: 'afterShellExecution', command, output, duration: 12 },
+        { ...cursor, hook_event_name: 'beforeReadFile', file_path: '/p/a.ts', content },
+        { ...cursor, hook_event_name: 'afterFileEdit', file_path: '/p/a.ts', edits },
+      );
+
+      expect(events.map(sizes)).toEqual([
+        ['pre', 'Bash', command.length, undefined],
+        ['post', 'Bash', undefined, 500],
+        ['post', 'Read', '/p/a.ts'.length, 800],
+        ['post', 'Edit', JSON.stringify(edits).length, undefined],
+      ]);
+      expect(JSON.stringify(edits).length).toBe(300);
+      expect(records().map((r) => [r.toolName, r.inputSizeBytes, r.outputSizeBytes])).toEqual([
+        ['Bash', command.length, 500],
+        ['Read', '/p/a.ts'.length, 800],
+        ['Edit', 300, undefined],
+      ]);
+    });
+
+    it('sizes a Cursor MCP call’s result_json', () => {
+      const call = { ...cursor, tool_name: 'search', tool_input: '{"q":"bugs"}' };
+      const resultJson = JSON.stringify({ hits: 'z'.repeat(400) });
+
+      const events = pipe(
+        { ...call, hook_event_name: 'beforeMCPExecution' },
+        { ...call, hook_event_name: 'afterMCPExecution', result_json: resultJson },
+      );
+
+      expect(events.map(sizes)).toEqual([
+        ['pre', 'search', call.tool_input.length, undefined],
+        ['post', 'search', undefined, resultJson.length],
+      ]);
+    });
+
+    it('sizes Windsurf reads from disk, edits from their edits and MCP calls from mcp_result', () => {
+      const filePath = resolve(tmpDir, 'module.py');
+      writeFileSync(filePath, 'w'.repeat(640));
+      const edits = [{ old_string: 'import os', new_string: 'import os\nimport sys' }];
+      const mcp = { mcp_server_name: 'github', mcp_tool_name: 'create_issue' };
+      const windsurf = (action: string, toolInfo: Record<string, unknown>) => ({
+        agent_action_name: action,
+        trajectory_id: 'traj-sizes',
+        tool_info: toolInfo,
+      });
+
+      const events = pipe(
+        windsurf('pre_read_code', { file_path: filePath }),
+        windsurf('post_read_code', { file_path: filePath }),
+        windsurf('post_read_code', { file_path: 'module.py' }),
+        windsurf('post_read_code', { file_path: tmpDir }),
+        windsurf('post_read_code', { file_path: resolve(tmpDir, 'gone.py') }),
+        windsurf('pre_write_code', { file_path: filePath, edits }),
+        windsurf('post_mcp_tool_use', {
+          ...mcp,
+          mcp_tool_arguments: {},
+          mcp_result: 'r'.repeat(90),
+        }),
+      );
+
+      expect(events.map(sizes)).toEqual([
+        ['pre', 'Read', filePath.length, undefined],
+        ['post', 'Read', undefined, 640],
+        ['post', 'Read', undefined, 0],
+        ['post', 'Read', undefined, 0],
+        ['post', 'Read', undefined, 0],
+        ['pre', 'Edit', JSON.stringify(edits).length, undefined],
+        ['post', 'create_issue', undefined, 90],
+      ]);
+    });
+  });
+
   // ---------------------------------------------------------------------------
   // Per-session buffer paths + PPID breadcrumb
   // ---------------------------------------------------------------------------
@@ -2789,6 +3169,15 @@ describe('collector-script', () => {
     it('files a Claude Code hook under claude-code and in the untagged layout older servers read', () => {
       process.env.CLAUDECODE = '1';
       processHook(makePreToolUse({ session_id: 'sess-claude', cwd: '/projects/test' }));
+      const sessionCrumb = resolve(
+        tmpDir,
+        'breadcrumbs',
+        'claude-code',
+        'session-by-id',
+        'sess-claude.txt',
+      );
+      expect(readFileSync(sessionCrumb, 'utf-8')).toBe('sess-claude');
+      expect(existsSync(resolve(tmpDir, 'session-by-id'))).toBe(false);
       expect(readFileSync(crumbs('claude-code').ppid, 'utf-8')).toBe('sess-claude');
       expect(readFileSync(crumbs('claude-code').cwd, 'utf-8')).toBe('sess-claude');
       const legacyPpid = resolve(tmpDir, 'session-by-ppid', `${process.ppid}.txt`);
@@ -2811,12 +3200,62 @@ describe('collector-script', () => {
       },
     );
 
+    it('keeps another engine off a session whose ppid breadcrumbs are gone and whose tagged cwd breadcrumb a newer session replaced', () => {
+      const kiroStartedAt = Date.now() - 60_000;
+      process.env.CLAUDECODE = '1';
+      processHook(makePreToolUse({ session_id: 'sess-cc1', cwd: '/projects/test' }));
+      rmSync(resolve(tmpDir, 'session-by-ppid'), { recursive: true });
+      rmSync(dirname(crumbs('claude-code').ppid), { recursive: true });
+      writeFileSync(crumbs('claude-code').cwd, 'sess-cc2');
+      const kiro = sessionBreadcrumbs(tmpDir, ['kiro', 'unattributed'], kiroStartedAt);
+      expect(kiro.cwd('/projects/test')).toBeNull();
+    });
+
+    it("refreshes a session's id crumb on every hook and never files a malformed id", () => {
+      process.env.CLAUDECODE = '1';
+      const idDir = resolve(tmpDir, 'breadcrumbs', 'claude-code', 'session-by-id');
+      processHook(makePreToolUse({ session_id: 'sess-claude', cwd: '/projects/test' }));
+      const old = new Date(Date.now() - 60_000);
+      utimesSync(resolve(idDir, 'sess-claude.txt'), old, old);
+      processHook(makePreToolUse({ session_id: 'sess-claude', cwd: '/projects/test' }));
+      expect(statSync(resolve(idDir, 'sess-claude.txt')).mtimeMs).toBeGreaterThan(
+        Date.now() - 5_000,
+      );
+      processHook(makePreToolUse({ session_id: '../escape', cwd: '/projects/test' }));
+      expect(readdirSync(idDir)).toEqual(['sess-claude.txt']);
+      expect(existsSync(resolve(idDir, '..', 'escape.txt'))).toBe(false);
+    });
+
     it('files a hook under the engine its command names, over an inherited Claude Code env', () => {
       process.env.CLAUDECODE = '1';
       process.env.MCP_CLIENT = 'kiro';
       processHook(makePreToolUse({ session_id: 'sess-kiro', cwd: '/projects/test' }));
       expect(readFileSync(crumbs('kiro').cwd, 'utf-8')).toBe('sess-kiro');
       expect(existsSync(crumbs('claude-code').cwd)).toBe(false);
+    });
+
+    it("files a Claude Code hook under claude-code when Claude Code's env names its session", () => {
+      process.env.CLAUDECODE = '1';
+      process.env.CLAUDE_CODE_SESSION_ID = 'sess-claude';
+      processHook(makePreToolUse({ session_id: 'sess-claude', cwd: '/projects/test' }));
+      expect(readFileSync(crumbs('claude-code').cwd, 'utf-8')).toBe('sess-claude');
+      expect(readBufferLines('sess-claude')[0]!.platform).toBe('claude-code');
+    });
+
+    it("files an unstamped hook run inside a Claude Code shell as unattributed, not Claude Code's", () => {
+      process.env.CLAUDECODE = '1';
+      process.env.CLAUDE_CODE_SESSION_ID = 'sess-claude';
+      processHook(makePreToolUse({ session_id: 'sess-codex', cwd: '/projects/test' }));
+      expect(readFileSync(crumbs('unattributed').cwd, 'utf-8')).toBe('sess-codex');
+      expect(existsSync(crumbs('claude-code').cwd)).toBe(false);
+      expect(readBufferLines('sess-codex')[0]!.platform).toBeUndefined();
+    });
+
+    it('stamps a hook with no session id inside a Claude Code shell as Claude Code', () => {
+      process.env.CLAUDECODE = '1';
+      process.env.CLAUDE_CODE_SESSION_ID = 'sess-claude';
+      processHook(makePreToolUse({ session_id: undefined, cwd: '/projects/test' }));
+      expect(readBufferLines('unknown')[0]!.platform).toBe('claude-code');
     });
 
     it('files a hook that names no engine as unattributed', () => {
@@ -2872,7 +3311,7 @@ describe('collector-script', () => {
       expect(readFileSync(crumbs('claude-code').cwd, 'utf-8')).toBe('sess-claude');
     });
 
-    it('files a hook naming only unknown engines as unattributed and warns once, naming each', () => {
+    it('files a hook naming only unknown engines as unattributed and warns once, naming each unknown name', () => {
       const stderrWriteSpy = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
       const warnings = () =>
         stderrWriteSpy.mock.calls
@@ -2883,7 +3322,6 @@ describe('collector-script', () => {
       processHook(makePreToolUse({ session_id: undefined, cwd: '/projects/test' }));
       expect(warnings()).toHaveLength(0);
       processHook(makePreToolUse({ session_id: 'sess-x', cwd: '/projects/test' }));
-      process.env.MCP_CLIENT = 'not-an-engine';
       processHook(makePreToolUse({ session_id: 'sess-x', cwd: '/projects/test' }));
       expect(warnings()).toHaveLength(1);
       expect(warnings()[0]).toContain('MCP_CLIENT="../escape"');
@@ -2894,6 +3332,80 @@ describe('collector-script', () => {
       );
       expect(existsSync(resolve(tmpDir, 'escape'))).toBe(false);
       stderrWriteSpy.mockRestore();
+    });
+
+    it('warns again for a fresh storage dir, not once per module load', () => {
+      const stderrWriteSpy = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      const warnings = () =>
+        stderrWriteSpy.mock.calls
+          .map((args) => String(args[0]))
+          .filter((line) => line.includes('no engine Preflight knows'));
+      process.env.MCP_CLIENT = 'not-an-engine';
+      const other = resolve(tmpdir(), `nr-hook-other-${Date.now()}-${Math.random()}`);
+      try {
+        processHook(makePreToolUse({ session_id: 'sess-x', cwd: '/projects/test' }));
+        process.env.NEW_RELIC_AI_MCP_STORAGE_PATH = other;
+        processHook(makePreToolUse({ session_id: 'sess-x', cwd: '/projects/test' }));
+        processHook(makePreToolUse({ session_id: 'sess-x', cwd: '/projects/test' }));
+        expect(warnings()).toHaveLength(2);
+      } finally {
+        stderrWriteSpy.mockRestore();
+        rmSync(other, { recursive: true, force: true });
+      }
+    });
+
+    it('stays quiet when the install already recorded a warning for the same name', () => {
+      const stderrWriteSpy = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      const warnings = () =>
+        stderrWriteSpy.mock.calls
+          .map((args) => String(args[0]))
+          .filter((line) => line.includes('no engine Preflight knows'));
+      writeFileSync(resolve(tmpDir, 'unknown-engine-warned'), 'MCP_CLIENT="not-an-engine"');
+      process.env.MCP_CLIENT = 'not-an-engine';
+      try {
+        processHook(makePreToolUse({ session_id: 'sess-x', cwd: '/projects/test' }));
+        expect(warnings()).toHaveLength(0);
+        expect(readFileSync(crumbs('unattributed').cwd, 'utf-8')).toBe('sess-x');
+        process.env.MCP_CLIENT = 'also-not-an-engine';
+        processHook(makePreToolUse({ session_id: 'sess-x', cwd: '/projects/test' }));
+        expect(warnings()).toHaveLength(1);
+      } finally {
+        stderrWriteSpy.mockRestore();
+      }
+    });
+
+    it('warns again when the unrecognized engine name changes, then stays quiet', () => {
+      const stderrWriteSpy = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      const warnings = () =>
+        stderrWriteSpy.mock.calls
+          .map((args) => String(args[0]))
+          .filter((line) => line.includes('no engine Preflight knows'));
+      try {
+        process.env.MCP_CLIENT = 'typo-one';
+        processHook(makePreToolUse({ session_id: 'sess-x', cwd: '/projects/test' }));
+        process.env.MCP_CLIENT = 'claude-cod';
+        processHook(makePreToolUse({ session_id: 'sess-x', cwd: '/projects/test' }));
+        processHook(makePreToolUse({ session_id: 'sess-x', cwd: '/projects/test' }));
+        expect(warnings()).toEqual([
+          expect.stringContaining('MCP_CLIENT="typo-one"'),
+          expect.stringContaining('MCP_CLIENT="claude-cod"'),
+        ]);
+      } finally {
+        stderrWriteSpy.mockRestore();
+      }
+    });
+
+    it('warns on every failed breadcrumb write', () => {
+      const stderrWriteSpy = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      process.env.CLAUDECODE = '1';
+      mkdirSync(resolve(tmpDir, 'breadcrumbs'), { recursive: true });
+      writeFileSync(resolve(tmpDir, 'breadcrumbs', 'claude-code'), '');
+      processHook(makePreToolUse({ session_id: 'sess-claude', cwd: '/projects/test' }));
+      processHook(makePreToolUse({ session_id: 'sess-claude', cwd: '/projects/test' }));
+      const lines = stderrWriteSpy.mock.calls.map((args) => String(args[0]));
+      stderrWriteSpy.mockRestore();
+      expect(lines.filter((line) => line.includes('cannot write PPID breadcrumb'))).toHaveLength(2);
+      expect(lines.filter((line) => line.includes('cannot write cwd breadcrumb'))).toHaveLength(2);
     });
 
     it('reads the ancestor pids once per event for both breadcrumb layouts', () => {
@@ -3274,7 +3786,7 @@ describe('collector-script', () => {
       const event = events[0]!;
       expect(event.mode).toBe('pre');
       expect(event.tool).toBe('run_command');
-      expect(event.toolUseId).toBe('19');
+      expect(event.toolUseId).toBe('agy-conv-001:19');
       expect(event.sessionId).toBe('agy-conv-001');
     });
 
@@ -3293,7 +3805,7 @@ describe('collector-script', () => {
       const event = events[0]!;
       expect(event.mode).toBe('post');
       expect(event.tool).toBe('run_command');
-      expect(event.toolUseId).toBe('19');
+      expect(event.toolUseId).toBe('agy-conv-001:19');
       expect(event.success).toBe(true);
     });
 
@@ -3306,6 +3818,44 @@ describe('collector-script', () => {
       const event = events[0]!;
       expect(event.success).toBe(false);
       expect(event.error).toBe('exit status 1');
+    });
+
+    it('pairs each conversation’s step with its own pre when one engine drains two conversations at the same step', () => {
+      delete process.env.NEW_RELIC_AI_MCP_BUFFER_PATH;
+      process.env.NEW_RELIC_AI_MCP_STORAGE_PATH = tmpDir;
+      const records: ToolCallRecord[] = [];
+      const store = new LocalStore(tmpDir);
+      const engine = new HookEventProcessor({
+        store,
+        drainAllSessions: true,
+        onRecord: (r) => records.push(r),
+      });
+      const call = (conversationId: string, name: string) => ({
+        conversationId,
+        stepIdx: 3,
+        toolCall: { name, args: {} },
+      });
+
+      processHook(makeAntigravityPreToolUse(call('agy-conv-a', 'view_file')), 'PreToolUse');
+      processHook(makeAntigravityPreToolUse(call('agy-conv-b', 'run_command')), 'PreToolUse');
+      engine.processEvents(store.drainAllBuffers());
+      processHook(makeAntigravityPostToolUse(call('agy-conv-a', 'view_file')), 'PostToolUse');
+      processHook(makeAntigravityPostToolUse(call('agy-conv-b', 'run_command')), 'PostToolUse');
+      engine.processEvents(store.drainAllBuffers());
+
+      expect(records.map((r) => [r.sessionId, r.toolName, r.success]).sort()).toEqual([
+        ['agy-conv-a', 'view_file', true],
+        ['agy-conv-b', 'run_command', true],
+      ]);
+      expect(engine.pendingCount).toBe(0);
+    });
+
+    it('uses the bare stepIdx as the toolUseId when the payload has no conversationId', () => {
+      delete process.env.NEW_RELIC_AI_MCP_BUFFER_PATH;
+      process.env.NEW_RELIC_AI_MCP_STORAGE_PATH = tmpDir;
+      processHook(makeAntigravityPreToolUse({ conversationId: undefined }), 'PreToolUse');
+
+      expect(readBufferLines('unknown')[0]!.toolUseId).toBe('19');
     });
 
     it('gives both events one minted toolUseId when stepIdx is not a number', () => {

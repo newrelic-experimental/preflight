@@ -3,6 +3,7 @@ import {
   toolCallToNrEvent,
   turnCostToNrEvents,
   skillRunToNrEvent,
+  workUnitToNrEvent,
   codingTaskToNrEvent,
   antiPatternToNrEvent,
   retryAlertToNrEvent,
@@ -30,6 +31,7 @@ import type { AntiPattern } from '../metrics/anti-patterns.js';
 import { RetryDetector } from '../metrics/retry-detector.js';
 import type { ThrashingAlert } from '../metrics/retry-detector.js';
 import type { ClosedTurn, TurnCostAttribution } from '../metrics/turn-cost-attributor.js';
+import type { ClosedSkillRun } from '../metrics/skill-run-ledger.js';
 import type { ContextTurnSnapshot, ToolContextContribution } from '../metrics/context-tracker.js';
 import { SessionTracker } from '../metrics/session-tracker.js';
 import { CostTracker } from '../metrics/cost-tracker.js';
@@ -960,8 +962,8 @@ describe('NrIngestManager', () => {
     });
   });
 
-  describe('ingestToolCall() securityAlertToNrEvent wiring', () => {
-    it('emits a SecurityAlert event when the audit record carries a security alert', async () => {
+  describe('ingestToolCall() security alerts', () => {
+    it('reports a triggered alert as AiAuditEvent attributes without a separate event', async () => {
       const manager = new NrIngestManager(makeIngestOptions());
 
       manager.ingestToolCall(makeRecord({ toolName: 'Bash', command: 'rm -rf /' }));
@@ -972,15 +974,16 @@ describe('NrIngestManager', () => {
       const sentEvents = (mockSendEvents.mock.calls[0] as unknown[])[0] as Array<
         Record<string, unknown>
       >;
-      // AiToolCall + AiAuditEvent + SecurityAlert
-      expect(sentEvents).toHaveLength(3);
-      const alertEvent = sentEvents.find((e) => e.eventType === 'SecurityAlert')!;
-      expect(alertEvent).toBeDefined();
-      expect(alertEvent.severity).toBe('critical');
-      expect(alertEvent.alert_type).toBe('destructive_command');
+      expect(sentEvents.map((e) => e.eventType).sort()).toEqual(['AiAuditEvent', 'AiToolCall']);
+      const auditEvent = sentEvents.find((e) => e.eventType === 'AiAuditEvent')!;
+      expect(auditEvent).toMatchObject({
+        'audit.security_alert': true,
+        'audit.severity': 'critical',
+        'audit.alert_type': 'destructive_command',
+      });
     });
 
-    it('does not emit a SecurityAlert event for a benign tool call', async () => {
+    it('marks a benign tool call as not alerting, with no separate event', async () => {
       const manager = new NrIngestManager(makeIngestOptions());
 
       manager.ingestToolCall(makeRecord({ toolName: 'Read', filePath: '/src/index.ts' }));
@@ -993,7 +996,8 @@ describe('NrIngestManager', () => {
       >;
       // AiToolCall + AiAuditEvent only
       expect(sentEvents).toHaveLength(2);
-      expect(sentEvents.find((e) => e.eventType === 'SecurityAlert')).toBeUndefined();
+      const auditEvent = sentEvents.find((e) => e.eventType === 'AiAuditEvent')!;
+      expect(auditEvent['audit.security_alert']).toBe(false);
     });
   });
 
@@ -4458,5 +4462,75 @@ describe('NrIngestManager.ingestSkillRun()', () => {
       skill_run_id: 'run-10',
       session_id: 'trace-1',
     });
+  });
+});
+
+describe('AiWorkUnit', () => {
+  const run: ClosedSkillRun = {
+    stamp: { name: 'review', source: 'slash', runId: 'run-1' },
+    sessionId: 'sess-1',
+    startedAt: 1_700_000_000_000,
+    endedAt: 1_700_000_002_500,
+    toolCallCount: 3,
+    pricedCallCount: 2,
+    costUsd: 0.25,
+    inputTokens: 1_000,
+    outputTokens: 200,
+    cacheReadTokens: 30,
+    cacheCreationTokens: 4,
+  };
+
+  it('emits an unstamped main-agent run as claude-code, untagged, with no parent session', () => {
+    const event = workUnitToNrEvent(run, {
+      developer: 'dev1',
+      appName: 'my-app',
+      sessionId: 'sess-1',
+      teamId: 'team-a',
+      companionMode: true,
+    });
+
+    expect(event).toStrictEqual({
+      eventType: 'AiWorkUnit',
+      event_version: 1,
+      timestamp: 1_700_000_002_500,
+      unit_kind: 'skill_run',
+      skill_name: 'review',
+      skill_source: 'slash',
+      skill_run_id: 'run-1',
+      started_at: 1_700_000_000_000,
+      duration_ms: 2_500,
+      cost_usd: 0.25,
+      input_tokens: 1_000,
+      output_tokens: 200,
+      cache_read_tokens: 30,
+      cache_creation_tokens: 4,
+      tool_call_count: 3,
+      priced_call_count: 2,
+      developer: 'dev1',
+      app_name: 'my-app',
+      platform: 'claude-code',
+      session_id: 'sess-1',
+      team_id: 'team-a',
+    });
+  });
+
+  it('routes a subagent run with no session under the manager session', async () => {
+    const manager = new NrIngestManager(makeIngestOptions({ sessionTraceId: 'trace-1' }));
+    manager.ingestWorkUnit({ ...run, sessionId: null, agentId: 'agent-9' });
+    manager.start();
+    await manager.stop();
+
+    const sentEvents = (mockSendEvents.mock.calls[0] as unknown[])[0] as Array<
+      Record<string, unknown>
+    >;
+    expect(sentEvents.filter((e) => e.eventType === 'AiWorkUnit')).toMatchObject([
+      {
+        skill_run_id: 'run-1',
+        session_id: 'trace-1',
+        parent_session_id: 'trace-1',
+        agent_id: 'agent-9',
+        developer: 'test-dev',
+      },
+    ]);
   });
 });

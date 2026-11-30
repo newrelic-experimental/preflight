@@ -254,7 +254,7 @@ Self-report token usage for cost tracking. An agent calls it to report its own t
 
 `accepted` means the engine handed the report to the hook, not that it is saved. It stays `true` when `hooks_detected` is `false`, because the hook records only an accepted reply and the check can miss a hook that runs. Read `hooks_detected` and `message` to learn whether the report is likely saved.
 
-**On Cursor and Windsurf.** One engine serves every chat in the window, so the hook saves a report to the conversation that made it. These engines stay pending, because their adapters declare no session breadcrumb writers. This path is on when `MCP_CLIENT` or `NEW_RELIC_AI_PLATFORM` names the client, or when its hooks file runs `preflight-collector` for the post-MCP event. A host that Preflight detects as Cursor only from an inherited `CURSOR_TRACE_ID` keeps recording in process. The tool takes a `report_id`, a new random value (such as a UUID) per call. A retry keeps its `report_id`. Preflight saves a report with the same `report_id` and the same counts and model once per conversation, and a reused `report_id` with different counts as a new report. While the engine is pending, `report_id` is required. If an engine of one of these clients ever resolved a session, which none does today, a call without `report_id` would be recorded in that engine's own session, as before.
+**On Cursor and Windsurf.** One engine serves every chat in the window, so the hook saves a report to the conversation that made it. These engines stay pending, because their adapters declare no session breadcrumb writers. This path is on when `MCP_CLIENT` or `NEW_RELIC_AI_PLATFORM` names the client, or when its hooks file runs `preflight-collector` for the post-MCP event. A host that Preflight detects as Cursor only from an inherited `CURSOR_TRACE_ID` keeps recording in process. The tool takes a `report_id`, a new random value (such as a UUID) per call. A retry keeps its `report_id`. Within 7 days, Preflight saves a report with the same `report_id` and the same counts and model once per conversation, and a reused `report_id` with different counts as a new report. While the engine is pending, `report_id` is required. If an engine of one of these clients ever resolved a session, which none does today, a call without `report_id` would be recorded in that engine's own session, as before.
 
 - The tool replies `{"accepted": true, "recorded_by": "hook", "hooks_detected": ..., ...}`. Preflight's `afterMCPExecution` (Cursor) or `post_mcp_tool_use` (Windsurf) hook then sees this reply and the call's arguments, and writes the report into that conversation's hook buffer. It writes nothing for an error result, another `report_id`, a synthetic or unknown conversation id, or a server whose `mcp_server_name` neither contains `preflight` (such as `newrelic-preflight`) nor is the older `nr-ai-observability`.
 - `hooks_detected` is `false` when neither the user-level hooks file (`~/.cursor/hooks.json`, `~/.codeium/windsurf/hooks.json`) nor the project's (`.cursor/hooks.json`, `.windsurf/hooks.json`) runs `preflight-collector` for that event. The message then says the report may not be saved and how to add the hook. When the hook is found, the message says it should record the report only if a server key in the client's MCP config (`~/.cursor/mcp.json`, `.cursor/mcp.json`, `~/.codeium/windsurf/mcp_config.json`) contains `preflight`. Otherwise it says the report may not be saved and asks to rename the key. The check is best effort. It reads the project file under the engine's working directory, which may not be the workspace root, and the hook still saves the report if it runs from a file the check does not read.
@@ -1354,6 +1354,30 @@ Data-driven model recommendation ranked by historical efficiency score, cost, an
 - Ranks by efficiency descending, cost ascending on ties, null-efficiency last.
 - Assigns confidence tier based on the top-ranked model's session count.
 
+**Published file:** For consumers that cannot call an MCP tool, such as a SessionStart hook, the overall verdict is also written to `model-recommendation.json` in the configured storage directory (`~/.newrelic-preflight/` by default). It is first written about 10 seconds after startup, then hourly, only while `confidence` is `high`. When confidence drops, the file is removed. The file is rewritten only when the recommended model or its ranked stats change. Writes are atomic (temp file, then rename), and temp files left by a crashed write are removed on the next publish. No hook reads it by default.
+
+```json
+{
+  "schemaVersion": 1,
+  "recommendedModel": "claude-sonnet-4-20250514",
+  "confidence": "high",
+  "basedOn": {
+    "ranked": [
+      {
+        "model": "claude-sonnet-4-20250514",
+        "sessionCount": 25,
+        "avgCostUsd": 0.04,
+        "avgEfficiencyScore": 0.82,
+        "avgTaskSuccessRate": 0.95
+      }
+    ]
+  },
+  "generatedAt": 1746345600000
+}
+```
+
+`basedOn.ranked` is the same list the tool returns. `generatedAt` is the time of the last write, not the verdict's age.
+
 **Requires:** `TrendAnalyzer`
 
 Source: `src/metrics/trend-analyzer.ts`, `src/tools/cross-session-tools.ts`
@@ -1466,7 +1490,7 @@ Cost attribution per tool type — approximate, based on turn-level token correl
 
 **How it works:** Attributes token costs reported via `nr_observe_report_tokens` to the tool calls that occurred within the same conversation turn. Each turn's cost is split evenly across its tool calls, then aggregated by tool type. `attributionRate` is the fraction of tool calls whose turn had a token report. Results are approximate — cost is correlated at the turn level, not the individual call level. `evictedToolBursts` counts tool-call bursts dropped without a closing token report, either because the burst went stale or the pending queue overflowed. Each one's cost is lost, so a value above zero means `totalAttributedCost` understates real spend. A token report that no burst claims is not counted: it becomes its own response turn.
 
-`costBySkill` has one row per skill name (`code-review`, `pstack:how`) and covers every tool call made inside that skill's runs. A run opens on a named `Skill` call or a `/<skill>` prompt and lasts until the next prompt or the next skill. `callCount` counts invocations, and `avgCost` is cost per invocation. `attributedCallCount`, `totalDurationMs`, cost, and tokens cover the tool calls inside the runs, each with the same even split of its turn that `costByToolType` uses, so a Read inside a skill run counts in both `costByToolType.Read` and that skill's row. Skill calls that arrive without a skill name (some non-Claude-Code adapters) open no run. Runs, calls, and time per skill over any window are also available in New Relic, since every `AiToolCall` inside a run carries `skill_name`, `skill_source`, and `skill_run_id`. `AiSkillRun` is emitted once when each run opens, so `runs` also counts runs whose replies made no tool calls. `calls` and `hours` come from `AiToolCall` alone:
+`costBySkill` has one row per skill name (`code-review`, `pstack:how`) and covers every tool call made inside that skill's runs. A run opens on a named `Skill` call or a `/<skill>` prompt and lasts until the next prompt or the next skill. In a session that has never sent a prompt event, a main-agent call that starts after more than 30 seconds with no call running also ends the run, so a hook install without prompt events does not keep one run open for the rest of the session. Users of current installs, whose hooks send prompt events, see no change. `callCount` counts invocations, and `avgCost` is cost per invocation. `attributedCallCount`, `totalDurationMs`, cost, and tokens cover the tool calls inside the runs, each with the same even split of its turn that `costByToolType` uses, so a Read inside a skill run counts in both `costByToolType.Read` and that skill's row. Skill calls that arrive without a skill name (some non-Claude-Code adapters) open no run. Runs, calls, and time per skill over any window are also available in New Relic, since every `AiToolCall` inside a run carries `skill_name`, `skill_source`, and `skill_run_id`. `AiSkillRun` is emitted once when each run opens, so `runs` also counts runs whose replies made no tool calls. `calls` and `hours` come from `AiToolCall` alone:
 
 ```sql
 FROM AiToolCall, AiSkillRun SELECT uniqueCount(skill_run_id) AS runs, filter(count(*), WHERE eventType() = 'AiToolCall') AS calls, sum(duration_ms)/3.6e6 AS hours WHERE skill_name IS NOT NULL FACET skill_name SINCE 1 week ago
@@ -1604,7 +1628,7 @@ Thrashing and retry detection alerts within a sliding window.
 
 **Data source:** `RetryDetector`
 
-**How it works:** Tracks repeated tool calls with identical or highly similar inputs (similarity ≥ 0.8, via Levenshtein distance or exact input-hash match) within a rolling window (default: 5 calls). Fires an alert when the same input appears 3+ times consecutively. `totalTokensWasted` estimates tokens consumed on redundant calls (`inputSize / 4`).
+**How it works:** Within a rolling window (default: 5 calls), takes a tool's first failed call and the calls after it. Fires an alert when there are 3+ of them and every one failed or every one repeats the failed call's input exactly. Successful calls before the first failure never count. `totalTokensWasted` estimates tokens consumed on redundant calls (`inputSize / 4`).
 
 **Requires:** `RetryDetector`
 

@@ -41,6 +41,7 @@ import {
   GitActivityRecorder,
   type GitActivityRecord,
 } from '../../metrics/git-activity-recorder.js';
+import type { PrRef } from '../../metrics/pr-ref.js';
 import { ActivityStore } from '../../metrics/git-activity-store.js';
 import type { GitEfficiencyMetrics } from '../../metrics/git-efficiency-tracker.js';
 import { resolveScopeParam, resolveWindowParam } from '../../metrics/git-window-params.js';
@@ -85,13 +86,23 @@ import type {
   SkillCostEntry,
   ToolTypeCostEntry,
 } from '../../metrics/turn-cost-attributor.js';
-import { computeUsageInsights } from '../../metrics/usage-insights.js';
+import {
+  computeUsageInsights,
+  usageInsightsWindow,
+  type UsageInsightsOptions,
+} from '../../metrics/usage-insights.js';
+import type { ArtifactEntry, ArtifactGroup } from '../../artifacts/artifact-index.js';
 import type { AuditRecord } from '../../security/audit-trail.js';
 import type {
   FullSessionSummary,
   PersistedAntiPattern,
   SessionFileInfo,
 } from '../../storage/session-store.js';
+import {
+  lastDaysWindow,
+  loadSessionsActiveIn,
+  type WindowedSession,
+} from '../../storage/session-window.js';
 import {
   hasRecordedUsage,
   toPersistedAntiPatterns,
@@ -424,6 +435,8 @@ export interface ObservabilityHealthSnapshot {
 }
 
 export interface ApiHandlerDeps {
+  /** Git identity lookups for the git-efficiency routes. Defaults to a resolver of its own. */
+  readonly identityResolver?: WorktreeIdentityResolver;
   readonly sessionTracker?: { getMetrics: () => LiveSessionMetrics };
   readonly sessionStore?: {
     loadTodaySessions: () => FullSessionSummary[];
@@ -527,6 +540,11 @@ export interface ApiHandlerDeps {
   readonly decisionTracker?: { getMetrics: (sessionId?: string) => DecisionTreeMetrics };
   readonly turnCostAttributor?: { getMetrics: (sessionId?: string) => CostAttributionMetrics };
   readonly auditTrailManager?: { getAuditLog: (limit?: number) => readonly AuditRecord[] };
+  /** Present only when `experimentalArtifacts` is on. `find` must return only indexed entries. */
+  readonly artifactIndex?: {
+    list: () => readonly ArtifactGroup[];
+    find: (path: string) => ArtifactEntry | null;
+  };
   readonly weeklySummaryGenerator?: WeeklySummaryGenerator;
   readonly budgetTracker?: { getStatus: () => BudgetStatus };
   readonly latencyTracker?: { getMetrics: () => LatencyMetrics };
@@ -625,6 +643,7 @@ export interface ApiHandlerDeps {
       breakdowns: ReadonlyArray<Readonly<Record<string, ModelBreakdownEntry>>>,
     ) => ModelUsageMetrics;
   };
+  readonly modelUsageTrackerHoldsOnlyOwnSession?: boolean;
   readonly toolCallBuffer?: { getRecords: () => readonly ToolCallRecord[] };
   readonly liveSessionRegistry?: {
     getLiveSessions: () => string[];
@@ -678,6 +697,15 @@ function jsonOk(res: ServerResponse, body: unknown): void {
 function unavailable(res: ServerResponse, what: string): void {
   const payload = JSON.stringify({ error: 'unavailable', what });
   res.writeHead(503, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': String(Buffer.byteLength(payload)),
+  });
+  res.end(payload);
+}
+
+function jsonError(res: ServerResponse, status: number, error: string): void {
+  const payload = JSON.stringify({ error });
+  res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
     'content-length': String(Buffer.byteLength(payload)),
   });
@@ -740,28 +768,64 @@ function mergeSkillCostEntry(
   };
 }
 
+function scaled<T extends { readonly [K in keyof T]: number }>(values: T, weight: number): T {
+  const entries = Object.entries(values) as Array<[string, number]>;
+  return Object.fromEntries(entries.map(([k, v]) => [k, v * weight])) as T;
+}
+
+// A bucket keeps no day split, so a window's share of it scales every number.
+// Counts stay fractional until the window's sum is rounded once.
+function scaleBucket(bucket: AttributionBucket, weight: number): AttributionBucket {
+  if (weight === 1) return bucket;
+  const { breakdown, breakdownUsd, ...totals } = bucket;
+  return {
+    ...scaled(totals, weight),
+    ...(breakdown && { breakdown: scaled(breakdown, weight) }),
+    ...(breakdownUsd && { breakdownUsd: scaled(breakdownUsd, weight) }),
+  };
+}
+
 /**
  * Folds one session's persisted tool/skill attribution buckets into the
  * given accumulators (mutated in place) — shared by both GET
  * /api/cost-per-tool paths that merge persisted sessions: the unwindowed
  * (today, live-tracker-merged) path and the windowed (persisted-only,
  * multi-day) path. Returns the cost attributed to this session's tool
- * buckets, for callers tracking a running total.
+ * buckets, for callers tracking a running total. `weight` is the window's
+ * share of the session.
  */
 function foldSessionAttributionBuckets(
   costByToolType: Record<string, ToolTypeCostEntry>,
   costBySkill: Record<string, SkillCostEntry>,
   session: FullSessionSummary,
+  weight = 1,
 ): number {
   let attributedCost = 0;
-  for (const [tool, bucket] of Object.entries(session.attribution?.buckets.tool ?? {})) {
+  for (const [tool, raw] of Object.entries(session.attribution?.buckets.tool ?? {})) {
+    const bucket = scaleBucket(raw, weight);
     costByToolType[tool] = mergeToolTypeCostEntry(costByToolType[tool], bucket);
     attributedCost += bucket.costUsd;
   }
-  for (const [skill, bucket] of Object.entries(session.attribution?.buckets.skill ?? {})) {
-    costBySkill[skill] = mergeSkillCostEntry(costBySkill[skill], bucket);
+  for (const [skill, raw] of Object.entries(session.attribution?.buckets.skill ?? {})) {
+    costBySkill[skill] = mergeSkillCostEntry(costBySkill[skill], scaleBucket(raw, weight));
   }
   return attributedCost;
+}
+
+function roundCounts<T extends ToolTypeCostEntry & { readonly totalDurationMs?: number }>(
+  entries: Record<string, T>,
+): Record<string, T> {
+  const round = (e: T): T => ({
+    ...e,
+    callCount: Math.round(e.callCount),
+    inputTokens: Math.round(e.inputTokens),
+    outputTokens: Math.round(e.outputTokens),
+    cacheReadTokens: Math.round(e.cacheReadTokens),
+    cacheCreationTokens: Math.round(e.cacheCreationTokens),
+    tokens: Math.round(e.tokens),
+    ...(e.totalDurationMs !== undefined && { totalDurationMs: Math.round(e.totalDurationMs) }),
+  });
+  return Object.fromEntries(Object.entries(entries).map(([key, e]) => [key, round(e)]));
 }
 
 interface WindowedCostPerToolResponse {
@@ -784,23 +848,28 @@ interface WindowedCostPerToolResponse {
  * the window reaches back further than the attribution data does.
  */
 function buildWindowedCostPerTool(
-  sessions: readonly FullSessionSummary[],
+  sessions: readonly WindowedSession[],
 ): WindowedCostPerToolResponse {
   const costByToolType: Record<string, ToolTypeCostEntry> = {};
   const costBySkill: Record<string, SkillCostEntry> = {};
   let totalAttributedCost = 0;
   let totalCost = 0;
   let attributedSessionCount = 0;
-  for (const session of sessions) {
-    totalCost += session.estimatedCostUsd ?? 0;
+  for (const { session, share } of sessions) {
+    totalCost += share.costUsd;
     if (!session.attribution) continue;
     attributedSessionCount++;
-    totalAttributedCost += foldSessionAttributionBuckets(costByToolType, costBySkill, session);
+    totalAttributedCost += foldSessionAttributionBuckets(
+      costByToolType,
+      costBySkill,
+      session,
+      share.weight,
+    );
   }
   return {
     turns: [],
-    costByToolType,
-    costBySkill,
+    costByToolType: roundCounts(costByToolType),
+    costBySkill: roundCounts(costBySkill),
     totalAttributedCost,
     attributionRate: totalCost > 0 ? totalAttributedCost / totalCost : 0,
     attributedSessionCount,
@@ -827,6 +896,7 @@ function retryAlertsBySession(
 }
 
 const MAX_BODY_BYTES = 64 * 1024; // 64 KB — generous for any settings payload
+const ARTIFACT_VIEW_MAX_BYTES = 20 * 1024 * 1024;
 
 function readBody(req: IncomingMessage): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -1407,38 +1477,71 @@ function isPrRecord(
 
 type PrRecord = Extract<GitActivityRecord, { kind: 'pr' }>;
 
-// Identifies the PR a numbered record refers to: the repo (the git common dir,
-// shared by every worktree of one clone) plus the number. A merge run from
-// another session or worktree of the same repo matches; the same number in
-// another repo does not. A record with no resolvable repo matches only within
-// its own session.
-function prMatchKey(record: PrRecord, repoKeyByWorkspace: ReadonlyMap<string, string>): string {
+// The repo (the git common dir, shared by every worktree of one clone) plus
+// number of a numbered record, or null for a record with no number. A
+// record with no resolvable repo matches only within its own session.
+function prRepoKey(
+  record: PrRecord,
+  repoKeyByWorkspace: ReadonlyMap<string, string>,
+): string | null {
+  if (record.prEvent.prNumber === null) return null;
   const repo =
     record.workspaceKey === UNATTRIBUTED_WORKSPACE_KEY
       ? `${UNATTRIBUTED_WORKSPACE_KEY}:${record.sessionId}`
       : (repoKeyByWorkspace.get(record.workspaceKey) ?? record.workspaceKey);
-  return `${repo}#${record.prEvent.prNumber ?? ''}`;
+  return `${repo}#${record.prEvent.prNumber}`;
 }
 
-// A 'create' whose number was never captured (no PR URL in its output, or a
-// session persisted before createdPrNumber existed) can't be matched, so it
-// always counts as open. `mergeTimesByKey` spans every session in the window.
-function countOpenPrs(
-  records: readonly PrRecord[],
-  mergeTimesByKey: ReadonlyMap<string, readonly number[]>,
-  repoKeyByWorkspace: ReadonlyMap<string, string>,
-): number {
-  let open = 0;
-  for (const record of records) {
-    if (record.prEvent.action !== 'create') continue;
-    if (record.prEvent.prNumber === null) {
-      open++;
-      continue;
+const PR_LOOKBACK_MS = 86_400_000;
+
+interface PrMergeTime {
+  readonly timestamp: number;
+  readonly hasRef: boolean;
+}
+
+/**
+ * Every merge in the window, indexed both ways a create can match one. A
+ * create and a merge that both carry a `prRef` (`owner/repo#N`) match on it
+ * alone, so a merge from another clone of the same GitHub repo clears the
+ * create and the same number in another repo doesn't. Otherwise they match
+ * on `prRepoKey`, so a merge from any worktree of the create's clone clears
+ * it. A create with neither (no number captured, or a session persisted
+ * before createdPrNumber existed) can't be matched and always counts as open.
+ */
+class PrMergeIndex {
+  private readonly byRef = new Map<PrRef, number[]>();
+  private readonly byRepoKey = new Map<string, PrMergeTime[]>();
+
+  constructor(private readonly repoKeyByWorkspace: ReadonlyMap<string, string>) {}
+
+  add(merge: PrRecord): void {
+    if (merge.prRef !== null) {
+      const times = this.byRef.get(merge.prRef);
+      if (times) times.push(merge.timestamp);
+      else this.byRef.set(merge.prRef, [merge.timestamp]);
     }
-    const merges = mergeTimesByKey.get(prMatchKey(record, repoKeyByWorkspace)) ?? [];
-    if (!merges.some((ts) => ts >= record.timestamp)) open++;
+    const key = prRepoKey(merge, this.repoKeyByWorkspace);
+    if (key === null) return;
+    const time = { timestamp: merge.timestamp, hasRef: merge.prRef !== null };
+    const times = this.byRepoKey.get(key);
+    if (times) times.push(time);
+    else this.byRepoKey.set(key, [time]);
   }
-  return open;
+
+  isMerged(create: PrRecord): boolean {
+    const after = (ts: number): boolean => ts >= create.timestamp;
+    if (create.prRef !== null && (this.byRef.get(create.prRef) ?? []).some(after)) return true;
+    const key = prRepoKey(create, this.repoKeyByWorkspace);
+    if (key === null) return false;
+    return (this.byRepoKey.get(key) ?? []).some(
+      (merge) => after(merge.timestamp) && !(merge.hasRef && create.prRef !== null),
+    );
+  }
+}
+
+function countOpenPrs(records: readonly PrRecord[], merges: PrMergeIndex): number {
+  return records.filter((record) => record.prEvent.action === 'create' && !merges.isMerged(record))
+    .length;
 }
 
 interface SessionStatusAggregateInput {
@@ -1449,7 +1552,9 @@ interface SessionStatusAggregateInput {
   readonly startMs: number;
   readonly now: number;
   readonly peeked: readonly { readonly [key: string]: unknown }[];
-  readonly todaySessions: readonly FullSessionSummary[];
+  /** Every persisted session with activity today, including one that started
+   *  on an earlier day, so its creates and merges today are seen. */
+  readonly sessions: readonly FullSessionSummary[];
 }
 
 // Per-session lifecycle status for today's Sessions today KPI.
@@ -1462,7 +1567,7 @@ function computeSessionStatusAggregate(input: SessionStatusAggregateInput): {
   counts: Record<SessionStatus, number>;
   sessionIds: Record<SessionStatus, readonly string[]>;
 } {
-  const { sessionIds, liveSet, startMs, now, peeked, todaySessions } = input;
+  const { sessionIds, liveSet, startMs, now, peeked, sessions } = input;
 
   const lastToolBySession = new Map<string, { toolName: string; ts: number }>();
   const trackLatestTool = (sessionId: string, toolName: string, ts: number): void => {
@@ -1477,7 +1582,7 @@ function computeSessionStatusAggregate(input: SessionStatusAggregateInput): {
     if (typeof sid !== 'string' || sid.length === 0) continue;
     trackLatestTool(sid, typeof ev.tool === 'string' ? ev.tool : 'Unknown', ts);
   }
-  for (const session of todaySessions) {
+  for (const session of sessions) {
     if (!session.timeline) continue;
     for (const entry of session.timeline) {
       if (entry.timestamp < startMs) continue;
@@ -1497,24 +1602,23 @@ function computeSessionStatusAggregate(input: SessionStatusAggregateInput): {
   // 'unattributed' and matches within its own session until the periodic
   // session checkpoint persists it with a cwd.
   const repoKeyByWorkspace = new Map<string, string>();
-  for (const session of todaySessions) {
+  for (const session of sessions) {
     const replayed = input.replayCache.replay(session, identityResolver);
     for (const record of replayed.records) activityStore.ingest(record);
     for (const [key, identity] of replayed.identities)
       repoKeyByWorkspace.set(key, identity.repoKey);
   }
   const prRecordsBySession = new Map<string, PrRecord[]>();
-  const mergeTimesByKey = new Map<string, number[]>();
-  for (const record of activityStore.query({ since: startMs, until: now })) {
+  const merges = new PrMergeIndex(repoKeyByWorkspace);
+  // Yesterday's creates and merges count too, so a PR created yesterday shows
+  // as ready for review until it merges. Only sessions with activity today are
+  // replayed, so a merge from a session that ended before midnight isn't seen.
+  for (const record of activityStore.query({ since: startMs - PR_LOOKBACK_MS, until: now })) {
     if (!isPrRecord(record)) continue;
     const list = prRecordsBySession.get(record.sessionId);
     if (list) list.push(record);
     else prRecordsBySession.set(record.sessionId, [record]);
-    if (record.prEvent.action !== 'merge' || record.prEvent.prNumber === null) continue;
-    const key = prMatchKey(record, repoKeyByWorkspace);
-    const times = mergeTimesByKey.get(key);
-    if (times) times.push(record.timestamp);
-    else mergeTimesByKey.set(key, [record.timestamp]);
+    if (record.prEvent.action === 'merge') merges.add(record);
   }
 
   const counts = Object.fromEntries(SESSION_STATUSES.map((s) => [s, 0])) as Record<
@@ -1528,11 +1632,7 @@ function computeSessionStatusAggregate(input: SessionStatusAggregateInput): {
     const status = deriveSessionStatus({
       live: liveSet.has(sessionId),
       lastToolName: lastToolBySession.get(sessionId)?.toolName ?? null,
-      openPrCount: countOpenPrs(
-        prRecordsBySession.get(sessionId) ?? [],
-        mergeTimesByKey,
-        repoKeyByWorkspace,
-      ),
+      openPrCount: countOpenPrs(prRecordsBySession.get(sessionId) ?? [], merges),
     });
     counts[status]++;
     idsByStatus[status].push(sessionId);
@@ -1584,8 +1684,9 @@ export function createApiHandler(
   // future /api/git-efficiency request, not on every poll.
   const gitReplayCache = new ReplaySessionCache();
   // Shared so each repo's identity (several `git` spawns) is resolved once per
-  // 30s TTL instead of once per request.
-  const gitIdentityResolver = new WorktreeIdentityResolver();
+  // 30s TTL instead of once per request. The caller passes the process's one
+  // resolver when it has one, so the dashboard reuses the startup entries.
+  const gitIdentityResolver = deps.identityResolver ?? new WorktreeIdentityResolver();
 
   routes.set('GET /api/session/current', (_req, res) => {
     if (!deps.sessionTracker) return unavailable(res, 'sessionTracker');
@@ -1629,7 +1730,17 @@ export function createApiHandler(
     // otherwise appear as confusing "duplicate" rows next to real Claude
     // Code sessions.
     const withActivity = (allSessions as readonly SessionIdentityLike[]).filter(hasRecordedUsage);
-    const sliced = withActivity.slice(-limit);
+    const requestedIds = new Set(
+      (url.searchParams.get('ids') ?? '')
+        .split(',')
+        .map((id) => id.trim())
+        .filter((id) => id.length > 0 && id.length <= 256)
+        .slice(0, 500),
+    );
+    const byIds = requestedIds.size > 0;
+    const sliced = byIds
+      ? withActivity.filter((s) => requestedIds.has((s as { sessionId?: string }).sessionId ?? ''))
+      : withActivity.slice(-limit);
 
     // Append the current live session so it appears in the list before
     // shutdown. Unlike `allSessions` above, `live.sessionId` comes straight
@@ -1650,7 +1761,13 @@ export function createApiHandler(
         toolCallCount: live.toolCallCount,
         estimatedCostUsd: liveCostUsd,
       });
-      if (!alreadyPersisted && liveHasUsage && !isSyntheticSessionId(live.sessionId)) {
+      const liveRequested = !byIds || requestedIds.has(live.sessionId);
+      if (
+        !alreadyPersisted &&
+        liveRequested &&
+        liveHasUsage &&
+        !isSyntheticSessionId(live.sessionId)
+      ) {
         sliced.push({
           sessionId: live.sessionId,
           sessionName: live.sessionName ?? null,
@@ -1692,7 +1809,7 @@ export function createApiHandler(
       // Today-scoped (not 3-min live-scoped): an idle-but-still-open window
       // must keep its stub row here — see computeCrossProcessTodaySessionIds().
       for (const id of computeCrossProcessTodaySessionIds(deps)) {
-        if (!knownIds.has(id)) {
+        if (!knownIds.has(id) && (!byIds || requestedIds.has(id))) {
           const stats = perSession.get(id);
           // getLastActivity is registry-maintained and survives buffer drains,
           // so use it as the stable upper bound for durationMs. Without this,
@@ -1728,7 +1845,7 @@ export function createApiHandler(
       }
       return out;
     });
-    jsonOk(res, slimmed.length > limit ? slimmed.slice(-limit) : slimmed);
+    jsonOk(res, !byIds && slimmed.length > limit ? slimmed.slice(-limit) : slimmed);
   });
 
   // Currently-live session list with metadata. Sourced from LiveSessionRegistry
@@ -1916,20 +2033,48 @@ export function createApiHandler(
         toolCallCount?: number;
         estimatedCostUsd?: number | null;
         antiPatterns?: ReadonlyArray<unknown>;
-        timeline?: ReadonlyArray<{
-          timestamp: number;
-          durationMs: number | null;
-          toolName: string;
-        }>;
       };
       if (typeof session.sessionId === 'string') sessionsSeen.add(session.sessionId);
       // Cost is summed in a separate pass below so cross-midnight sessions
       // (loaded via loadSessionsOverlappingToday) contribute their today
       // portion only. See "(2b) cost from sessions overlapping today" below.
       antiPatternCount += session.antiPatterns?.length ?? 0;
+    }
 
-      // Walk timeline entries within today. Persisted timelines and the
-      // buffer cover disjoint time ranges by construction (persistence
+    // (2b) cost from sessions overlapping today (separate pass so cross-
+    // midnight sessions started yesterday but ending after midnight contribute
+    // their today portion to spend, while NOT inflating tool-call or
+    // anti-pattern counts above which are already today-bounded by timeline).
+    //
+    // Why a separate loader: loadTodaySessions() keeps only sessions that
+    // started today, so it drops sessions that started yesterday and ended
+    // today. The cost and tool-call paths both need them.
+    const liveSid = deps.sessionTracker?.getMetrics().sessionId;
+    // Prefer overlapping-today loader (catches yesterday→today sessions).
+    // When the store doesn't implement it (older tests/fakes), reuse the
+    // already-loaded `todaySessions` rather than re-invoking
+    // loadTodaySessions — keeps disk reads at one per request and preserves
+    // the cache-hit assertions in api-handler.test.ts.
+    // loadSessionsWithActivityToday() also returns a session resumed from an
+    // older start date (its filename keeps that date). Every cost and token
+    // figure below is clamped to today, so widening the set adds only today's
+    // share.
+    const overlappingTodaySessions =
+      deps.sessionStore?.loadSessionsWithActivityToday?.() ??
+      deps.sessionStore?.loadSessionsOverlappingToday?.() ??
+      todaySessions;
+    // Walk timeline entries within today, over the overlapping set so a session
+    // that started before midnight still counts its calls from today.
+    for (const raw of overlappingTodaySessions) {
+      const session = raw as {
+        sessionId?: string;
+        timeline?: ReadonlyArray<{
+          timestamp: number;
+          durationMs: number | null;
+          toolName: string;
+        }>;
+      };
+      // Persisted timelines and the buffer cover disjoint time ranges by construction (persistence
       // runs at shutdown, after all events have been processed; buffer
       // contents are undrained events). Even in the resume-after-shutdown
       // case, the persisted JSON holds pre-shutdown events while the
@@ -1954,30 +2099,6 @@ export function createApiHandler(
         }
       }
     }
-
-    // (2b) cost from sessions overlapping today (separate pass so cross-
-    // midnight sessions started yesterday but ending after midnight contribute
-    // their today portion to spend, while NOT inflating tool-call or
-    // anti-pattern counts above which are already today-bounded by timeline).
-    //
-    // Why a separate loader: loadTodaySessions() filters by file-name date
-    // (= start date), so it drops sessions that started yesterday and ended
-    // today. The cost path needs them; the tool-call path doesn't (its
-    // timeline filter would skip pre-midnight entries anyway).
-    const liveSid = deps.sessionTracker?.getMetrics().sessionId;
-    // Prefer overlapping-today loader (catches yesterday→today sessions).
-    // When the store doesn't implement it (older tests/fakes), reuse the
-    // already-loaded `todaySessions` rather than re-invoking
-    // loadTodaySessions — keeps disk reads at one per request and preserves
-    // the cache-hit assertions in api-handler.test.ts.
-    // loadSessionsWithActivityToday() also returns a session resumed from an
-    // older start date (its filename keeps that date). Every cost and token
-    // figure below is clamped to today, so widening the set adds only today's
-    // share.
-    const overlappingTodaySessions =
-      deps.sessionStore?.loadSessionsWithActivityToday?.() ??
-      deps.sessionStore?.loadSessionsOverlappingToday?.() ??
-      todaySessions;
     // Local-day key for "today", shared by the persisted-session loop below and
     // the live top-up further down. Sessions persisted with per-day cost buckets
     // (costByDayUsd) let us sum a session's REAL today-spend instead of
@@ -2093,7 +2214,7 @@ export function createApiHandler(
       startMs,
       now,
       peeked,
-      todaySessions,
+      sessions: overlappingTodaySessions,
     });
 
     // (3) include this MCP's live session today-portion. Per-day attribution
@@ -2477,6 +2598,39 @@ export function createApiHandler(
     jsonOk(res, log.map(toAuditEntry));
   });
 
+  routes.set('GET /api/artifacts', (_req, res) => {
+    if (!deps.artifactIndex) return unavailable(res, 'artifactIndex');
+    jsonOk(res, { groups: deps.artifactIndex.list() });
+  });
+
+  routes.set('GET /api/artifacts/view', (req, res) => {
+    if (!deps.artifactIndex) return unavailable(res, 'artifactIndex');
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    const path = url.searchParams.get('path');
+    if (!path) return jsonError(res, 400, 'bad_request');
+    // Security boundary: only paths the index returns are ever read.
+    const entry = deps.artifactIndex.find(path);
+    if (entry === null) return jsonError(res, 404, 'not_found');
+    if (entry.sizeBytes > ARTIFACT_VIEW_MAX_BYTES) return jsonError(res, 413, 'too_large');
+    let body: Buffer;
+    try {
+      body = readFileSync(entry.path);
+    } catch {
+      return jsonError(res, 404, 'not_found');
+    }
+    res.writeHead(200, {
+      'content-type': 'text/html; charset=utf-8',
+      'content-length': String(body.length),
+      // No allow-same-origin: the report runs in an opaque origin, so its
+      // scripts cannot read this server's /api/* responses.
+      'content-security-policy':
+        'sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads',
+      'x-content-type-options': 'nosniff',
+      'referrer-policy': 'no-referrer',
+    });
+    res.end(body);
+  });
+
   routes.set('GET /api/weekly', (req, res) => {
     if (!deps.weeklySummaryGenerator) return unavailable(res, 'weeklySummaryGenerator');
     const url = new URL(req.url ?? '/', 'http://localhost');
@@ -2525,7 +2679,11 @@ export function createApiHandler(
     // pattern as GET /api/tool-selection-score below: this process's live
     // breakdown is always included, and every today session NOT already held
     // by this process's live trackers is added on top.
-    const held = sessionIdsHeldByLiveTrackers(deps);
+    // A --stdio engine's tracker holds only its own session's usage, even for
+    // the sessions it drained while pending, so every other session reads from its file.
+    const held: ReadonlySet<string | undefined> = deps.modelUsageTrackerHoldsOnlyOwnSession
+      ? new Set([deps.sessionTracker?.getMetrics().sessionId])
+      : sessionIdsHeldByLiveTrackers(deps);
     const persistedBreakdowns = (deps.sessionStore?.loadTodaySessions() ?? [])
       .filter((s) => !held.has(s.sessionId))
       .map((s) => s.modelBreakdown ?? {});
@@ -2596,26 +2754,20 @@ export function createApiHandler(
       return;
     }
 
-    // ?days= scopes to a multi-day historical window instead of today —
-    // same widen-the-fetch-by-one-day pattern as GET /api/usage-insights
-    // below (loadAllSessions() filters by the session file's date prefix,
-    // coarse day granularity, not the session's real startTime, so a
-    // boundary-day session could otherwise be excluded before the exact
-    // cutoff filter below applies). Takes precedence over the unwindowed
-    // merge path below, which stays exactly as it was for callers that omit
-    // `days` (Today.tsx's unscoped call).
+    // ?days= scopes to the last N days instead of today, counting each
+    // session active in them by its in-window share. Takes precedence over the
+    // unwindowed merge path below, which stays exactly as it was for callers
+    // that omit `days` (Today.tsx's unscoped call).
     const daysParam = url.searchParams.get('days');
     if (daysParam !== null) {
-      if (!deps.sessionStore?.loadAllSessions)
-        return unavailable(res, 'sessionStore.loadAllSessions');
-      const nowMs = Date.now();
+      const store = deps.sessionStore;
+      if (!store?.loadAllSessions) return unavailable(res, 'sessionStore.loadAllSessions');
       const parsedDays = parseInt(daysParam, 10);
       const windowDays = Number.isNaN(parsedDays) ? 7 : Math.min(Math.max(parsedDays, 1), 90);
-      const cutoffMs = nowMs - windowDays * 86_400_000;
-      const since = new Date(nowMs - (windowDays + 1) * 86_400_000);
-      const sessions = deps.sessionStore
-        .loadAllSessions({ since })
-        .filter((s) => s.startTime >= cutoffMs);
+      const sessions = loadSessionsActiveIn(
+        (o) => store.loadAllSessions?.(o) ?? [],
+        lastDaysWindow(Date.now(), windowDays),
+      );
       jsonOk(res, buildWindowedCostPerTool(sessions));
       return;
     }
@@ -2664,27 +2816,20 @@ export function createApiHandler(
       return unavailable(res, 'sessionStore.loadAllSessions');
     const url = new URL(req.url ?? '/', 'http://localhost');
     const nowMs = Date.now();
-    if (url.searchParams.get('window') === 'today') {
-      const cutoffMs = localStartOfDay(nowMs);
-      // loadAllSessions() filters by the session file's date prefix (coarse,
-      // day granularity), not the session's real startTime, so go back two
-      // days to guarantee a session that started just before local midnight
-      // isn't excluded before computeUsageInsights applies the exact cutoff.
-      const since = new Date(nowMs - 2 * 86_400_000);
-      const sessions = deps.sessionStore.loadAllSessions({ since });
-      jsonOk(res, computeUsageInsights(sessions, { nowMs, windowDays: 1, cutoffMs }));
-      return;
-    }
     const parsedDays = parseInt(url.searchParams.get('days') ?? '', 10);
-    const windowDays = Number.isNaN(parsedDays) ? 7 : Math.min(Math.max(parsedDays, 1), 90);
-    // Widen the fetch by one extra day past the precise window — same
-    // reasoning as GET /api/cost-per-outcome above: loadAllSessions() filters
-    // by the session file's date prefix (coarse, day granularity), not the
-    // session's real startTime, so a boundary-day session could otherwise be
-    // excluded before computeUsageInsights applies the exact cutoff itself.
-    const since = new Date(nowMs - (windowDays + 1) * 86_400_000);
-    const sessions = deps.sessionStore.loadAllSessions({ since });
-    jsonOk(res, computeUsageInsights(sessions, { nowMs, windowDays }));
+    const options: UsageInsightsOptions =
+      url.searchParams.get('window') === 'today'
+        ? { selection: 'today', nowMs }
+        : {
+            nowMs,
+            windowDays: Number.isNaN(parsedDays) ? 7 : Math.min(Math.max(parsedDays, 1), 90),
+          };
+    const store = deps.sessionStore;
+    const sessions = loadSessionsActiveIn(
+      (o) => store.loadAllSessions?.(o) ?? [],
+      usageInsightsWindow(options),
+    ).map((w) => w.session);
+    jsonOk(res, computeUsageInsights(sessions, options));
   });
 
   routes.set('GET /api/cost-per-outcome', (req, res) => {
@@ -2917,6 +3062,8 @@ export function createApiHandler(
       }) as unknown as readonly {
         sessionId: string;
         outcome?: string;
+        endTime?: number;
+        toolCallCount?: number;
         timeline?: readonly ReplayTimelineEntry[];
         repoName?: string | null;
       }[];
@@ -3304,6 +3451,7 @@ export function createApiHandler(
       mode: c.mode,
       storagePath: c.storagePath,
       highSecurity: c.highSecurity,
+      experimentalArtifacts: c.experimentalArtifacts,
       licenseKey: c.licenseKey ? '••••' + c.licenseKey.slice(-4) : null,
       tiers: summarizeTiers(c.tiers),
       primaryTier: primaryTierName(c.tiers),

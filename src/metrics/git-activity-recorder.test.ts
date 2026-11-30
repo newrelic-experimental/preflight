@@ -47,6 +47,16 @@ const makeRecord = (overrides?: Partial<ToolCallRecord>): ToolCallRecord => ({
   ...overrides,
 });
 
+// What `ssh -G <host>` would report for a `Host` entry in ~/.ssh/config.
+const SSH_ALIASES: Readonly<Record<string, string | null>> = {
+  'github-work': 'github.com',
+  'github.com-work': 'github.com',
+  'ghe-work': 'ghe.example.com',
+  'broken-alias': null,
+};
+const sshHostName = (host: string): string | null =>
+  host in SSH_ALIASES ? SSH_ALIASES[host]! : host;
+
 describe('GitActivityRecorder', () => {
   let store: ActivityStore<GitActivityRecord>;
   let identityResolver: WorktreeIdentityResolver;
@@ -55,7 +65,7 @@ describe('GitActivityRecorder', () => {
 
   beforeEach(() => {
     store = new ActivityStore();
-    identityResolver = new WorktreeIdentityResolver();
+    identityResolver = new WorktreeIdentityResolver(sshHostName);
     recorder = new GitActivityRecorder(store, identityResolver);
 
     // Create a temporary git repo for testing
@@ -499,6 +509,240 @@ describe('GitActivityRecorder', () => {
       });
       expect(results[0].kind === 'pr' && results[0].prEvent.action).toBe('merge');
       expect(results[0].kind === 'pr' && results[0].prEvent.prNumber).toBe('123');
+    });
+  });
+
+  describe('PR refs (owner/repo#N)', () => {
+    const refsOf = (...records: ToolCallRecord[]) => {
+      for (const record of records) recorder.recordToolCall(record);
+      return store
+        .query({ since: 0, until: Date.now() + 1000 })
+        .map((r) => (r.kind === 'pr' ? [r.prEvent.action, r.prEvent.prNumber, r.prRef] : null));
+    };
+    const addRemote = (name: string, url: string) =>
+      spawnSync('git', ['remote', 'add', name, url], { cwd: repoDir, stdio: 'ignore' });
+
+    it('takes a create ref from the repo its PR URL named, even with -R', () => {
+      expect(
+        refsOf(
+          makeRecord({
+            command: 'gh pr create -R acme/app --fill',
+            cwd: repoDir,
+            createdPrNumber: '42',
+            createdPrRepo: 'acme/app',
+          }),
+        ),
+      ).toEqual([['create', null, 'acme/app#42']]);
+    });
+
+    it("takes a merge ref from the cwd repo's only remote", () => {
+      addRemote('origin', 'git@github.com:Acme/App.git');
+      expect(refsOf(makeRecord({ command: 'gh pr merge 42 --squash', cwd: repoDir }))).toEqual([
+        ['merge', '42', 'acme/app#42'],
+      ]);
+    });
+
+    it('takes a merge ref from -R, which keeps the number off the cwd repo', () => {
+      addRemote('origin', 'https://github.com/fork/app.git');
+      expect(refsOf(makeRecord({ command: 'gh pr merge 42 -R acme/app', cwd: repoDir }))).toEqual([
+        ['merge', null, 'acme/app#42'],
+      ]);
+    });
+
+    it('gives a merge no ref when the cwd repo has several remotes', () => {
+      addRemote('origin', 'https://github.com/fork/app.git');
+      addRemote('upstream', 'https://github.com/acme/app.git');
+      expect(refsOf(makeRecord({ command: 'gh pr merge 42', cwd: repoDir }))).toEqual([
+        ['merge', '42', null],
+      ]);
+    });
+
+    it('takes a merge ref from the default gh repo set-default saved', () => {
+      addRemote('origin', 'https://github.com/fork/app.git');
+      addRemote('upstream', 'https://github.com/acme/app.git');
+      spawnSync('git', ['config', 'remote.upstream.gh-resolved', 'base'], {
+        cwd: repoDir,
+        stdio: 'ignore',
+      });
+      expect(refsOf(makeRecord({ command: 'gh pr merge 42', cwd: repoDir }))).toEqual([
+        ['merge', '42', 'acme/app#42'],
+      ]);
+    });
+
+    describe('with a default saved on one of two remotes', () => {
+      const setDefault = (remote: string, value: string) =>
+        spawnSync('git', ['config', `remote.${remote}.gh-resolved`, value], {
+          cwd: repoDir,
+          stdio: 'ignore',
+        });
+      const mergeRef = () => refsOf(makeRecord({ command: 'gh pr merge 42', cwd: repoDir }))[0];
+
+      beforeEach(() => {
+        addRemote('origin', 'https://github.com/fork/app.git');
+        addRemote('upstream', 'https://github.com/acme/app.git');
+      });
+
+      it('takes an owner/name default as written, lowercased', () => {
+        setDefault('origin', 'Acme/Other');
+        expect(mergeRef()).toEqual(['merge', '42', 'acme/other#42']);
+      });
+
+      it('takes a host/owner/name default without its host', () => {
+        setDefault('origin', 'github.com/acme/other');
+        expect(mergeRef()).toEqual(['merge', '42', 'acme/other#42']);
+      });
+
+      it('gives no ref when two remotes save different defaults', () => {
+        setDefault('origin', 'base');
+        setDefault('upstream', 'base');
+        expect(mergeRef()).toEqual(['merge', '42', null]);
+      });
+
+      it('gives no ref when the default is not an owner/name', () => {
+        setDefault('upstream', 'not-a-repo-name');
+        expect(mergeRef()).toEqual(['merge', '42', null]);
+      });
+    });
+
+    it('keeps a GitHub Enterprise remote apart from github.com in a merge ref', () => {
+      addRemote('origin', 'git@ghe.example.com:Acme/App.git');
+      expect(refsOf(makeRecord({ command: 'gh pr merge 42', cwd: repoDir }))).toEqual([
+        ['merge', '42', 'ghe.example.com/acme/app#42'],
+      ]);
+    });
+
+    it.each([
+      ['an ssh host alias', 'git@github-work:Acme/App.git'],
+      ['a dotted ssh host alias', 'git@github.com-work:Acme/App.git'],
+      ['the ssh.github.com port-443 host', 'ssh://git@ssh.github.com:443/Acme/App.git'],
+      ['an alias ssh cannot resolve', 'git@broken-alias:Acme/App.git'],
+    ])('reads a github.com remote through %s as github.com', (_label, url) => {
+      addRemote('origin', url);
+      expect(refsOf(makeRecord({ command: 'gh pr merge 42', cwd: repoDir }))).toEqual([
+        ['merge', '42', 'acme/app#42'],
+      ]);
+    });
+
+    it('takes the host of a GHE remote reached through an ssh alias', () => {
+      addRemote('origin', 'git@ghe-work:Acme/App.git');
+      expect(refsOf(makeRecord({ command: 'gh pr merge 42', cwd: repoDir }))).toEqual([
+        ['merge', '42', 'ghe.example.com/acme/app#42'],
+      ]);
+    });
+
+    it('gives a GHE MCP create and merge the same host-qualified ref', () => {
+      addRemote('origin', 'git@ghe.example.com:acme/app.git');
+      expect(
+        refsOf(
+          makeRecord({
+            toolName: 'mcp__github__create_pull_request',
+            cwd: repoDir,
+            createdPrNumber: '57',
+            createdPrRepo: 'ghe.example.com/acme/app',
+            mcpPrRepo: 'acme/app',
+          }),
+          makeRecord({
+            toolUseId: 'tool-2',
+            toolName: 'mcp__github__merge_pull_request',
+            cwd: repoDir,
+            mcpPrNumber: '57',
+            mcpPrRepo: 'acme/app',
+          }),
+        ),
+      ).toEqual([
+        ['create', '57', 'ghe.example.com/acme/app#57'],
+        ['merge', '57', 'ghe.example.com/acme/app#57'],
+      ]);
+    });
+
+    it('leaves an MCP repo without a host when two hosts have it or no remote does', () => {
+      addRemote('origin', 'git@ghe.example.com:acme/app.git');
+      addRemote('upstream', 'https://github.com/acme/app.git');
+      expect(
+        refsOf(
+          makeRecord({
+            toolName: 'mcp__github__merge_pull_request',
+            cwd: repoDir,
+            mcpPrNumber: '57',
+            mcpPrRepo: 'acme/app',
+          }),
+        ),
+      ).toEqual([['merge', '57', 'acme/app#57']]);
+    });
+
+    it('takes a merge ref with the host -R names', () => {
+      expect(
+        refsOf(
+          makeRecord({ command: 'gh pr merge 42 -R ghe.example.com/acme/app', cwd: repoDir }),
+          makeRecord({
+            toolUseId: 'tool-2',
+            command: 'gh pr merge 42 -R github.com/acme/app',
+            cwd: repoDir,
+          }),
+        ),
+      ).toEqual([
+        ['merge', null, 'ghe.example.com/acme/app#42'],
+        ['merge', null, 'acme/app#42'],
+      ]);
+    });
+
+    it('does not read a -R quoted into the merge body as the target repo', () => {
+      addRemote('origin', 'https://github.com/acme/app.git');
+      expect(
+        refsOf(
+          makeRecord({
+            command: 'gh pr merge 42 --squash --body "see -R acme/other for details"',
+            cwd: repoDir,
+          }),
+        ),
+      ).toEqual([['merge', '42', 'acme/app#42']]);
+    });
+
+    it('reads an attached -R and a quoted GH_REPO as the target repo', () => {
+      expect(
+        refsOf(
+          makeRecord({ command: 'gh pr merge 42 -Racme/app', cwd: repoDir }),
+          makeRecord({
+            toolUseId: 'tool-2',
+            command: 'GH_REPO="acme/other" gh pr merge 43',
+            cwd: repoDir,
+          }),
+        ),
+      ).toEqual([
+        ['merge', null, 'acme/app#42'],
+        ['merge', null, 'acme/other#43'],
+      ]);
+    });
+
+    it('gives a merge no ref when an earlier segment assigns GH_REPO', () => {
+      addRemote('origin', 'https://github.com/acme/app.git');
+      expect(
+        refsOf(makeRecord({ command: 'export GH_REPO=acme/other; gh pr merge 42', cwd: repoDir })),
+      ).toEqual([['merge', null, null]]);
+    });
+
+    it('takes MCP refs from the call, preferring the URL repo on a create', () => {
+      expect(
+        refsOf(
+          makeRecord({
+            toolName: 'mcp__github__create_pull_request',
+            cwd: repoDir,
+            createdPrNumber: '57',
+            createdPrRepo: 'acme/app',
+            mcpPrRepo: 'Acme/App',
+          }),
+          makeRecord({
+            toolUseId: 'tool-2',
+            toolName: 'mcp__github__merge_pull_request',
+            cwd: repoDir,
+            mcpPrNumber: '57',
+            mcpPrRepo: 'Acme/App',
+          }),
+        ),
+      ).toEqual([
+        ['create', '57', 'acme/app#57'],
+        ['merge', '57', 'acme/app#57'],
+      ]);
     });
   });
 
