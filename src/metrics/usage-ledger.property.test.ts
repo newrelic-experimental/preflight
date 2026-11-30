@@ -35,7 +35,7 @@ import { costSeedOf } from './first-save-baselines.js';
 import { ModelUsageTracker } from './model-usage-tracker.js';
 import { recordSubagentTurnUsage, recordTokenEventUsage } from './usage-recording.js';
 import type { UsageSinks } from './usage-recording.js';
-import { isTokenEventForThisProcess, shouldApplyCostEstimate } from './cost-estimate-gate.js';
+import { isForThisProcess, shouldApplyCostEstimate } from './cost-estimate-gate.js';
 import { LocalSessionAggregator, RepoNameResolver } from './local-session-aggregator.js';
 import type { SessionTracker } from './session-tracker.js';
 import { ToolSelectionScorer } from './tool-selection-scorer.js';
@@ -222,9 +222,9 @@ class Engine {
       store: this.store,
       onRecord: () => undefined,
       onTokenEvent: (e: TokenEvent) => {
-        const own = isTokenEventForThisProcess({
+        const own = isForThisProcess({
           stdio: true,
-          eventSessionId: e.sessionId ?? null,
+          sessionId: e.sessionId ?? null,
           ownSessionId: P,
         });
         if (own) this.sawReplaying = true;
@@ -277,9 +277,9 @@ class LocalWriter {
         recordTokenEventUsage(
           sinks,
           e,
-          isTokenEventForThisProcess({
+          isForThisProcess({
             stdio: false,
-            eventSessionId: e.sessionId ?? null,
+            sessionId: e.sessionId ?? null,
             ownSessionId: 'local-1',
           }),
         );
@@ -545,6 +545,7 @@ class World {
         const allowed = shouldApplyCostEstimate({
           estimateBytes: inputChars + outputChars,
           reportCount: this.engine.cost.getMetrics().reportCount,
+          estimatesRetracted: this.engine.cost.hasRetractedEstimates(),
           recordSessionId: P,
           ownSessionId: P,
         });

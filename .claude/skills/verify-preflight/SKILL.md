@@ -20,6 +20,7 @@ PF=.claude/skills/verify-preflight/scripts/pf-verify   # run from the repo or wo
 - The helper overrides `HOME`. Without that, the transcript watchers read the real `~/.claude/projects` and import the developer's real sessions and cost into the run. The doctor checks this.
 - The helper drops every inherited `CLAUDE*` variable. Without that, a stdio server started from inside Claude Code binds to the calling agent's own session through `CLAUDE_JOB_DIR`.
 - It pins `NR_AI_MODE=local` and blanks the NR license key and account, so nothing reaches New Relic.
+- It drops any caller `NEW_RELIC_AI_LOG_LEVEL` or `NEW_RELIC_AI_MCP_LOG_LEVEL` and pins `NEW_RELIC_AI_LOG_LEVEL=info`, because `doctor` reads info-level log lines.
 
 ## Launch
 
@@ -66,7 +67,7 @@ sleep 5                                                                     # 10
 - `prompt <sid> <text> [--cwd DIR]` pipes a `UserPromptSubmit` payload through the collector. A leading `/<skill>` opens a slash skill run; any other text closes the open run.
 - `node scripts/nr-skill-payloads.mjs dist` runs the built skill tracker, attributor, and NR emitters over a Skill, slash, and post-run sequence, prints the `AiToolCall` and `AiTurnCost` bodies, and asserts their `skill_*` attributes. Local mode never sends events, so this is the proof of what New Relic would receive.
 - `turn <sid> <model> <in> <out> [cache-read]` appends a Claude Code transcript line under the run's `HOME`. The real `ParentTranscriptWatcher` picks it up.
-- `api <path>` runs a GET against the run. The routes live in `src/dashboard/routes/api-handler.ts` (`routes.set('GET /api/...')`) plus `GET /api/health`.
+- `api <path> [curl args...]` runs a GET against the run, or any request the extra curl arguments describe, such as `-X PATCH -H 'content-type: application/json' -d '{...}'`. The routes live in `src/dashboard/routes/api-handler.ts` (`routes.set('GET /api/...')`) plus `GET /api/health`.
 - `shot <route> <name> [--expect TEXT]... [--click TEXT]...` loads a dashboard route in headless Playwright Chromium, waits for the page `h1`, and clicks or asserts each text in order. It saves `<name>.png` and `<name>.txt` to the evidence dir and exits 1 if any `--expect` text is missing.
 - `mcp [--session <sid>] <tool> [args-json]` spawns `dist/index.js --stdio`, runs the MCP handshake, calls one tool, and prints its text result. Run it against a port with no `up` server (see Gotchas).
 

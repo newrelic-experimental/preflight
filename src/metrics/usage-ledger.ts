@@ -427,17 +427,26 @@ export function isZeroTotals(t: CostTotals): boolean {
 }
 
 /**
+ * The latest time an exact report that replays history was made: every
+ * estimate at or before it is retired.
+ */
+export function retireMark(entries: Iterable<UsageEntry>): number {
+  let mark = -Infinity;
+  for (const e of entries) if (e.replaces && !e.provisional && e.ts > mark) mark = e.ts;
+  return mark;
+}
+
+/**
  * Computes the totals of `entries` on top of `base`. An estimate is live
  * unless an entry that replaces estimates is at or after it.
  */
 export function foldUsage(
   entries: Iterable<UsageEntry>,
   base: CostTotals = ZERO_TOTALS,
-  opts?: { readonly exactOnly?: boolean },
+  opts?: { readonly exactOnly?: boolean; readonly retireUpTo?: number },
 ): UsageFold {
   const list = [...entries];
-  let retireUpTo = -Infinity;
-  for (const e of list) if (e.replaces && !e.provisional && e.ts > retireUpTo) retireUpTo = e.ts;
+  const retireUpTo = Math.max(retireMark(list), opts?.retireUpTo ?? -Infinity);
 
   const scalars = {
     costUsd: 0,
@@ -783,6 +792,10 @@ export class UsageLedger {
 
   has(id: string): boolean {
     return this.entries.has(id);
+  }
+
+  get(id: string): UsageEntry | undefined {
+    return this.entries.get(id);
   }
 
   get size(): number {

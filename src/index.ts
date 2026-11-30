@@ -4,6 +4,7 @@ import 'dotenv/config';
 import { Command, Option } from 'commander';
 import { readFileSync, realpathSync } from 'node:fs';
 import { timingSafeEqual } from 'node:crypto';
+import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import { AlertLog } from './alerts/alert-log.js';
 import { AlertSnapshotCollector } from './alerts/alert-snapshot-collector.js';
@@ -15,7 +16,9 @@ import {
   DEFAULT_STORAGE_PATH,
   digestWebhookUrlOverride,
   loadMcpConfig,
+  parseLogLevel,
   redactSensitive,
+  resolveStartupLogLevel,
 } from './config.js';
 import { checkBasicAuthToken } from './dashboard/basic-auth.js';
 import { DashboardServer } from './dashboard/dashboard-server.js';
@@ -30,6 +33,7 @@ import { DEFAULT_MAX_PENDING, HookEventProcessor } from './hooks/index.js';
 import { isPlatformDetectionFellBack } from './hooks/platform-detection-health.js';
 import { ParentTranscriptWatcher } from './hooks/parent-transcript-watcher.js';
 import { BilledTurnLedger, pruneBilledTurns } from './hooks/billed-turn-ledger.js';
+import { pruneSelfReportClaims, reportKey } from './hooks/self-report.js';
 import {
   isSyntheticSessionId,
   readJobState,
@@ -37,6 +41,7 @@ import {
   resolveSessionId,
   resolveSessionName,
   sessionBreadcrumbs,
+  type SessionIdSource,
   watchCwdBreadcrumbForCorrection,
   watchPpidBreadcrumb,
 } from './hooks/session-resolver.js';
@@ -55,10 +60,7 @@ import { SessionResumeTracker } from './metrics/session-resume-tracker.js';
 import { BudgetTracker } from './metrics/budget-tracker.js';
 import { ClaudeMdTracker } from './metrics/claudemd-tracker.js';
 import { CollaborationProfiler } from './metrics/collaboration-profile.js';
-import {
-  isTokenEventForThisProcess,
-  shouldApplyCostEstimate,
-} from './metrics/cost-estimate-gate.js';
+import { isForThisProcess, shouldApplyCostEstimate } from './metrics/cost-estimate-gate.js';
 import { ContextCompositionTracker } from './metrics/context-composition-tracker.js';
 import { ContextTrackerRegistry } from './metrics/context-tracker.js';
 import { ContextWindowTracker } from './metrics/context-window-tracker.js';
@@ -75,7 +77,7 @@ import {
 import type { HeldSessionCost, UnbookedSeedCost } from './metrics/cost-tracker-seed.js';
 import { DecisionTracker } from './metrics/decision-tracker.js';
 import { EfficiencyScorer } from './metrics/efficiency-score.js';
-import { FirstSaveBaselines } from './metrics/first-save-baselines.js';
+import { FirstSaveBaselines, seedSavedRollups } from './metrics/first-save-baselines.js';
 import type { RepoContext } from './metrics/git-efficiency-tracker.js';
 import {
   GitEfficiencyTracker,
@@ -100,27 +102,36 @@ import {
 import { ModelUsageTracker } from './metrics/model-usage-tracker.js';
 import { PersonalCoach } from './metrics/personal-coach.js';
 import { PromptFeedbackEngine } from './metrics/prompt-feedback.js';
-import { QualityProxyTracker } from './metrics/quality-proxy-tracker.js';
+import {
+  QualityProxyTracker,
+  subtractQualityProxyRawCounts,
+  type QualityProxyRawCounts,
+} from './metrics/quality-proxy-tracker.js';
 import { RecommendationEngine } from './metrics/recommendation-engine.js';
 import { RetryDetector } from './metrics/retry-detector.js';
 import { SessionTracker } from './metrics/session-tracker.js';
 import { SkillActivationTracker } from './metrics/skill-activation-tracker.js';
-import { createSkillRunEmitter } from './metrics/skill-run-emitter.js';
+import { createSkillRunEmitter, createWorkUnitEmitter } from './metrics/skill-run-emitter.js';
+import { SkillRunLedger } from './metrics/skill-run-ledger.js';
 import { TaskCompletionTracker } from './metrics/task-completion-tracker.js';
-import { TaskDetector } from './metrics/task-detector.js';
+import { TaskDetector, type AiCodingTask } from './metrics/task-detector.js';
+import { HeldTaskSends } from './metrics/held-task-sends.js';
 import { ToolSelectionScorer } from './metrics/tool-selection-scorer.js';
 import { TranscriptMessageTracker } from './metrics/transcript-message-tracker.js';
 import { TrendAnalyzer } from './metrics/trend-analyzer.js';
+import { startModelRecommendationPublisher } from './metrics/model-recommendation-publisher.js';
 import { recordSubagentTurnUsage, recordTokenEventUsage } from './metrics/usage-recording.js';
 import { TurnCostAttributor } from './metrics/turn-cost-attributor.js';
 import { TurnTracker } from './metrics/turn-tracker.js';
 import { WorkflowRunTracker } from './metrics/workflow-run-tracker.js';
 import { CLAUDE_CODE_PLATFORM_NAME } from './platforms/claude-code-adapter.js';
 import { ClaudeCodeAdapter, createDefaultRegistry, GenericMcpAdapter } from './platforms/index.js';
+import { canonicalPlatformName } from './platforms/platform-names.js';
 import { sessionBreadcrumbWriters } from './platforms/types.js';
 import type { ProxyRequestRecord, ProxyToolCallRecord } from './proxy/index.js';
 import { ProxyManager } from './proxy/index.js';
 import { AuditTrailManager } from './security/audit-trail.js';
+import { createArtifactIndex } from './artifacts/artifact-index.js';
 import { createServer } from './server.js';
 import { createLogger } from './core/index.js';
 import { LocalStore } from './storage/index.js';
@@ -128,15 +139,23 @@ import { hasLiveOwningEngine } from './storage/local-store.js';
 import { computeHistoricalCosts } from './storage/historical-costs.js';
 import { purgeOldSessions, purgeOldWeeklySummaries } from './storage/retention.js';
 import {
+  buildContribution,
   buildSessionSummary,
+  type BuildSessionSummarySources,
   type FullSessionSummary,
+  savedToolNameByUseId,
   SessionStore,
   sessionSummaryToDriftRecord,
+  deserializeFullSessionSummary,
+  type SerializedFullSessionSummary,
 } from './storage/session-store.js';
+import type { SaveResult, WriterContribution } from './storage/session-writers.js';
 import { amendRecord, type ToolCallRecord } from './storage/types.js';
 import { WeeklySummaryGenerator } from './storage/weekly-summary.js';
 import type { ConfigSummary } from './tools/session-stats.js';
 import { registerPendingTools, registerTools } from './tools/session-stats.js';
+import { primaryTierName, summarizeTiers } from './transport/tier-types.js';
+import { hooksDetected, type HookRecordedReportOptions } from './tools/cost-tools.js';
 import { FeedbackCollector } from './tools/workflow-tools.js';
 import { initMcpTracer } from './tracing/mcp-tracer.js';
 import { SessionSpan } from './tracing/session-span.js';
@@ -223,6 +242,12 @@ function loadConfigOrDie(
  * jest.fn()s without constructing a real NrIngestManager.
  */
 type ProxyTelemetrySink = Pick<NrIngestManager, 'ingestToolCall' | 'ingestProxyRequest'>;
+
+/** A session file's call count and the ids of the calls its timeline holds. */
+interface SavedCalls {
+  readonly count: number;
+  readonly toolUseIds: ReadonlySet<string>;
+}
 
 /**
  * Builds the ProxyManager onToolCall/onRequest callbacks for standalone proxy
@@ -345,6 +370,8 @@ export function getPendingConfirmationCapMs(): number {
 }
 
 const RETENTION_SWEEP_INTERVAL_MS = 6 * 60 * 60 * 1000;
+// Matches the per-session record cap of the rollups the held calls also sit in.
+const MAX_HELD_STEPS_PER_SESSION = 10_000;
 
 export interface RetentionSweepDeps {
   readonly storagePath: string;
@@ -364,11 +391,18 @@ export function runRetentionSweep(deps: RetentionSweepDeps): void {
     deps.retainSessionsDays,
     Date.now(),
   );
-  if (deletedSessionFiles > 0 || deletedWeeklySummaryFiles > 0 || deletedBilledTurnDays > 0) {
+  const deletedSelfReportClaims = pruneSelfReportClaims(deps.storagePath, Date.now());
+  if (
+    deletedSessionFiles > 0 ||
+    deletedWeeklySummaryFiles > 0 ||
+    deletedBilledTurnDays > 0 ||
+    deletedSelfReportClaims > 0
+  ) {
     logger.info('Retention purge complete', {
       deletedSessionFiles,
       deletedWeeklySummaryFiles,
       deletedBilledTurnDays,
+      deletedSelfReportClaims,
     });
   }
 }
@@ -776,7 +810,7 @@ export function parseArgs(argv: string[]): CliOptions {
     .version(VERSION)
     .option('-p, --port <number>', 'HTTP port for proxy mode', '9847')
     .option('-c, --config <path>', 'path to config file')
-    .option('-l, --log-level <level>', 'log level (debug|info|warn|error)', 'info')
+    .option('-l, --log-level <level>', 'log level (debug|info|warn|error, default: info)')
     .option('--stdio', 'use stdio transport (for Claude Code MCP connection)')
     .option('--local', 'start dashboard and event processor without MCP stdio transport')
     .option(
@@ -807,11 +841,23 @@ export function parseArgs(argv: string[]): CliOptions {
   return {
     port: parsed,
     config: opts.config ?? null,
-    logLevel: opts.logLevel as CliOptions['logLevel'],
+    logLevel: parseLogLevel(opts.logLevel),
     stdio,
     local,
     validate,
   };
+}
+
+function hookRecordedReports(): HookRecordedReportOptions | undefined {
+  const adapter = createDefaultRegistry().getActive();
+  const hook = adapter.capabilities.tokenReportHook;
+  if (!hook) return undefined;
+  const options = { hook, homeDir: homedir(), projectDir: process.cwd() };
+  // Ambient detection alone also matches hosts launched from Cursor's terminal, which inherit CURSOR_TRACE_ID.
+  const explicit = canonicalPlatformName(
+    process.env.MCP_CLIENT ?? process.env.NEW_RELIC_AI_PLATFORM,
+  );
+  return explicit === adapter.platformName || hooksDetected(options) ? options : undefined;
 }
 
 async function main(): Promise<void> {
@@ -834,15 +880,16 @@ async function main(): Promise<void> {
 
   const options = parseArgs(process.argv);
 
-  // Propagate --log-level into the env var that createLogger() reads.
-  // Must be set before any subsystem loggers are constructed.
-  process.env.NEW_RELIC_AI_LOG_LEVEL = options.logLevel;
+  // The shared logger reads NEW_RELIC_AI_LOG_LEVEL on its first emit, so point it at the resolved
+  // level before anything logs. Child processes inherit the variable, so they see the same level.
+  const logLevel = resolveStartupLogLevel(options.logLevel, options.config);
+  process.env.NEW_RELIC_AI_LOG_LEVEL = logLevel;
 
   logger.info('Starting preflight', {
     version: VERSION,
     stdio: options.stdio,
     port: options.port,
-    logLevel: options.logLevel,
+    logLevel,
   });
 
   if (options.validate) {
@@ -876,9 +923,11 @@ async function main(): Promise<void> {
   let sessionStore: SessionStore | undefined;
   let weeklySummaryGenerator: WeeklySummaryGenerator | undefined;
   let persistSession: ((opts?: { periodic?: boolean }) => void) | undefined;
+  let flushSkillRuns: (() => void) | undefined;
   let config: import('./config.js').McpServerConfig | undefined;
   let sessionTracker: SessionTracker | undefined;
   let taskDetector: TaskDetector | undefined;
+  let emitCompletedTasks: (() => void) | undefined;
   let sessionSpan: SessionSpan | undefined;
   let taskSpanTracker: TaskSpanTracker | undefined;
   let dashboardServer: DashboardServer | undefined;
@@ -892,6 +941,7 @@ async function main(): Promise<void> {
   // independent of dashboard-bind status. Cleared in the shutdown handler.
   let maintenanceGcInterval: NodeJS.Timeout | undefined;
   let retentionInterval: NodeJS.Timeout | undefined;
+  let stopModelRecommendationPublisher: (() => void) | undefined;
   // Periodic re-fetch of ahead/behind-main counts so the Git Efficiency
   // dashboard's "behind main" KPI doesn't stay frozen at its startup value
   // for the life of a long-running `--local` daemon. Cleared in the
@@ -917,12 +967,12 @@ async function main(): Promise<void> {
   // the breadcrumb poll does not outlive the process.
   let sessionResolutionAbort: AbortController | undefined;
   // Aborts the background watchPpidBreadcrumb() correction watch (armed
-  // only when the initial resolution came from the collision-prone cwd
-  // fallback — see resolvedViaCwdOnly) when shutdown fires.
+  // only when the initial resolution came from the cwd or an ancestor's
+  // breadcrumb — see startPpidCorrectionWatch) when shutdown fires.
   let ppidCorrectionAbort: AbortController | undefined;
-  // That watch's listener for tool calls drained under the cwd guess, set
+  // That watch's listener for tool calls drained under the adopted guess, set
   // while it runs (see subscribeToStaleIdActivity in session-resolver.ts).
-  let cwdGuessActivity: { readonly staleId: string; readonly onActivity: () => void } | null = null;
+  let staleIdActivity: { readonly staleId: string; readonly onActivity: () => void } | null = null;
 
   // True whenever the live sessionTraceId came from the collision-prone cwd
   // fallback and hasn't yet been ppid-confirmed. While true, the periodic
@@ -941,13 +991,14 @@ async function main(): Promise<void> {
     }
   };
 
-  const armPendingConfirmation = (): void => {
+  const armPendingConfirmation = (onCapElapsed: () => void): void => {
     pendingConfirmation = true;
     pendingConfirmationCapTimer = setTimeout(() => {
       logger.warn(
         'Session id confirmation cap elapsed with no PPID correction; resuming periodic checkpointing',
       );
       clearPendingConfirmation();
+      onCapElapsed();
     }, getPendingConfirmationCapMs());
     pendingConfirmationCapTimer.unref?.();
   };
@@ -965,6 +1016,13 @@ async function main(): Promise<void> {
     logger.info('Shutting down...');
     try {
       eventProcessor?.stop();
+      try {
+        taskDetector?.dispose();
+        emitCompletedTasks?.();
+      } catch (err) {
+        logger.warn('Sending the last tasks at shutdown failed', { error: String(err) });
+      }
+      flushSkillRuns?.();
       persistSession?.();
       if (
         config?.otlp?.transport !== 'nr-events-api' &&
@@ -980,6 +1038,7 @@ async function main(): Promise<void> {
       if (alertEvaluationInterval) clearInterval(alertEvaluationInterval);
       if (maintenanceGcInterval) clearInterval(maintenanceGcInterval);
       if (retentionInterval) clearInterval(retentionInterval);
+      stopModelRecommendationPublisher?.();
       if (branchDivergenceInterval) clearInterval(branchDivergenceInterval);
       if (dashboardRepollInterval) clearInterval(dashboardRepollInterval);
       if (sessionPersistInterval) clearInterval(sessionPersistInterval);
@@ -987,6 +1046,7 @@ async function main(): Promise<void> {
       // Remove this MCP's heartbeat so the next dashboard-owner GC pass
       // doesn't have to mtime-archive our buffer file.
       localStoreForShutdown?.removeHeartbeat();
+      localStoreForShutdown?.removePendingMarker();
       // If this was a --local process that won the dashboard port, remove
       // its PID file so `preflight update` doesn't try to restart a process
       // that's already exiting cleanly. No-op for --stdio and for --local
@@ -1191,7 +1251,9 @@ async function main(): Promise<void> {
       options.stdio && !isProvisional
         ? new LocalStore(config.storagePath, sessionTraceId)
         : new LocalStore(config.storagePath);
+    localStore.setOwnIdPending(isProvisional);
     localStore.initialize();
+    if (isProvisional) localStore.writePendingMarker();
 
     // Register every --local process in the instance registry, regardless
     // of whether it goes on to win the dashboard port bind — this is what
@@ -1205,14 +1267,12 @@ async function main(): Promise<void> {
     // dashboard owner's GC pass can tell which buffer files still have a live
     // owner. Removed in the shutdown handler below. Skipped during the
     // provisional window — the real heartbeat is written after resolution.
-    // A cwd guess leaves a live engine's heartbeat for the guessed session in
-    // place, since a correction must not leave that engine without one.
-    let heartbeatSkipped = false;
-    const writeHeartbeat = (store: LocalStore, viaCwdOnly: boolean): void => {
+    // An unconfirmed guess (cwd or ancestor) leaves a live engine's heartbeat
+    // for the guessed session in place, since a correction must not leave that
+    // engine without one.
+    const writeHeartbeat = (store: LocalStore, keepLiveOwner: boolean): void => {
       const sessionId = store.getSessionId();
-      heartbeatSkipped =
-        viaCwdOnly && !!sessionId && hasLiveOwningEngine(config!.storagePath, sessionId);
-      if (heartbeatSkipped) return;
+      if (keepLiveOwner && sessionId && hasLiveOwningEngine(config!.storagePath, sessionId)) return;
       store.writeHeartbeat(process.pid, process.argv.slice(1), process.cwd(), {
         value: config!.companionMode,
         source: config!.companionModeSource,
@@ -1243,7 +1303,7 @@ async function main(): Promise<void> {
     const rateMultiplier =
       (config.costRateMultiplier ?? 1) * (config.dataResidencyPremium ? 1.1 : 1);
     const costTracker = new CostTracker(sessionTracker, { rateMultiplier });
-    taskDetector = new TaskDetector({ costTracker });
+    taskDetector = new TaskDetector({ costTracker, onClose: () => emitCompletedTasks?.() });
     const antiPatternDetector = new AntiPatternDetector();
     const efficiencyScorer = new EfficiencyScorer({ costTracker });
     const feedbackCollector = new FeedbackCollector();
@@ -1359,16 +1419,29 @@ async function main(): Promise<void> {
     // window is named later via adoptRealSessionId once its real id resolves.
     if (options.stdio) applyAuthoritativeSessionName(sessionTraceId);
     const turnCostAttributor = new TurnCostAttributor({ rateMultiplier });
+    const skillRunEmitterOptions = {
+      stdio: options.stdio === true,
+      getOwnSessionId: () => sessionTraceId,
+      getSink: () => capturedNrIngest,
+    };
+    const skillRunLedger = new SkillRunLedger(createWorkUnitEmitter(skillRunEmitterOptions));
+    flushSkillRuns = () => skillRunLedger.flush();
+    const emitSkillRunOpened = createSkillRunEmitter(skillRunEmitterOptions);
     const skillActivationTracker = new SkillActivationTracker({
-      onRunOpened: createSkillRunEmitter({
-        stdio: options.stdio === true,
-        getOwnSessionId: () => sessionTraceId,
-        getSink: () => capturedNrIngest,
-      }),
+      onRunOpened: (stamp, ctx) => {
+        emitSkillRunOpened(stamp, ctx);
+        skillRunLedger.recordRunOpened(stamp, ctx);
+      },
+      onRunIdleClosed: (stamp, timestamp) => skillRunLedger.recordRunClosed(stamp.runId, timestamp),
     });
     const turnTracker = new TurnTracker();
     const gitEfficiencyTracker = new GitEfficiencyTracker();
-    const gitWorkspaceReporter = new GitWorkspaceReporter();
+    // One identity resolver for the whole process: the live reporter, startup
+    // replay below and the dashboard all look up the same repos.
+    const gitWorkspaceIdentityResolver = new WorktreeIdentityResolver();
+    const gitWorkspaceReporter = new GitWorkspaceReporter({
+      identityResolver: gitWorkspaceIdentityResolver,
+    });
     // Day-boundary reset bookkeeping for gitEfficiencyTracker: the
     // tracker has a reset() method but, unlike costTracker/modelUsageTracker/
     // contextCompositionTracker/turnCostAttributor (reset at session
@@ -1414,6 +1487,10 @@ async function main(): Promise<void> {
     };
 
     sessionStore = new SessionStore({ storagePath: config.storagePath });
+    // Non-null capture so the aggregator's callback (invoked lazily, long
+    // after this point) doesn't have to re-narrow `sessionStore: SessionStore
+    // | undefined` — same pattern as sessionStoreForCostBaseline below.
+    const sessionStoreForAggregator = sessionStore;
     const currentSessionId = sessionTracker.getMetrics().sessionId;
     let currentRepoName: string | null = null;
 
@@ -1422,8 +1499,15 @@ async function main(): Promise<void> {
     // persistSession() skips a synthetic id, so without this rollup the
     // sessions it observes are never written to disk at all. See
     // local-session-aggregator.ts for why that hits Copilot but not Claude Code.
-    const localSessionAggregator = new LocalSessionAggregator();
+    const localSessionAggregator = new LocalSessionAggregator({
+      persistedTaskCount: (id) => sessionStoreForAggregator.loadSession(id)?.taskCount ?? 0,
+    });
     const usageSinks = { costTracker, modelUsageTracker, localSessionAggregator };
+    const markOwnTaskBoundary = (timestamp: number): void =>
+      localSessionAggregator.markTaskBoundary(
+        sessionTracker?.getMetrics().sessionId ?? null,
+        timestamp,
+      );
     const repoNameResolver = new RepoNameResolver();
 
     const budgetTracker = new BudgetTracker({
@@ -1445,21 +1529,45 @@ async function main(): Promise<void> {
     const ownUnbookedCosts = new Map<string, UnbookedSeedCost>();
     const firstSaveBaselines = new FirstSaveBaselines();
     // A session's calls in its file before this process first wrote it, none of them this process's.
-    const callsBeforeFirstWrite = new Map<string, number>();
-    const saveSessionRememberingBaseline = (summary: FullSessionSummary): boolean => {
-      const saved = sessionStore!.saveSession(summary);
-      if (saved && !callsBeforeFirstWrite.has(summary.sessionId)) {
-        callsBeforeFirstWrite.set(summary.sessionId, saved.previous?.toolCallCount ?? 0);
+    const callsBeforeFirstWrite = new Map<string, SavedCalls>();
+    // The rollup saved at adoption holds the tasks and quality signals the engine's trackers
+    // replayed, so its share leaves them out. The fold counts each replayed call once.
+    const rolledUpAtAdoption = new Map<
+      string,
+      { readonly qualityProxy: QualityProxyRawCounts; readonly taskCount: number }
+    >();
+    const savedCallsOf = (file: FullSessionSummary | null | undefined): SavedCalls => ({
+      count: file?.toolCallCount ?? 0,
+      toolUseIds: new Set(savedToolNameByUseId(file).keys()),
+    });
+    const rememberFirstSave = (
+      sessionId: string,
+      previous: FullSessionSummary | null,
+      from: 'ownTrackers' | 'rollup',
+    ): void => {
+      if (!callsBeforeFirstWrite.has(sessionId)) {
+        callsBeforeFirstWrite.set(sessionId, savedCallsOf(previous));
       }
       // Only a --stdio engine ever adopts a real session id and seeds it.
-      if (saved && options.stdio && !rehydratedTrackerSessionIds.has(summary.sessionId)) {
-        firstSaveBaselines.recordSave({
-          sessionId: summary.sessionId,
-          previous: saved.previous,
-          ownSession: summary.sessionId === sessionTraceId,
-        });
+      if (options.stdio && !rehydratedTrackerSessionIds.has(sessionId)) {
+        firstSaveBaselines.recordSave({ sessionId, previous, ownSession: from === 'ownTrackers' });
       }
+    };
+    const saveSessionRememberingBaseline = (summary: FullSessionSummary): boolean => {
+      const saved = sessionStore!.saveSession(summary);
+      if (saved) rememberFirstSave(summary.sessionId, saved.previous, 'rollup');
       return saved !== null;
+    };
+    const engineWriter = sessionStore.writer('engine');
+    const saveOwnContribution = (contribution: WriterContribution): SaveResult => {
+      const { sessionId } = contribution.summary;
+      const firstSave = !callsBeforeFirstWrite.has(sessionId);
+      const previous = firstSave ? sessionStore!.loadSession(sessionId) : null;
+      const result = engineWriter.save(contribution);
+      if (firstSave && result.kind === 'saved') {
+        rememberFirstSave(sessionId, previous, 'ownTrackers');
+      }
+      return result;
     };
     const liftObserverCompleted = (sessionId: string): void => {
       if (!sessionStore) return;
@@ -1562,10 +1670,6 @@ async function main(): Promise<void> {
     // worked on in a different repo earlier today doesn't get counted
     // against whichever repo this process's header currently names.
     const todaySessions = sessionStore.loadSessionsOverlappingToday();
-    // Shared across every session in this loop (not one fresh resolver per
-    // session) so its per-directory cache stays warm across sessions that
-    // touch the same worktree.
-    const gitWorkspaceIdentityResolver = new WorktreeIdentityResolver();
     for (const session of todaySessions) {
       if (session.sessionId === currentSessionId) continue;
       if (session.timeline && session.timeline.length > 0) {
@@ -1710,7 +1814,7 @@ async function main(): Promise<void> {
       const now = Date.now();
       const ownIsSeeded =
         isSyntheticSessionId(sessionTraceId) || rehydratedTrackerSessionIds.has(sessionTraceId);
-      const ownFile = firstSaveBaselines.costFileBeforeOwnSave(sessionTraceId);
+      const ownFile = firstSaveBaselines.costSeedFile(sessionTraceId);
       const ownUnbooked = ownUnbookedCosts.get(sessionTraceId);
       const baseline = computeHistoricalCosts(
         sessionStoreForCostBaseline,
@@ -1743,6 +1847,7 @@ async function main(): Promise<void> {
       }
       const seed = settledCostTrackerSeed(persisted);
       costTracker.seedFromPersisted(seed);
+      modelUsageTracker.seedFromPersisted(persisted.modelBreakdown);
       localHeldCosts.set(sessionId, heldSessionCostOf(persisted, Date.now(), seed));
       refreshPriorCostBaseline();
     };
@@ -1756,13 +1861,26 @@ async function main(): Promise<void> {
       const expired = now - priorCostCache.lastRefreshMs > PRIOR_COST_CACHE_TTL_MS;
       if (dayChanged || expired) refreshPriorCostBaseline();
     };
-    refreshPriorCostBaseline();
+    // Rereads the baseline first. A cached one still counts a session this process
+    // has since seeded, counting it twice, and misses sessions other engines saved since.
+    const seedBudgetPeriods = (): void => {
+      refreshPriorCostBaseline();
+      budgetTracker.seedPeriodSpend(
+        priorCostCache.priorDailyCostUsd + costTracker.getCostForDay(localDateKey()),
+        priorCostCache.priorWeeklyCostUsd + (costTracker.getMetrics().sessionTotalCostUsd ?? 0),
+      );
+    };
+    seedBudgetPeriods();
     weeklySummaryGenerator = new WeeklySummaryGenerator({
       storagePath: config.storagePath,
       sessionStore,
     });
 
     const trendAnalyzer = new TrendAnalyzer({ sessionStore });
+    stopModelRecommendationPublisher = startModelRecommendationPublisher(
+      trendAnalyzer,
+      config.storagePath,
+    );
     const collaborationProfiler = new CollaborationProfiler({ sessionStore });
     const activeInstructionFilePaths = activePlatform.capabilities.instructionFilePaths;
     const claudeMdTracker = new ClaudeMdTracker({
@@ -1790,6 +1908,48 @@ async function main(): Promise<void> {
     const sessionStartMs = Date.now();
 
     const liveBus = new LiveEventBus();
+
+    // Sets the budget and the live cost tile from one set of totals. Another
+    // session's cost counts through its saved file, never through CostTracker,
+    // so a saved report counts once. A pending --stdio engine owns no session
+    // yet, so its session budget follows the conversation it just saved a
+    // report for. A --local process keeps its own session total.
+    const publishCost = (savedSessionId?: string): void => {
+      const ownTotalUsd = costTracker.getMetrics().sessionTotalCostUsd;
+      const followed =
+        savedSessionId !== undefined && sessionTraceId.startsWith('pending-')
+          ? sessionStoreForCostBaseline.loadSession(savedSessionId)
+          : null;
+      if (savedSessionId === undefined) {
+        if (ownTotalUsd === null) return;
+        refreshPriorCostBaselineIfStale();
+      } else refreshPriorCostBaseline();
+      const todayKey = localDateKey();
+      const ownTodayUsd = costTracker.getCostForDay(todayKey);
+      const todayTotalUsd = priorCostCache.priorDailyCostUsd + ownTodayUsd;
+      const weeklyTotalUsd = priorCostCache.priorWeeklyCostUsd + (ownTotalUsd ?? 0);
+      const sessionTotalUsd = followed ? (followed.estimatedCostUsd ?? 0) : (ownTotalUsd ?? 0);
+      budgetTracker.updateCost(sessionTotalUsd, todayTotalUsd, weeklyTotalUsd);
+      // The followed conversation is already in the prior daily total, so a
+      // forecast built from it would count it twice.
+      const forecastEndOfDayUsd = followed
+        ? null
+        : buildCostForecastFromInputs({
+            sessionSpentUsd: sessionTotalUsd,
+            sessionStartMs: costTracker.getSessionStartMs(sessionStartMs),
+            dailySpentUsd: ownTodayUsd,
+            dailyFirstActivityMs: costTracker.getFirstActivityMsForDay(todayKey),
+          }).forecastEndOfDayUsd;
+      liveBus.emit('cost-update', {
+        sessionId: followed ? followed.sessionId : sessionTraceId,
+        sessionTotalUsd,
+        todayTotalUsd,
+        forecastEodUsd:
+          forecastEndOfDayUsd !== null
+            ? priorCostCache.priorDailyCostUsd + forecastEndOfDayUsd
+            : null,
+      });
+    };
 
     // Construct AuditTrailManager once and share it across NrIngestManager and the
     // DashboardServer. In local mode there is no NrIngestManager, but the dashboard
@@ -1918,8 +2078,10 @@ async function main(): Promise<void> {
         bus: liveBus,
         staticDir,
         api: {
+          identityResolver: gitWorkspaceIdentityResolver,
           sessionTracker,
           auditTrailManager: auditTrail,
+          artifactIndex: config.experimentalArtifacts ? createArtifactIndex(auditTrail) : undefined,
           sessionStore,
           costTracker,
           costForecast: () => {
@@ -1940,6 +2102,7 @@ async function main(): Promise<void> {
           weeklySummaryGenerator,
           budgetTracker,
           latencyTracker,
+          taskCompletionTracker,
           personalCoach,
           trendAnalyzer,
           recommendationEngine,
@@ -1951,6 +2114,7 @@ async function main(): Promise<void> {
           qualityProxyTracker,
           toolSelectionScorer,
           modelUsageTracker,
+          modelUsageTrackerHoldsOnlyOwnSession: options.stdio === true,
           toolCallBuffer: toolCallBufferAccessor,
           liveSessionRegistry,
           gitEfficiencyTracker,
@@ -2120,6 +2284,7 @@ async function main(): Promise<void> {
         efficiencyScorer,
         feedbackCollector,
         apiFailureTracker,
+        retryDetector,
         gitEfficiencyTracker,
         turnCostAttributor,
         sessionTraceId,
@@ -2182,6 +2347,146 @@ async function main(): Promise<void> {
     // with idle expiry so a long-running --local daemon doesn't keep one entry
     // per subagent call forever.
     const subagentAttribution = new SubagentAttributionIndex();
+    const capturedTaskDetector = taskDetector;
+    const capturedConfig = config;
+    const heldTaskSends = new HeldTaskSends();
+    const antiPatternContext = (task: AiCodingTask) => {
+      const firstRecord = task.toolCalls[0];
+      // sessionTraceId is the resolved Claude Code session_id and is
+      // shared across the whole MCP, so we use it directly rather than
+      // peeking at the first record's sessionId (which may be null).
+      return {
+        sessionId: sessionTraceId,
+        platform: typeof firstRecord?.platform === 'string' ? firstRecord.platform : undefined,
+        taskId: task.taskId,
+      };
+    };
+    const sendHeldTasksOwnedBy = (sessionId: string, ingest: NrIngestManager): void => {
+      const { owned, dropped } = heldTaskSends.takeOwnedBy(sessionId);
+      if (dropped > 0) {
+        logger.debug('Dropped held tasks not wholly from the adopted session', { dropped });
+      }
+      for (const { task, patterns } of owned) {
+        ingest.ingestCodingTask(task);
+        const context = antiPatternContext(task);
+        for (const pattern of patterns) ingest.ingestAntiPattern(pattern, context);
+      }
+    };
+    emitCompletedTasks = () => {
+      const cloudIngestNotWiredYet = !capturedNrIngest && capturedConfig.mode !== 'local';
+      for (const task of capturedTaskDetector.drainNewlyCompletedTasks()) {
+        capturedNrIngest?.ingestCodingTask(task);
+        taskCompletionTracker.recordTask(task);
+        // Close the task span — this handles both signal-driven and idle-timer-driven closures
+        if (capturedConfig.otlp.transport !== 'nr-events-api' && taskSpanTracker) {
+          taskSpanTracker.closeTask(task.taskId, task.toolCallCount);
+        }
+        const context = antiPatternContext(task);
+        const enrichedToolCalls = task.toolCalls.map((r) => subagentAttribution.backfill(r));
+        const { patterns } = antiPatternDetector.analyze(enrichedToolCalls);
+        efficiencyScorer.computeScore(task, patterns);
+        for (const pattern of patterns) {
+          capturedNrIngest?.ingestAntiPattern(pattern, context);
+          liveBus.emit('anti-pattern', {
+            // Tag with the originating session so the Today view can render
+            // a "Session: <name>" pill on each alert row.
+            sessionId: sessionTraceId,
+            type: pattern.type,
+            target: pattern.file ?? pattern.command ?? 'unknown',
+            count:
+              pattern.iterations ??
+              pattern.readCount ??
+              pattern.repeatCount ??
+              pattern.editCount ??
+              pattern.agentCount ??
+              1,
+          });
+          // Mirror each detected pattern into the alert collector's
+          // rolling buffer so antipattern.count rules have data.
+          capturedAlertSnapshotCollector?.recordAntiPattern({
+            type: pattern.type,
+            ts: Date.now(),
+          });
+        }
+        if (cloudIngestNotWiredYet) heldTaskSends.hold({ task, patterns });
+      }
+    };
+
+    const isForThisEngine = (sessionId: string | null | undefined): boolean =>
+      isForThisProcess({
+        stdio: options.stdio === true,
+        sessionId: sessionId ?? null,
+        ownSessionId: sessionTraceId,
+      });
+    // A pending engine treats every named session as foreign, though one is its
+    // own. What the process-wide trackers would take from each session waits
+    // here in arrival order, and adoption replays the adopted session's steps,
+    // so its calls, token reports and prompt and Stop boundaries reach those
+    // trackers in the order they happened.
+    const heldUntilAdoption = new Map<string, Array<() => void>>();
+    const holdForAdoption = (sessionId: string | null | undefined, step: () => void): void => {
+      if (!sessionId || !sessionTraceId.startsWith('pending-')) return;
+      const steps = heldUntilAdoption.get(sessionId) ?? [];
+      if (steps.length >= MAX_HELD_STEPS_PER_SESSION) steps.shift();
+      steps.push(step);
+      heldUntilAdoption.set(sessionId, steps);
+    };
+    const runOrHold = (sessionId: string | null | undefined, step: () => void): void => {
+      if (isForThisEngine(sessionId)) step();
+      else holdForAdoption(sessionId, step);
+    };
+
+    const recordForEverySession = (incomingRecord: ToolCallRecord): ToolCallRecord => {
+      // Attributed before any consumer (notably auditTrail below) sees the
+      // record, so audit/security events carry agentId and agentType.
+      // The watcher's on-demand read is synchronous, which is what keeps it
+      // ahead of auditTrail.
+      const attributed = subagentAttribution.attributeAtIntake(
+        incomingRecord,
+        activeSubagentWatcher,
+      );
+      // A subagent's first record usually beats the watcher's poll to its
+      // transcript. Reading it now lets the sidecar pin the subagent to the
+      // run its spawning call started in (onTurnRead below).
+      if (
+        attributed.agentId !== undefined &&
+        !skillActivationTracker.hasAgent(attributed.sessionId, attributed.agentId)
+      ) {
+        activeSubagentWatcher?.readLiveTails(attributed.sessionId ?? undefined);
+      }
+      const activeSkill = skillActivationTracker.recordToolCall(attributed);
+      const rawRecord = activeSkill ? { ...attributed, activeSkill } : attributed;
+      if (staleIdActivity && rawRecord.sessionId === staleIdActivity.staleId) {
+        staleIdActivity.onActivity();
+      }
+      sessionTracker!.recordToolCall(rawRecord);
+      localSessionAggregator.recordToolCall(rawRecord);
+      if (rawRecord.sessionId) {
+        liveSessionRegistry!.touch(rawRecord.sessionId, rawRecord.cwd as string | undefined);
+      }
+      // Fallback type source: the parent's Agent call, for subagents whose
+      // transcript has no meta sidecar (see onSubagentTurn). Its PostToolUse
+      // normally fires only after a foreground subagent returns.
+      subagentAttribution.recordAgentToolCall(rawRecord);
+      contextTracker.recordToolCall(rawRecord);
+      // SSE consumers filter by sessionId for the per-session live tail.
+      // Records without a sessionId are legacy buffer entries that surfaced
+      // during the migrateLegacyBuffer() window on first boot — skip the
+      // live emit rather than fabricate a session by falling back to the
+      // MCP's resolved sessionTraceId, which would re-introduce the
+      // fictional-session-ID bug the session-ID resolver removed.
+      if (rawRecord.sessionId) {
+        liveBus.emit('tool-call', {
+          id: rawRecord.id,
+          sessionId: rawRecord.sessionId,
+          tool: rawRecord.toolName,
+          durationMs: rawRecord.durationMs ?? 0,
+          costUsd: 0,
+          ts: rawRecord.timestamp,
+        });
+      }
+      return rawRecord;
+    };
     eventProcessor = new HookEventProcessor({
       store: localStore,
       platformAdapter: activePlatform,
@@ -2190,6 +2495,11 @@ async function main(): Promise<void> {
       // live sessions' events. After real session ID resolution the processor
       // is hot-swapped to the scoped store via replaceStore().
       drainAllSessions: !options.stdio || isProvisional,
+      onPreToolUse: (event) => {
+        // Only the main agent's records read a start entry.
+        if (event.toolUseId && !event.agentId)
+          skillActivationTracker.recordToolStart(event.sessionId, event.toolUseId, event.timestamp);
+      },
       onRecordAmend: (record) => {
         sessionTracker?.amendToolCall(record);
         localSessionAggregator.amendToolCall(record);
@@ -2197,39 +2507,26 @@ async function main(): Promise<void> {
         const index = toolCallBuffer.findIndex((r) => r.id === record.id);
         if (index >= 0) toolCallBuffer[index] = amendRecord(toolCallBuffer[index]!, record);
       },
-      onRecord: (incomingRecord) => {
-        // Attributed before any consumer (notably auditTrail below) sees the
-        // record, so audit/security events carry agentId and agentType.
-        // The watcher's on-demand read is synchronous, which is what keeps it
-        // ahead of auditTrail.
-        const attributed = subagentAttribution.attributeAtIntake(
-          incomingRecord,
-          activeSubagentWatcher,
-        );
-        const activeSkill = skillActivationTracker.recordToolCall(attributed);
-        const rawRecord = activeSkill ? { ...attributed, activeSkill } : attributed;
-        if (!config || !sessionTracker || !taskDetector) {
+      admitRecord: (incomingRecord) => {
+        const rawRecord = recordForEverySession(incomingRecord);
+        if (isForThisEngine(rawRecord.sessionId)) return rawRecord;
+        holdForAdoption(rawRecord.sessionId, () => eventProcessor!.replayRecord(rawRecord));
+        return null;
+      },
+      onRecord: (rawRecord) => {
+        if (!config || !taskDetector) {
           logger.warn('onRecord called before full initialization; skipping');
           return;
-        }
-        if (cwdGuessActivity && rawRecord.sessionId === cwdGuessActivity.staleId) {
-          cwdGuessActivity.onActivity();
         }
 
         // Capture active task ID before recordToolCall may close the current task
         const taskIdBeforeRecord =
           config.otlp.transport !== 'nr-events-api' ? taskDetector.getActiveTaskId() : null;
 
-        sessionTracker.recordToolCall(rawRecord);
         taskDetector.recordToolCall(rawRecord);
-        localSessionAggregator.recordToolCall(rawRecord);
-        if (rawRecord.sessionId) {
-          liveSessionRegistry!.touch(rawRecord.sessionId, rawRecord.cwd as string | undefined);
-        }
-        // Fallback type source: the parent's Agent call, for subagents whose
-        // transcript has no meta sidecar (see onSubagentTurn). Its PostToolUse
-        // normally fires only after a foreground subagent returns.
-        subagentAttribution.recordAgentToolCall(rawRecord);
+        // Agent records reach the tracker through onWorkflowAgent, which also
+        // covers the late-post amend path that skips onRecord.
+        if (rawRecord.toolName !== 'Agent') workflowRunTracker.recordToolCall(rawRecord);
 
         if (config.otlp.transport !== 'nr-events-api' && taskSpanTracker && sessionSpan) {
           // Emit tool call span — parent is the active task span (or session span if no task)
@@ -2246,7 +2543,6 @@ async function main(): Promise<void> {
         }
 
         contextWindowTracker.recordToolCall(rawRecord);
-        contextTracker.recordToolCall(rawRecord);
         latencyTracker.recordToolCall(rawRecord);
         const thrashingAlert = retryDetector.recordToolCall(rawRecord);
         if (thrashingAlert) {
@@ -2269,6 +2565,7 @@ async function main(): Promise<void> {
         const turnId = turnTracker.recordToolCall(rawRecord);
         const turnNumber = turnTracker.getCurrentTurnNumber();
         turnCostAttributor.recordToolCall(rawRecord, turnId);
+        skillRunLedger.recordToolCall(rawRecord);
         decisionTracker.recordToolCall(rawRecord);
         transcriptMessageTracker.observeTranscriptPath(
           rawRecord.transcriptPath as string | undefined,
@@ -2343,22 +2640,6 @@ async function main(): Promise<void> {
         // so the monitor counts them as untracked.
         unforwardedSessionMonitor?.recordToolCall(record.sessionId);
 
-        // SSE consumers filter by sessionId for the per-session live tail.
-        // Records without a sessionId are legacy buffer entries that surfaced
-        // during the migrateLegacyBuffer() window on first boot — skip the
-        // live emit rather than fabricate a session by falling back to the
-        // MCP's resolved sessionTraceId, which would re-introduce the
-        // fictional-session-ID bug the session-ID resolver removed.
-        if (record.sessionId) {
-          liveBus.emit('tool-call', {
-            id: record.id,
-            sessionId: record.sessionId,
-            tool: record.toolName,
-            durationMs: record.durationMs ?? 0,
-            costUsd: 0,
-            ts: record.timestamp,
-          });
-        }
         // Push into the alert collector's rolling tool-call buffer so
         // tool.failure rules have data to evaluate against.
         capturedAlertSnapshotCollector?.recordToolCall({
@@ -2377,6 +2658,7 @@ async function main(): Promise<void> {
           shouldApplyCostEstimate({
             estimateBytes,
             reportCount: costTracker.getMetrics().reportCount,
+            estimatesRetracted: costTracker.hasRetractedEstimates(),
             recordSessionId: record.sessionId,
             ownSessionId: sessionTraceId,
           })
@@ -2392,80 +2674,9 @@ async function main(): Promise<void> {
           );
         }
 
-        const costMetrics = costTracker.getMetrics();
-        if (costMetrics.sessionTotalCostUsd !== null) {
-          refreshPriorCostBaselineIfStale();
-          const todayKey = localDateKey();
-          const sessionTodayUsd = costTracker.getCostForDay(todayKey);
-          const dailyFirstActivityMs = costTracker.getFirstActivityMsForDay(todayKey);
-          const todayTotalUsd = priorCostCache.priorDailyCostUsd + sessionTodayUsd;
-          const weeklyTotalUsd =
-            priorCostCache.priorWeeklyCostUsd + costMetrics.sessionTotalCostUsd;
-          budgetTracker.updateCost(costMetrics.sessionTotalCostUsd, todayTotalUsd, weeklyTotalUsd);
-          const sessionForecast = buildCostForecastFromInputs({
-            sessionSpentUsd: costMetrics.sessionTotalCostUsd,
-            sessionStartMs: costTracker.getSessionStartMs(sessionStartMs),
-            dailySpentUsd: sessionTodayUsd,
-            dailyFirstActivityMs,
-          });
-          liveBus.emit('cost-update', {
-            // sessionId is always the resolved Claude Code session_id for
-            // this MCP instance so cost totals can be attributed per-session.
-            sessionId: sessionTraceId,
-            sessionTotalUsd: costMetrics.sessionTotalCostUsd,
-            todayTotalUsd,
-            forecastEodUsd:
-              sessionForecast.forecastEndOfDayUsd !== null
-                ? priorCostCache.priorDailyCostUsd + sessionForecast.forecastEndOfDayUsd
-                : null,
-          });
-        }
+        publishCost();
 
-        // Emit any tasks that completed as a result of this record,
-        // and detect anti-patterns across each completed task's tool calls
-        for (const task of taskDetector.drainNewlyCompletedTasks()) {
-          capturedNrIngest?.ingestCodingTask(task);
-          taskCompletionTracker.recordTask(task);
-          // Close the task span — this handles both signal-driven and idle-timer-driven closures
-          if (config.otlp.transport !== 'nr-events-api' && taskSpanTracker) {
-            taskSpanTracker.closeTask(task.taskId, task.toolCallCount);
-          }
-          const firstRecord = task.toolCalls[0];
-          // sessionTraceId is the resolved Claude Code session_id and is
-          // shared across the whole MCP, so we use it directly rather than
-          // peeking at the first record's sessionId (which may be null).
-          const context = {
-            sessionId: sessionTraceId,
-            platform: typeof firstRecord?.platform === 'string' ? firstRecord.platform : undefined,
-            taskId: task.taskId,
-          };
-          const enrichedToolCalls = task.toolCalls.map((r) => subagentAttribution.backfill(r));
-          const { patterns } = antiPatternDetector.analyze(enrichedToolCalls);
-          efficiencyScorer.computeScore(task, patterns);
-          for (const pattern of patterns) {
-            capturedNrIngest?.ingestAntiPattern(pattern, context);
-            liveBus.emit('anti-pattern', {
-              // Tag with the originating session so the Today view can render
-              // a "Session: <name>" pill on each alert row.
-              sessionId: sessionTraceId,
-              type: pattern.type,
-              target: pattern.file ?? pattern.command ?? 'unknown',
-              count:
-                pattern.iterations ??
-                pattern.readCount ??
-                pattern.repeatCount ??
-                pattern.editCount ??
-                pattern.agentCount ??
-                1,
-            });
-            // Mirror each detected pattern into the alert collector's
-            // rolling buffer so antipattern.count rules have data.
-            capturedAlertSnapshotCollector?.recordAntiPattern({
-              type: pattern.type,
-              ts: Date.now(),
-            });
-          }
-        }
+        emitCompletedTasks?.();
         homelabForwarder?.enqueue(record);
       },
       onTokenEvent: (tokenEvent) => {
@@ -2475,13 +2686,13 @@ async function main(): Promise<void> {
         // another session's tokens (drained while the id is still provisional)
         // are priced for that session's rollup only. --local owns no single
         // session and keeps folding everything.
-        const isOwnEvent = isTokenEventForThisProcess({
-          stdio: options.stdio === true,
-          eventSessionId: tokenEvent.sessionId ?? null,
-          ownSessionId: sessionTraceId,
+        const isOwnEvent = isForThisEngine(tokenEvent.sessionId);
+        const replyRun = skillActivationTracker.runAt(tokenEvent.sessionId, tokenEvent.timestamp);
+        runOrHold(tokenEvent.sessionId, () => {
+          const closedTurn = turnCostAttributor.recordTokenEvent(tokenEvent, replyRun);
+          skillRunLedger.recordClosedTurn(closedTurn);
+          if (isOwnEvent) capturedNrIngest?.ingestTurnCost(closedTurn);
         });
-        const closedTurn = turnCostAttributor.recordTokenEvent(tokenEvent);
-        if (isOwnEvent) capturedNrIngest?.ingestTurnCost(closedTurn);
         seedLocalTrackersFromFile(tokenEvent.sessionId);
         recordTokenEventUsage({ ...usageSinks, onRecorded: holdLocalCost }, tokenEvent, isOwnEvent);
         // A token-only session never reaches touch(), but the live trackers
@@ -2517,39 +2728,52 @@ async function main(): Promise<void> {
           if (isOwnEvent) capturedNrIngest?.ingestContextSnapshot(ctxSnapshot, ctxTopTools, sid);
         }
 
-        const costMetrics = costTracker.getMetrics();
-        if (costMetrics.sessionTotalCostUsd !== null) {
-          refreshPriorCostBaselineIfStale();
-          const todayKey = localDateKey();
-          const sessionTodayUsd = costTracker.getCostForDay(todayKey);
-          const dailyFirstActivityMs = costTracker.getFirstActivityMsForDay(todayKey);
-          const todayTotalUsd = priorCostCache.priorDailyCostUsd + sessionTodayUsd;
-          const weeklyTotalUsd =
-            priorCostCache.priorWeeklyCostUsd + costMetrics.sessionTotalCostUsd;
-          budgetTracker.updateCost(costMetrics.sessionTotalCostUsd, todayTotalUsd, weeklyTotalUsd);
-          const sessionForecast = buildCostForecastFromInputs({
-            sessionSpentUsd: costMetrics.sessionTotalCostUsd,
-            sessionStartMs: costTracker.getSessionStartMs(sessionStartMs),
-            dailySpentUsd: sessionTodayUsd,
-            dailyFirstActivityMs,
+        publishCost();
+      },
+      onSelfReport: (report) => {
+        const usage = {
+          inputTokens: report.inputTokens,
+          outputTokens: report.outputTokens,
+          thinkingTokens: report.thinkingTokens,
+          cacheReadTokens: report.cacheReadTokens,
+          cacheCreationTokens: report.cacheCreationTokens,
+          totalTokens: report.inputTokens + report.outputTokens + report.thinkingTokens,
+        };
+        // A retry of a report repeats its report_id and counts, so the key
+        // dedupes it across restarts, as a transcript's message id does.
+        const usageId = `self-report:${reportKey(report)}`;
+        if (report.sessionId === sessionTraceId) {
+          const { breakdown, recorded } = costTracker.recordUsage(usage, report.model, {
+            timestampMs: report.timestamp,
+            usageId,
           });
-          liveBus.emit('cost-update', {
-            // Same as the per-tool-call cost-update emission — tag with the
-            // MCP's owning session_id for per-session attribution.
-            sessionId: sessionTraceId,
-            sessionTotalUsd: costMetrics.sessionTotalCostUsd,
-            todayTotalUsd,
-            forecastEodUsd:
-              sessionForecast.forecastEndOfDayUsd !== null
-                ? priorCostCache.priorDailyCostUsd + sessionForecast.forecastEndOfDayUsd
-                : null,
-          });
+          if (recorded) modelUsageTracker.recordUsage(report.model, usage, breakdown.totalUsd);
+          publishCost();
+          return;
         }
+        localSessionAggregator.recordTokenUsage(report.sessionId, {
+          ...usage,
+          usageId,
+          timestamp: report.timestamp,
+          costUsd: costTracker.priceUsage(usage, report.model).totalUsd,
+          model: report.model,
+          ...(report.platform !== undefined && { platform: report.platform }),
+          selfReported: true,
+        });
+        // Save now rather than at the next checkpoint, so the budget, Model
+        // Usage and the live tile read the report from the conversation's file.
+        saveRollups(
+          readRollups((id) => id === report.sessionId),
+          'running',
+        );
+        publishCost(report.sessionId);
       },
       // Feed each Agent-tool ToolCallRecord into the workflow tracker
       // so AiWorkflowRun events ship for `run_source='agent_tool'`.
-      onWorkflowAgent: (record) => {
-        workflowRunTracker.recordToolCall(record);
+      onWorkflowAgent: (incomingRecord) => {
+        // onRecord's intake read already populated the index for this record,
+        // so a plain backfill gives the tracker the same agentId.
+        workflowRunTracker.recordToolCall(subagentAttribution.backfill(incomingRecord));
         // Drain immediately — recordToolCall already pushes the completed run
         // into the drainable queue, so each Agent call yields exactly one
         // AiWorkflowRun event with no harvest-tick latency.
@@ -2570,10 +2794,16 @@ async function main(): Promise<void> {
         subagentAttribution.recordSubagentTurn(turn);
         const agentType = subagentAttribution.agentTypeFor(turn.agentId);
         seedLocalTrackersFromFile(turn.parentSessionId);
+        const isOwnTurn = isForThisProcess({
+          stdio: options.stdio === true,
+          sessionId: turn.parentSessionId || null,
+          ownSessionId: sessionTraceId,
+        });
         const breakdown = recordSubagentTurnUsage(
           { ...usageSinks, onRecorded: holdLocalCost },
           turn,
           agentType,
+          isOwnTurn,
         );
         if (turn.parentSessionId) liveSessionRegistry?.hold(turn.parentSessionId);
         // Pricing miss → usd:null on the wire; we recompute here so
@@ -2676,23 +2906,46 @@ async function main(): Promise<void> {
         });
       },
       onUserPromptSubmit: (frame) => {
+        skillRunLedger.recordPrompt(frame.sessionId, frame.timestamp);
         const slashRun = skillActivationTracker.recordPrompt(
           frame.sessionId,
           frame.slashCommand ?? null,
           frame.timestamp,
         );
-        if (slashRun) turnCostAttributor.recordSkillRun(frame.sessionId, slashRun);
-        taskDetector!.startTaskIfNone(frame.timestamp);
+        runOrHold(frame.sessionId, () => {
+          if (slashRun) turnCostAttributor.recordSkillRun(frame.sessionId, slashRun);
+          taskDetector!.startTaskIfNone(frame.timestamp);
+        });
+        localSessionAggregator.startTask(frame.sessionId, frame.timestamp);
       },
       onStop: (frame) => {
-        turnTracker.finalizeTurnAt(frame.timestamp);
-        taskDetector!.markBoundary(frame.timestamp);
+        skillRunLedger.recordStop(frame.sessionId, frame.timestamp);
+        runOrHold(frame.sessionId, () => {
+          turnTracker.finalizeTurnAt(frame.timestamp);
+          taskDetector!.markBoundary(frame.timestamp);
+        });
+        localSessionAggregator.markTaskBoundary(frame.sessionId, frame.timestamp);
       },
     });
 
-    const saveObservedSessions = (
-      when: 'exit' | 'running',
+    const observedRollups = (
       savesSession?: (sessionId: string) => boolean,
+    ): Array<Record<string, unknown>> => {
+      if (!config) return [];
+      return localSessionAggregator.toSummaries({
+        developer: config.developer ?? 'unknown',
+        platform: eventProcessor?.activePlatform,
+        outcome: 'in progress',
+        toolSelectionScorer,
+        backfillRecord: (record) => subagentAttribution.backfill(record),
+        repoResolver: repoNameResolver,
+        ...(savesSession !== undefined && { savesSession }),
+      });
+    };
+
+    const saveRollups = (
+      rollups: ReturnType<typeof observedRollups>,
+      when: 'exit' | 'running',
     ): number => {
       if (!sessionStore || !config) return 0;
       const storagePath = config.storagePath;
@@ -2710,37 +2963,34 @@ async function main(): Promise<void> {
           ? { outcome: 'completed', observerCompletedAt: completedAt }
           : { outcome: 'in progress' };
       };
-      const rollups = localSessionAggregator.toSummaries({
-        developer: config.developer ?? 'unknown',
-        platform: eventProcessor?.activePlatform,
-        outcome: 'in progress',
-        toolSelectionScorer,
-        repoResolver: repoNameResolver,
-        ...(savesSession !== undefined && { savesSession }),
-      });
       let saved = 0;
       for (const rollup of rollups) {
         const sessionId = String(rollup.sessionId);
         try {
           const onFile = sessionStore.loadSession(sessionId);
-          const prior = callsBeforeFirstWrite.get(sessionId) ?? onFile?.toolCallCount ?? 0;
+          const prior = callsBeforeFirstWrite.get(sessionId) ?? savedCallsOf(onFile);
           // A file with calls adds this rollup to them, since a max-merge would drop it. It leaves
-          // out a call another process may count, and marks no ids, so that process still can.
+          // out a call the file held before this process first wrote it, or that another process
+          // marked counted or may count, and marks no ids, so that process still can.
           const kept =
-            prior === 0
+            prior.count === 0
               ? rollup
               : localSessionAggregator.withoutCallsOtherProcessesMayCount(
                   rollup,
-                  localStoreForShutdown?.countedToolUseIds(sessionId) ?? new Set<string>(),
+                  new Set([
+                    ...prior.toolUseIds,
+                    ...(localStoreForShutdown?.countedToolUseIds(sessionId) ?? []),
+                  ]),
                 );
           const summary = {
             ...kept,
             ...outcomeOf(sessionId, onFile, Number(rollup.endTime)),
-            toolCallCount: prior + Number(kept.toolCallCount),
+            toolCallCount: prior.count + Number(kept.toolCallCount),
           };
           if (!saveSessionRememberingBaseline(summary as unknown as FullSessionSummary)) continue;
+          localSessionAggregator.markSaved(sessionId);
           saved += 1;
-          if (prior === 0) eventProcessor?.persistCountedIdsOfSavedSessions([sessionId]);
+          if (prior.count === 0) eventProcessor?.persistCountedIdsOfSavedSessions([sessionId]);
         } catch (err) {
           logger.warn('Failed to save observed session', { sessionId, error: String(err) });
         }
@@ -2748,9 +2998,64 @@ async function main(): Promise<void> {
       return saved;
     };
 
+    const saveObservedSessions = (
+      when: 'exit' | 'running',
+      savesSession?: (sessionId: string) => boolean,
+    ): number => saveRollups(observedRollups(savesSession), when);
+
+    const readRollups = (
+      savesSession: (sessionId: string) => boolean,
+    ): ReturnType<typeof observedRollups> => {
+      try {
+        return observedRollups(savesSession);
+      } catch (err) {
+        logger.warn('Failed to read observed rollups', { error: String(err) });
+        return [];
+      }
+    };
+    // Taken as the engine adopts the session: every later turn it drains for
+    // its own session also reaches CostTracker, which seeds from what this saves.
+    const rolledUpWhilePending = (sessionId: string): ReturnType<typeof observedRollups> =>
+      readRollups((id) => id === sessionId);
+    let cwdGuessRolledUpWhilePending: ReturnType<typeof observedRollups> = [];
+    // Saves what the engine rolled up for its cwd guess before adopting it, once.
+    // A rollup whose save fails stays held, and the next session save retries it.
+    const flushCwdGuessRollup = (): ReturnType<typeof observedRollups> => {
+      const held = cwdGuessRolledUpWhilePending;
+      cwdGuessRolledUpWhilePending = held.filter(
+        (rollup) => saveRollups([rollup], 'running') === 0,
+      );
+      return held;
+    };
+    const seedCwdGuess = (guessId: string): void => {
+      flushCwdGuessRollup();
+      rehydrateTrackersIfResumed(guessId);
+    };
+    // Past the confirmation cap the engine saves its cwd guess's file as its own
+    // session, so its cost trackers take what it rolled up for the guess before
+    // adopting it. Never the file's other cost, which may be another session's.
+    const seedCwdGuessFromRollup = (guessId: string): void => {
+      try {
+        seedSavedRollups(
+          flushCwdGuessRollup().map((rollup) =>
+            deserializeFullSessionSummary(rollup as unknown as SerializedFullSessionSummary),
+          ),
+          costTracker,
+          modelUsageTracker,
+        );
+        firstSaveBaselines.countRollupCost(guessId);
+        refreshPriorCostBaseline();
+        publishCost();
+      } catch (err) {
+        logger.warn('Failed to take the rollup held for a cwd guess', { error: String(err) });
+      }
+    };
+
     persistSession = (opts?: { periodic?: boolean }) => {
       if (!sessionStore || !sessionTracker || !taskDetector || !config) return;
       try {
+        if (pendingConfirmation) seedCwdGuess(sessionTraceId);
+        else flushCwdGuessRollup();
         transcriptMessageTracker.refresh();
         // Phase 2 freshness: re-read Claude Code's own name sources (job-state
         // title + transcript ai-title) right before building the summary, so a
@@ -2761,7 +3066,8 @@ async function main(): Promise<void> {
         // the no-downgrade invariant, so this can only upgrade or refresh —
         // never demote a user name to auto/cwd. A no-op for synthetic ids.
         applyAuthoritativeSessionName(sessionTraceId);
-        const summary = buildSessionSummary({
+        const team = activeParentTranscriptWatcher?.teamOf(sessionTraceId);
+        const sources: BuildSessionSummarySources = {
           sessionTracker,
           costTracker,
           turnCostAttributor,
@@ -2780,7 +3086,17 @@ async function main(): Promise<void> {
           outcome: opts?.periodic ? 'in progress' : 'completed',
           platform: eventProcessor?.activePlatform,
           instructionPromptHash: instructionDriftTracker.promptHash,
-        });
+          teamName: team?.teamName,
+          teammateName: team?.teammateName,
+          backfillRecord: (record) => subagentAttribution.backfill(record),
+        };
+        const builtSummary = buildSessionSummary(sources);
+        // The rollup counts only this session's own tasks; the detector above sees every drained session's.
+        const summary = {
+          ...builtSummary,
+          taskCount:
+            localSessionAggregator.taskCountOf(builtSummary.sessionId) ?? builtSummary.taskCount,
+        };
         const driftRecord = sessionSummaryToDriftRecord(summary);
         if (driftRecord) {
           instructionDriftTracker.recordSessionOutcome(driftRecord);
@@ -2806,7 +3122,26 @@ async function main(): Promise<void> {
           }
           return;
         }
-        if (saveSessionRememberingBaseline(summary)) {
+        saveRollups(
+          readRollups((id) => id !== summary.sessionId && localSessionAggregator.isUnsaved(id)),
+          'running',
+        );
+        const own = buildContribution(sources);
+        const rolledUp = rolledUpAtAdoption.get(summary.sessionId);
+        const saved = saveOwnContribution({
+          ...own,
+          summary: {
+            ...own.summary,
+            taskCount:
+              (localSessionAggregator.ownTaskCountOf(summary.sessionId) ?? own.summary.taskCount) -
+              (rolledUp?.taskCount ?? 0),
+            qualityProxy: rolledUp
+              ? subtractQualityProxyRawCounts(own.summary.qualityProxy, rolledUp.qualityProxy)
+              : own.summary.qualityProxy,
+          },
+        });
+        if (saved.kind === 'saved') {
+          if (saved.retracted) costTracker.markRetracted();
           eventProcessor?.persistCountedIdsOfSavedSessions([summary.sessionId]);
         }
         // checkAndGenerateLastWeek() is idempotent (existsSync check before
@@ -2835,8 +3170,8 @@ async function main(): Promise<void> {
     // is safe to arm immediately. unref'd so it never keeps the process alive.
     const SESSION_PERSIST_INTERVAL_MS = getSessionPersistIntervalMs();
     sessionPersistInterval = setInterval(() => {
-      // A cwd guess whose session had a live engine takes the heartbeat once that engine exits.
-      if (heartbeatSkipped && localStoreForShutdown) writeHeartbeat(localStoreForShutdown, true);
+      // Engines of one session share its heartbeat, so each takes it once the engine it names exits.
+      if (localStoreForShutdown) writeHeartbeat(localStoreForShutdown, true);
       // Skip while the live session id is an unconfirmed cwd-fallback guess —
       // see armPendingConfirmation's own comment. Persisting here would write
       // a real, non-synthetic checkpoint file under an identity that might
@@ -2965,7 +3300,12 @@ async function main(): Promise<void> {
           // skip sessions that already have a live --stdio owner tailing them.
           localStore,
           ledger: billedTurnLedger,
-          onTurnRead: (turn: SubagentTokenEvent) => subagentAttribution.recordSubagentTurn(turn),
+          onTurnRead: (turn: SubagentTokenEvent) => {
+            subagentAttribution.recordSubagentTurn(turn);
+            if (turn.spawnToolUseId !== undefined) {
+              skillActivationTracker.pinSubagent(turn.sessionId, turn.agentId, turn.spawnToolUseId);
+            }
+          },
         };
         activeSubagentWatcher = new SubagentWatcher(
           isStdioWatcher
@@ -3068,27 +3408,32 @@ async function main(): Promise<void> {
     // startPpidCorrectionWatch below) — safe to call more than once.
     const adoptRealSessionId = async (
       realId: string,
-      opts?: { isCorrection?: boolean; viaCwdOnly?: boolean },
+      opts?: { isCorrection?: boolean; source?: SessionIdSource },
     ): Promise<void> => {
       const staleId = sessionTraceId;
+      const viaCwdOnly = opts?.source === 'cwd';
       if (opts?.isCorrection) {
         // A real correction means the previously-adopted id was wrong, and
-        // anything these four trackers accumulated since startWatchers()
-        // scoped them to that wrong id (chiefly ParentTranscriptWatcher
-        // backfill from an unrelated old transcript) belongs to nobody.
+        // anything these trackers accumulated or were seeded with under that
+        // wrong id (ParentTranscriptWatcher backfill from an unrelated old
+        // transcript, an ancestor adoption's checkpoint) belongs to nobody.
         // SessionTracker is cleared below through adoptSessionId(realId, ...,
         // isCorrection), which drops the wrong guess's counts and timeline.
         costTracker.reset(realId);
         modelUsageTracker.reset(realId);
         contextCompositionTracker.reset(realId);
         turnCostAttributor.reset(realId);
+        taskDetector!.reset(realId);
+        qualityProxyTracker.reset(realId);
+        efficiencyScorer.reset(realId);
+        budgetTracker.resetSession();
       }
       // Replace the current LocalStore with one scoped to the real id.
       const realLocalStore = new LocalStore(config!.storagePath, realId);
       realLocalStore.initialize();
       // A corrected guess's heartbeat would keep drain-all processes off its buffer.
       localStoreForShutdown?.removeHeartbeat();
-      writeHeartbeat(realLocalStore, opts?.viaCwdOnly ?? false);
+      writeHeartbeat(realLocalStore, viaCwdOnly || opts?.source === 'ppid-ancestor');
       localStoreForShutdown = realLocalStore;
       try {
         realLocalStore.migrateLegacyBuffer();
@@ -3100,8 +3445,14 @@ async function main(): Promise<void> {
       // this session's events going forward. Its final drain routes tokens by
       // realId, and runs before the tracker adopts realId, so adoptSessionId()
       // replays what it drains.
+      for (const step of heldUntilAdoption.get(realId) ?? []) step();
+      heldUntilAdoption.delete(realId);
       sessionTraceId = realId;
+      // Keep this above replaceStore. Its halt() runs a final drain-all on the old
+      // store, which must stay drain-all so the adopter gets the no-session buffer.
+      localStore.setOwnIdPending(false);
       eventProcessor!.replaceStore(realLocalStore, false);
+      localStore.removePendingMarker();
 
       sessionTracker!.adoptSessionId(
         realId,
@@ -3113,6 +3464,17 @@ async function main(): Promise<void> {
       // against the corrected id's own transcript, replacing any name derived
       // for the previously-adopted (wrong) id.
       applyAuthoritativeSessionName(realId);
+      rolledUpAtAdoption.set(realId, {
+        qualityProxy: localSessionAggregator.qualityOf(realId),
+        taskCount: localSessionAggregator.ownTaskCountOf(realId) ?? 0,
+      });
+      // A correction saves the stale guess's whole rollup below, so the guess's held one goes.
+      cwdGuessRolledUpWhilePending = viaCwdOnly ? rolledUpWhilePending(realId) : [];
+      if (!viaCwdOnly) saveRollups(rolledUpWhilePending(realId), 'running');
+      // Session thresholds fired so far belong to a conversation the engine
+      // followed while pending, or to a wrong guess. The rehydrate below seeds
+      // them again from the adopted session's saved total.
+      budgetTracker.resetSession();
       // viaCwdOnly means this id came from the collision-prone cwd fallback
       // and hasn't been confirmed by the PPID breadcrumb yet — mirrors the
       // resolvedViaCwdOnly gate on the synchronous resolution path's own
@@ -3121,11 +3483,11 @@ async function main(): Promise<void> {
       // startPpidCorrectionWatch right after this returns, whose
       // confirmation branch (ppidId === staleId) calls
       // rehydrateTrackersIfResumed itself once the guess is confirmed.
-      if (!opts?.viaCwdOnly) {
+      if (!viaCwdOnly) {
         rehydrateTrackersIfResumed(realId);
         liftObserverCompleted(realId);
       }
-      refreshPriorCostBaseline();
+      seedBudgetPeriods();
 
       try {
         saveObservedSessions('running', (id) =>
@@ -3166,12 +3528,14 @@ async function main(): Promise<void> {
           efficiencyScorer,
           feedbackCollector,
           apiFailureTracker,
+          retryDetector,
           gitEfficiencyTracker,
           turnCostAttributor,
           sessionTraceId: realId,
         });
         capturedNrIngest = nrIngest;
         nrIngest.start();
+        sendHeldTasksOwnedBy(realId, nrIngest);
       }
 
       // Re-point the subagent/workflow watchers to the real session id. See
@@ -3198,9 +3562,12 @@ async function main(): Promise<void> {
         companionMode: config!.companionMode,
         allowHeadlessInstall: config!.allowHeadlessInstall,
         companionModeSource: config!.companionModeSource,
+        tiers: summarizeTiers(config!.tiers),
+        primaryTier: primaryTierName(config!.tiers),
       };
       registerTools(mcpServer!.server, {
         headlessInstaller: buildHeadlessInstaller(),
+        hookRecordedReports: hookRecordedReports(),
         sessionTracker: sessionTracker!,
         costTracker,
         budgetTracker,
@@ -3208,6 +3575,7 @@ async function main(): Promise<void> {
         antiPatternDetector,
         efficiencyScorer,
         feedbackCollector,
+        onTaskBoundary: markOwnTaskBoundary,
         sessionStore,
         weeklySummaryGenerator,
         trendAnalyzer,
@@ -3257,50 +3625,59 @@ async function main(): Promise<void> {
     };
 
     // Arms a background watch for the ppid breadcrumb after an initial
-    // resolution came from the collision-prone cwd fallback (see
-    // resolvedViaCwdOnly). If/when the ppid breadcrumb later reports a
-    // DIFFERENT, more precise session id, corrects the adoption via the
-    // same adoptRealSessionId() used for the pending -> real transition.
-    // A no-op-forever if the ppid breadcrumb never appears or always
-    // matches — never trusts cwd itself, so it can't be fooled twice.
-    const startPpidCorrectionWatch = (staleId: string): void => {
-      armPendingConfirmation();
+    // resolution came from a breadcrumb other sessions can share: the cwd
+    // fallback (see resolvedViaCwdOnly) or an ancestor's. If/when the ppid
+    // breadcrumb later reports a DIFFERENT, more precise session id, corrects
+    // the adoption via the same adoptRealSessionId() used for the pending ->
+    // real transition. Only a cwd guess holds back checkpoints meanwhile: an
+    // ancestor adoption was already seeded and checkpointed.
+    const startPpidCorrectionWatch = (
+      staleId: string,
+      source: 'cwd' | 'ppid-ancestor',
+      readsParentLevel = true,
+    ): void => {
+      if (source === 'cwd') armPendingConfirmation(() => seedCwdGuessFromRollup(staleId));
       ppidCorrectionAbort = new AbortController();
       // Guards against both watches below firing: in practice only one ever
       // can (see the win32 branch's own comment), but a shared flag makes
       // that a documented invariant rather than an accident of timing.
       let corrected = false;
-      let activityListener: typeof cwdGuessActivity = null;
+      let activityListener: typeof staleIdActivity = null;
       void watchPpidBreadcrumb({
         writers: breadcrumbWriters,
         storagePath: config!.storagePath,
         signal: ppidCorrectionAbort.signal,
-        includeParentOfPpid: true,
-        staleId,
-        subscribeToStaleIdActivity: (onActivity) => {
-          activityListener = { staleId, onActivity };
-          cwdGuessActivity = activityListener;
-        },
+        ...(readsParentLevel
+          ? {
+              includeParentOfPpid: true as const,
+              staleId,
+              subscribeToStaleIdActivity: (onActivity: () => void) => {
+                activityListener = { staleId, onActivity };
+                staleIdActivity = activityListener;
+              },
+            }
+          : { includeParentOfPpid: false as const }),
       })
         .then(async (ppidId) => {
           if (ppidCorrectionAbort?.signal.aborted || corrected) return;
           if (ppidId === staleId) {
-            // The cwd guess turned out to be correct, as confirmed by our own
+            // The guess turned out to be correct, as confirmed by our own
             // ppid's breadcrumb: the watch never resolves to staleId from an
             // ancestor, whose breadcrumb may be a co-located session's. No
-            // correction needed, so no reason to keep suppressing checkpoints
-            // for the rest of the cap window. It was NOT seeded eagerly (see
-            // the resolvedViaCwdOnly gate on rehydrateTrackersIfResumed's
-            // first call site) precisely because it wasn't confirmed yet —
-            // seed it now that it is.
-            rehydrateTrackersIfResumed(staleId);
+            // reason to keep suppressing checkpoints. A cwd guess was NOT
+            // seeded eagerly (see the resolvedViaCwdOnly gate on
+            // rehydrateTrackersIfResumed's first call site) because it wasn't
+            // confirmed yet, so seed it now. An ancestor adoption already was,
+            // and rehydrateTrackersIfResumed seeds each id once.
+            seedCwdGuess(staleId);
             refreshPriorCostBaseline();
             if (localStoreForShutdown) writeHeartbeat(localStoreForShutdown, false);
             clearPendingConfirmation();
             return;
           }
           corrected = true;
-          logger.info('Correcting cwd-sourced session id from PPID breadcrumb', {
+          logger.info('Correcting the adopted session id from PPID breadcrumb', {
+            source,
             staleId,
             correctedId: ppidId,
           });
@@ -3314,7 +3691,7 @@ async function main(): Promise<void> {
           clearPendingConfirmation();
         })
         .finally(() => {
-          if (cwdGuessActivity === activityListener) cwdGuessActivity = null;
+          if (staleIdActivity === activityListener) staleIdActivity = null;
         });
 
       // On native Windows the ppid breadcrumb above never matches (see #686
@@ -3373,6 +3750,8 @@ async function main(): Promise<void> {
             companionMode: config.companionMode,
             allowHeadlessInstall: config.allowHeadlessInstall,
             companionModeSource: config.companionModeSource,
+            tiers: summarizeTiers(config.tiers),
+            primaryTier: primaryTierName(config.tiers),
           },
           // A Claude Code session with no hooks never resolves, so this is
           // where the opt-in install has to work. Other stdio clients have no
@@ -3381,9 +3760,10 @@ async function main(): Promise<void> {
             hooksInstalledFn: () => areHooksInstalledAtAnyScope(),
             headlessInstaller: buildHeadlessInstaller(),
           }),
+          hookRecordedReports: hookRecordedReports(),
         });
         sessionResolutionAbort = new AbortController();
-        let resolvedSource: import('./hooks/session-resolver.js').SessionIdSource | undefined;
+        let resolution: { source: SessionIdSource; depth?: number } | undefined;
         void (async () => {
           try {
             const realId = await resolveSessionId({
@@ -3391,7 +3771,7 @@ async function main(): Promise<void> {
               signal: sessionResolutionAbort!.signal,
               writers: breadcrumbWriters,
               onResolutionSource: (info) => {
-                resolvedSource = info.source;
+                resolution = info;
               },
             });
 
@@ -3408,18 +3788,18 @@ async function main(): Promise<void> {
             // eager cost/token seed for a cwd-resolved id (see viaCwdOnly's
             // doc comment there) — startPpidCorrectionWatch below seeds it
             // once confirmed, exactly like the synchronous resolution path.
-            await adoptRealSessionId(realId, { viaCwdOnly: resolvedSource === 'cwd' });
+            await adoptRealSessionId(realId, { source: resolution?.source });
 
             logger.info('Session ID resolved, full initialization complete', {
               sessionTraceId: realId,
             });
 
-            // The ppid breadcrumb is precise (no cross-session collision);
-            // the cwd fallback is not, since it's shared by every session
-            // that ever ran in this directory. Only a cwd-sourced
-            // resolution needs the background correction watch.
-            if (resolvedSource === 'cwd') {
-              startPpidCorrectionWatch(realId);
+            // The ppid breadcrumb is precise; the cwd and ancestor ones are
+            // not, so they arm the correction watch. An ancestor hit one level
+            // above our ppid is the slot the watch's parent level reads, so a
+            // later change there is the host switching sessions.
+            if (resolution?.source === 'cwd' || resolution?.source === 'ppid-ancestor') {
+              startPpidCorrectionWatch(realId, resolution.source, resolution.depth !== 1);
             }
           } catch (err) {
             // Use the signal's own aborted flag rather than matching the error
@@ -3449,9 +3829,12 @@ async function main(): Promise<void> {
           companionMode: config.companionMode,
           allowHeadlessInstall: config.allowHeadlessInstall,
           companionModeSource: config.companionModeSource,
+          tiers: summarizeTiers(config.tiers),
+          primaryTier: primaryTierName(config.tiers),
         };
         registerTools(mcpServer!.server, {
           headlessInstaller: buildHeadlessInstaller(),
+          hookRecordedReports: hookRecordedReports(),
           sessionTracker,
           costTracker,
           budgetTracker,
@@ -3459,6 +3842,7 @@ async function main(): Promise<void> {
           antiPatternDetector,
           efficiencyScorer,
           feedbackCollector,
+          onTaskBoundary: markOwnTaskBoundary,
           sessionStore,
           weeklySummaryGenerator,
           trendAnalyzer,
@@ -3515,7 +3899,7 @@ async function main(): Promise<void> {
         // path — this eager path otherwise has no correction mechanism at
         // all once initialization completes.
         if (resolvedViaCwdOnly) {
-          startPpidCorrectionWatch(sessionTraceId);
+          startPpidCorrectionWatch(sessionTraceId, 'cwd');
         }
       }
     } else {
@@ -3555,7 +3939,7 @@ async function main(): Promise<void> {
     // Mirror the --stdio/--local gate above: mode: 'local' means no cloud
     // egress by design, so no NrIngestManager is constructed and the proxy
     // callbacks stay local-log-only. For 'cloud'/'both', loadConfigOrDie()
-    // has already guaranteed licenseKey/accountId are set (config.ts's
+    // has already guaranteed licenseKey is set (config.ts's
     // load-time validation), so this mirrors that guard rather than
     // re-deriving it.
     if (config.mode !== 'local') {

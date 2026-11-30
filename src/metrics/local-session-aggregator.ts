@@ -26,6 +26,8 @@ import { randomUUID } from 'node:crypto';
 
 import type { TokenUsage } from '../core/index.js';
 
+import { SESSION_ID_RE } from '../hooks/self-report.js';
+import { isSyntheticSessionId } from '../hooks/synthetic-session-id.js';
 import { commitUrlFromRemote, repoNameFromRemote } from '../lib/git-remote.js';
 import { amendRecord, type ReplayTimelineEntry, type ToolCallRecord } from '../storage/types.js';
 import { isAwaitingLatePost } from './session-tracker.js';
@@ -33,8 +35,15 @@ import { costFieldsOfLedger, hasRecordedUsage } from '../storage/session-store.j
 import { UsageLedger, dayOf, tokenCount } from './usage-ledger.js';
 import type { PricingMark } from './usage-ledger.js';
 import type { ModelBreakdownEntry } from './model-usage-tracker.js';
+import { parsePrRepo } from './pr-ref.js';
 import { resolvePricingDetail } from './pricing-overlay.js';
-import { QualityProxyTracker } from './quality-proxy-tracker.js';
+import { readShell, type ShellReading } from './shell-lexer.js';
+import {
+  QualityProxyTracker,
+  ZERO_QUALITY_PROXY_COUNTS,
+  type QualityProxyRawCounts,
+} from './quality-proxy-tracker.js';
+import { TaskDetector } from './task-detector.js';
 import { ToolSelectionScorer, toToolSelectionSummary } from './tool-selection-scorer.js';
 
 /** Matches SessionTracker's own cap so session files stay bounded. */
@@ -62,6 +71,11 @@ export interface ModelBreakdownTally {
   thinking: number;
 }
 
+export interface LocalSessionAggregatorOptions {
+  /** Tasks this session's file already records, so a restarted process adds to them instead of starting from 0. */
+  readonly persistedTaskCount?: (sessionId: string) => number;
+}
+
 export interface LocalSessionRollup {
   sessionId: string;
   startTime: number;
@@ -86,6 +100,8 @@ export interface LocalSessionRollup {
   records: ToolCallRecord[];
   /** Per-session quality tracker, so raw counts survive into the summary. */
   quality: QualityProxyTracker;
+  /** Per-session task boundaries, so a saved `taskCount` is this session's alone. */
+  tasks: TaskDetector;
   modelBreakdown: Map<string, ModelBreakdownTally>;
   /**
    * Every API call this rollup saw, keyed by its id; the cost and token
@@ -94,121 +110,11 @@ export interface LocalSessionRollup {
    * ledgers as a union, so this rollup only has to carry its own.
    */
   ledger: UsageLedger;
+  selfReportCount: number;
+  /** Holds something no confirmed save has written yet. */
+  unsaved: boolean;
   models: Set<string>;
   successCount: number;
-}
-
-/** A command with its heredoc bodies stripped (see `stripHeredocs`). */
-export interface StrippedHeredocs {
-  readonly text: string;
-  /** True when a heredoc never reached its terminator line, so every line
-   *  after its `<<` was dropped. Heredocs that agents write close, so this
-   *  usually means a `<<` that bash doesn't read as a heredoc was taken for
-   *  one, such as `$((1<<N))`, and the text left is not what bash ran. */
-  readonly unclosed: boolean;
-  /** True when reading quotes changes which lines are kept, as when a `<<`
-   *  sits in quoted text. Which lines bash ran then rests on a quote reading
-   *  the scan can get wrong (`$'it\'s'`), so `text` may not be what ran. */
-  readonly readingsDiffer: boolean;
-}
-
-// `<<` or `<<-` and its delimiter word, but not the `<<<` of a here-string.
-const HEREDOC_START_RE = /(?<!<)<<(?!<)(-?)\s*(?:'([^']+)'|"([^"]+)"|\\?([A-Za-z_][A-Za-z0-9_]*))/y;
-
-// Characters after which a `#` starts a comment, as in `splitShellChain`.
-const COMMENT_AFTER_RE = /[\s;&|(<>]/;
-
-/**
- * Strips heredoc bodies from a shell command so its *text* is not mistaken for
- * its *actions*. Agents routinely pipe scripts inline (`python3 - <<'PY' ...`),
- * and a body that merely mentions git words made the command classify as a real
- * `push`/`log` and made a `cd` inside the script hijack repo attribution.
- *
- * The line introducing the heredoc is kept — `git commit -F- <<'MSG'` is still
- * a commit.
- *
- * The first reading takes every `<<` for a heredoc, because a misread quote
- * (`$'it\'s'`) could otherwise hide a real one. When one of its heredocs never
- * closes, a second reading that knows quotes, `$( … )` and `#` comments
- * replaces it if that reading's quotes balance and all of its heredocs close,
- * so a `<<` in quoted text (`--body "see <<X"`) drops no lines. Both readings
- * always run, because a quoted `<<` that a real heredoc's terminator closes
- * leaves the first reading closed but missing lines; `readingsDiffer` reports
- * that.
- */
-export function stripHeredocs(command: string): StrippedHeredocs {
-  if (!command.includes('<<')) return { text: command, unclosed: false, readingsDiffer: false };
-  const blind = scanHeredocs(command, false);
-  const quoted = scanHeredocs(command, true);
-  const { text, unclosed } = blind.unclosed && quoted.balanced && !quoted.unclosed ? quoted : blind;
-  return { text, unclosed, readingsDiffer: blind.text !== quoted.text };
-}
-
-/** The text of `stripHeredocs`. */
-export function stripHeredocBodies(command: string): string {
-  return stripHeredocs(command).text;
-}
-
-/** `stripHeredocs`' scan. With `readQuotes` false, quotes, parentheses and
- *  `#` are plain text. `balanced` is false when a quote or group is left open. */
-function scanHeredocs(
-  command: string,
-  readQuotes: boolean,
-): { readonly text: string; readonly unclosed: boolean; readonly balanced: boolean } {
-  const kept: string[] = [];
-  const pending: { tag: string; stripTabs: boolean }[] = [];
-  // Open quotes and `(`/`$(` groups, innermost last, carried across lines.
-  const open: string[] = [];
-
-  for (const line of command.split('\n')) {
-    if (pending.length > 0) {
-      const current = pending[0];
-      // bash ends a heredoc only on a line that is exactly its delimiter;
-      // `<<-` strips leading tabs, not spaces. A trailing `\r` is a CRLF line end.
-      const candidate = (current.stripTabs ? line.replace(/^\t+/, '') : line).replace(/\r$/, '');
-      if (candidate === current.tag) pending.shift();
-      continue;
-    }
-
-    kept.push(line);
-    let wordStart = true;
-    for (let i = 0; i < line.length; i++) {
-      const ch = line[i];
-      const inner = open.at(-1);
-      if (inner === "'") {
-        if (ch === "'") open.pop();
-        continue;
-      }
-      if (readQuotes && ch === '\\') {
-        i++;
-        wordStart = false;
-        continue;
-      }
-      if (inner === '"') {
-        if (ch === '"') {
-          open.pop();
-        } else if (line.startsWith('$(', i)) {
-          open.push('(');
-          i++;
-        }
-        continue;
-      }
-      if (readQuotes) {
-        if (ch === '#' && wordStart) break;
-        if (ch === "'" || ch === '"' || ch === '(') open.push(ch);
-        else if (ch === ')' && inner === '(') open.pop();
-      }
-      wordStart = COMMENT_AFTER_RE.test(ch);
-      if (ch !== '<') continue;
-      HEREDOC_START_RE.lastIndex = i;
-      const match = HEREDOC_START_RE.exec(line);
-      if (!match) continue;
-      pending.push({ tag: match[2] ?? match[3] ?? match[4], stripTabs: match[1] === '-' });
-      i = HEREDOC_START_RE.lastIndex - 1;
-    }
-  }
-
-  return { text: kept.join('\n'), unclosed: pending.length > 0, balanced: open.length === 0 };
 }
 
 /**
@@ -218,10 +124,9 @@ function scanHeredocs(
  * driving repo instead of the one being changed.
  */
 export function gitCommandTargetDir(
-  rawCommand: string,
+  { text: command }: ShellReading,
   cwd: string | null | undefined,
 ): string | null {
-  const command = stripHeredocBodies(rawCommand);
   const dashC = /(?:^|[|&;]\s*)git\s+(?:-c\s+\S+\s+)*-C\s+(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(
     command,
   );
@@ -292,14 +197,15 @@ export class LocalSessionAggregator {
   private anonymousUsageSeq = 0;
   /** Unique per process, so the ids it gives usages without one never collide across restarts. */
   private readonly instanceId = randomUUID().slice(0, 8);
+  private readonly persistedTaskCount: LocalSessionAggregatorOptions['persistedTaskCount'];
+
+  constructor(options: LocalSessionAggregatorOptions = {}) {
+    this.persistedTaskCount = options.persistedTaskCount;
+  }
 
   private static isReal(sessionId: string | null | undefined): sessionId is string {
-    if (typeof sessionId !== 'string' || sessionId.length === 0) return false;
-    return (
-      !sessionId.startsWith('local-') &&
-      !sessionId.startsWith('proxy-') &&
-      !sessionId.startsWith('pending-')
-    );
+    if (typeof sessionId !== 'string' || !SESSION_ID_RE.test(sessionId)) return false;
+    return sessionId !== 'unknown' && !isSyntheticSessionId(sessionId);
   }
 
   private ensure(sessionId: string, timestamp: number): LocalSessionRollup {
@@ -318,16 +224,43 @@ export class LocalSessionAggregator {
         timeline: [],
         records: [],
         quality: new QualityProxyTracker(),
+        tasks: new TaskDetector(),
         modelBreakdown: new Map(),
         ledger: new UsageLedger(),
+        selfReportCount: 0,
+        unsaved: true,
         models: new Set(),
         successCount: 0,
       };
+      const saved = this.persistedTaskCount?.(sessionId) ?? 0;
+      if (saved > 0) applyTaskSeed(rollup.tasks, saved);
       this.sessions.set(sessionId, rollup);
     }
+    rollup.unsaved = true;
     if (timestamp < rollup.startTime) rollup.startTime = timestamp;
     if (timestamp > rollup.endTime) rollup.endTime = timestamp;
     return rollup;
+  }
+
+  startTask(sessionId: string | null, timestamp: number): void {
+    if (sessionId) this.sessions.get(sessionId)?.tasks.startTaskIfNone(timestamp);
+  }
+
+  markTaskBoundary(sessionId: string | null, timestamp: number): void {
+    if (sessionId) this.sessions.get(sessionId)?.tasks.markBoundary(timestamp);
+  }
+
+  taskCountOf(sessionId: string): number | null {
+    const rollup = this.sessions.get(sessionId);
+    return rollup ? taskCountOf(rollup.tasks) : null;
+  }
+
+  ownTaskCountOf(sessionId: string): number | null {
+    return this.sessions.get(sessionId)?.tasks.getOwnTasksCompleted() ?? null;
+  }
+
+  qualityOf(sessionId: string): QualityProxyRawCounts {
+    return this.sessions.get(sessionId)?.quality.getRawCounts() ?? ZERO_QUALITY_PROXY_COUNTS;
   }
 
   recordsOf(sessionId: string): readonly ToolCallRecord[] {
@@ -336,7 +269,7 @@ export class LocalSessionAggregator {
 
   /**
    * A rollup's summary for a session whose file has calls, without what another process may count:
-   * a timeout, whose post may land elsewhere, and a call another process marked counted.
+   * a timeout, whose post may land elsewhere, and a call whose id is in `countedIds`.
    */
   withoutCallsOtherProcessesMayCount(
     summary: Record<string, unknown>,
@@ -361,6 +294,17 @@ export class LocalSessionAggregator {
     };
   }
 
+  isUnsaved(sessionId: string): boolean {
+    return this.sessions.get(sessionId)?.unsaved === true;
+  }
+
+  /** Records that the store wrote this session's file with what the rollup holds now. */
+  markSaved(sessionId: string): void {
+    const rollup = this.sessions.get(sessionId);
+    if (!rollup) return;
+    rollup.unsaved = false;
+  }
+
   amendToolCall(record: ToolCallRecord): void {
     const rollup = record.sessionId ? this.sessions.get(record.sessionId) : undefined;
     if (!rollup) return;
@@ -369,6 +313,7 @@ export class LocalSessionAggregator {
     const entry = rollup.timeline[index];
     if (previous?.success !== false || !entry) return;
     if (record.success) rollup.successCount += 1;
+    rollup.unsaved = true;
     rollup.records[index] = amendRecord(previous, record);
     const { errorType: _replaced, ...rest } = entry;
     rollup.timeline[index] = {
@@ -395,6 +340,7 @@ export class LocalSessionAggregator {
     platform?: string | null;
     agentId?: unknown;
     createdPrNumber?: unknown;
+    createdPrRepo?: unknown;
     mcpPrNumber?: unknown;
     mcpPrRepo?: unknown;
     runInBackground?: unknown;
@@ -419,7 +365,10 @@ export class LocalSessionAggregator {
     // cwd never names, so without this the repo would be invisible to commit
     // hydration — the whole point of driving other repos from one workspace.
     if (typeof record.command === 'string' && /(?:^|[|&;]\s*)(?:cd\s|git\s)/.test(record.command)) {
-      const target = gitCommandTargetDir(record.command, record.cwd as string | undefined);
+      const target = gitCommandTargetDir(
+        readShell(record.command),
+        record.cwd as string | undefined,
+      );
       if (target) this.gitTargetDirs.add(target);
     }
     // Matches TaskDetector's Read-vs-Write/Edit split (task-detector.ts) —
@@ -441,6 +390,7 @@ export class LocalSessionAggregator {
     // SessionTracker caps its own timeline so a long session can't grow the
     // session file without bound. Keeps the most recent entries.
     if (rollup.timeline.length >= MAX_TIMELINE_ENTRIES) rollup.timeline.shift();
+    const createdPrRepo = parsePrRepo(record.createdPrRepo);
     rollup.timeline.push({
       timestamp,
       ...(typeof record.toolUseId === 'string' && { toolUseId: record.toolUseId }),
@@ -458,6 +408,7 @@ export class LocalSessionAggregator {
       ...(typeof record.createdPrNumber === 'string' && {
         createdPrNumber: record.createdPrNumber,
       }),
+      ...(createdPrRepo !== undefined && { createdPrRepo }),
       ...(typeof record.mcpPrNumber === 'string' && { mcpPrNumber: record.mcpPrNumber }),
       ...(typeof record.mcpPrRepo === 'string' && { mcpPrRepo: record.mcpPrRepo }),
       ...(record.runInBackground === true && { runInBackground: true }),
@@ -467,6 +418,7 @@ export class LocalSessionAggregator {
     // rehydrated panel shows exactly what the live one would have shown.
     const fullRecord = record as unknown as ToolCallRecord;
     rollup.quality.recordToolCall(fullRecord);
+    rollup.tasks.recordToolCall({ ...fullRecord, timestamp });
     if (rollup.records.length >= MAX_TIMELINE_ENTRIES) rollup.records.shift();
     rollup.records.push(fullRecord);
   }
@@ -501,11 +453,14 @@ export class LocalSessionAggregator {
        * usage's cost in proportion to its tokens.
        */
       priceTail?: (usage: TokenUsage) => { costUsd: number; cacheSavingsUsd: number };
+      platform?: string;
+      selfReported?: boolean;
     },
   ): void {
     if (!LocalSessionAggregator.isReal(sessionId)) return;
     const timestamp = usage.timestamp ?? Date.now();
     const rollup = this.ensure(sessionId, timestamp);
+    if (rollup.platform === null && usage.platform) rollup.platform = usage.platform;
     const model = usage.model ?? 'unknown';
     let id = usage.usageId ?? `anon:aggregator:${this.instanceId}:${++this.anonymousUsageSeq}`;
     let tokens: TokenUsage = {
@@ -563,6 +518,7 @@ export class LocalSessionAggregator {
       ...(usage.workflowRunId && day !== null && { workflowRunId: usage.workflowRunId }),
       ...(pricing && { pricing }),
     });
+    if (recorded && usage.selfReported) rollup.selfReportCount += 1;
     if (!recorded || !usage.model) return;
     rollup.models.add(usage.model);
     const entry = rollup.modelBreakdown.get(usage.model) ?? {
@@ -612,6 +568,12 @@ export class LocalSessionAggregator {
     outcome: string;
     repoResolver: RepoNameResolver;
     toolSelectionScorer: ToolSelectionScorer;
+    /**
+     * Re-runs the agent attribution join on each record before tool-selection
+     * scoring. By save time `SubagentWatcher` has tailed far more transcript
+     * than at hook intake, so more records resolve to their subagent.
+     */
+    backfillRecord?: (record: ToolCallRecord) => ToolCallRecord;
     savesSession?: (sessionId: string) => boolean;
   }): Array<Record<string, unknown>> {
     const out: Array<Record<string, unknown>> = [];
@@ -626,6 +588,7 @@ export class LocalSessionAggregator {
           estimatedCostUsd: cost.estimatedCostUsd,
           tokensInput: cost.tokensInput,
           tokensOutput: cost.tokensOutput,
+          selfReportCount: rollup.selfReportCount,
         })
       )
         continue;
@@ -652,7 +615,13 @@ export class LocalSessionAggregator {
         qualityProxy: rollup.quality.getRawCounts(),
         toolSelectionMetrics:
           rollup.records.length > 0
-            ? toToolSelectionSummary(context.toolSelectionScorer.scoreSession(rollup.records))
+            ? toToolSelectionSummary(
+                context.toolSelectionScorer.scoreSession(
+                  context.backfillRecord
+                    ? rollup.records.map(context.backfillRecord)
+                    : rollup.records,
+                ),
+              )
             : null,
         linesAdded: 0,
         linesRemoved: 0,
@@ -692,13 +661,14 @@ export class LocalSessionAggregator {
         tokensInput: cost.tokensInput,
         tokensOutput: cost.tokensOutput,
         tokensThinking: cost.tokensThinking,
+        ...(rollup.selfReportCount > 0 && { selfReportCount: rollup.selfReportCount }),
         tokensCacheRead: cost.tokensCacheRead,
         tokensCacheCreation: cost.tokensCacheCreation,
         cacheSavingsUsd: cost.cacheSavingsUsd,
         ...(cost.usageLedger && { usageLedger: cost.usageLedger }),
         efficiencyScore: null,
         antiPatterns: [],
-        taskCount: 0,
+        taskCount: taskCountOf(rollup.tasks),
         taskSuccessRate: null,
         toolSuccessRate:
           rollup.toolCallCount > 0 ? rollup.successCount / rollup.toolCallCount : null,
@@ -713,6 +683,25 @@ export class LocalSessionAggregator {
     }
     return out;
   }
+}
+
+function applyTaskSeed(tasks: TaskDetector, taskCount: number): void {
+  tasks.seedFromPersisted({
+    filesRead: [],
+    filesModified: [],
+    linesAdded: 0,
+    linesRemoved: 0,
+    testsRun: 0,
+    testsPassed: 0,
+    buildRun: 0,
+    buildPassed: 0,
+    agentSpawns: 0,
+    taskCount,
+  });
+}
+
+function taskCountOf(tasks: TaskDetector): number {
+  return tasks.getMetrics().totalTasksCompleted;
 }
 
 /**

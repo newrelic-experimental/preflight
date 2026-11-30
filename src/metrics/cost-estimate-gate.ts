@@ -1,6 +1,8 @@
 export interface CostEstimateParams {
   readonly estimateBytes: number;
   readonly reportCount: number;
+  /** A real report replaced the session's byte estimates, in this process or another writer. */
+  readonly estimatesRetracted: boolean;
   /** The session the record belongs to, or null when the hook did not carry one. */
   readonly recordSessionId: string | null;
   /** The session this process currently owns; synthetic (`local-`/`pending-`) until resolved. */
@@ -10,21 +12,19 @@ export interface CostEstimateParams {
 /**
  * Whether the byte-size cost fallback (`CostTracker.recordEstimatedTokens`)
  * should fire for a given tool call. The fallback covers the handful of calls
- * before a session's first exact token report, so it only makes sense for the
+ * before a session's first exact token report, which this process drained or
+ * another writer of the session saw. It only makes sense for the
  * session this process owns: `CostTracker` is process-wide and its total is
  * saved as that session's `estimatedCostUsd`, so an estimate for any other
  * session's call (drained by `--local`, or by a provisional `--stdio` engine
  * before its session id resolves) would be persisted under the wrong session.
  *
- * Ownership is decided by identity against the live session id. A provisional
- * engine's own calls drained before adopt carry the real id while the process
- * id is still `pending-`, so they get no estimate and are never replayed; the
- * undercount is bounded to calls before the first token report.
+ * Ownership is decided by identity against the live session id.
  * See #877.
  */
 export function shouldApplyCostEstimate(params: CostEstimateParams): boolean {
   if (params.estimateBytes <= 0) return false;
-  if (params.reportCount !== 0) return false;
+  if (params.reportCount !== 0 || params.estimatesRetracted) return false;
   return isOwnSessionRecord(params.recordSessionId, params.ownSessionId);
 }
 
@@ -39,17 +39,10 @@ export function isOwnSessionRecord(recordSessionId: string | null, ownSessionId:
   return recordSessionId === null || recordSessionId === ownSessionId;
 }
 
-/**
- * Whether a token event's cost belongs to this process's session rather than
- * only to that session's rollup. A `--stdio` engine persists its process-wide
- * `CostTracker` total as its own session's cost, and stamps its own session id
- * on every `AiTurnCost` it emits, so another session's token event must feed
- * neither. `--local` owns no single session and keeps everything.
- */
-export function isTokenEventForThisProcess(params: {
+export function isForThisProcess(params: {
   readonly stdio: boolean;
-  readonly eventSessionId: string | null;
+  readonly sessionId: string | null;
   readonly ownSessionId: string;
 }): boolean {
-  return !params.stdio || isOwnSessionRecord(params.eventSessionId, params.ownSessionId);
+  return !params.stdio || isOwnSessionRecord(params.sessionId, params.ownSessionId);
 }

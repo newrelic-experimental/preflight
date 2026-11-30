@@ -75,20 +75,27 @@ export function recordTokenEventUsage(
   return breakdown;
 }
 
-/** Records a subagent transcript turn, keyed by its message id. */
+/**
+ * Records a subagent transcript turn, keyed by its message id. `isOwnTurn` is
+ * false for another session's turn, which is only priced, as in
+ * `recordTokenEventUsage`.
+ */
 export function recordSubagentTurnUsage(
   sinks: UsageSinks,
   turn: SubagentTurnEvent,
   agentType: string | undefined,
+  isOwnTurn = true,
 ): CostBreakdown {
   const usage = tokenUsageFromSubagentTurn(turn);
-  const { breakdown, recorded } = sinks.costTracker.recordUsage(usage, turn.model, {
-    timestampMs: turn.timestampMs,
-    workflowRunId: turn.workflowRunId,
-    agentId: turn.agentId,
-    ...(agentType !== undefined && { agentType }),
-    usageId: turn.messageId,
-  });
+  const { breakdown, recorded } = isOwnTurn
+    ? sinks.costTracker.recordUsage(usage, turn.model, {
+        timestampMs: turn.timestampMs,
+        workflowRunId: turn.workflowRunId,
+        agentId: turn.agentId,
+        ...(agentType !== undefined && { agentType }),
+        usageId: turn.messageId,
+      })
+    : { breakdown: sinks.costTracker.priceUsage(usage, turn.model), recorded: false };
   // Subagent turns are real model requests and cost real money, so they
   // belong in the model breakdown too — recording them only in the cost
   // tracker left Model Usage blind to every subagent-only session.

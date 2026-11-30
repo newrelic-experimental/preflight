@@ -25,8 +25,10 @@ import {
   UsageLedger,
   ZERO_TOTALS,
   dayOf,
+  encodeUsageLedger,
   foldUsage,
   isZeroTotals,
+  retireMark,
   subtractTotals,
   tokenCount,
 } from './usage-ledger.js';
@@ -40,6 +42,7 @@ import type {
   PricingMark,
   UnpricedModelUsage,
   UsageEntry,
+  UsageFold,
 } from './usage-ledger.js';
 
 const logger = createLogger('cost-tracker');
@@ -335,6 +338,17 @@ export class CostTracker implements Resettable {
   private estimationCount = 0;
   private latestCostBreakdown: CostBreakdown | null = null;
   private firstActivityMsByDay = new Map<string, number>();
+  /**
+   * The ids this tracker recorded itself, as against seeded from a saved
+   * file: its own share, which it saves to its writer file (see
+   * `getOwnMetrics`).
+   */
+  private ownIds = new Set<string>();
+  private ownReportCount = 0;
+  private ownEstimationCount = 0;
+  private ownFirstActivityMsByDay = new Map<string, number>();
+  /** Set by `markRetracted`: every estimate made at or before it is retired. */
+  private retiredUpToMs = -Infinity;
   /** Earliest start among the persisted sessions seeded into this tracker, so spend carried over from before a restart is not spread over only the new process's age. */
   private seededSessionStartMs: number | null = null;
   /** Days seeded with spend but no persisted first spend: the real first spend is unknown, so no anchor is saved. */
@@ -436,7 +450,7 @@ export class CostTracker implements Resettable {
       });
     }
     const id = claim?.id ?? this.synthesizeId('anon');
-    const recorded = this.ledger.insert({
+    const entry: UsageEntry = {
       id,
       provisional: false,
       replaces: ctx?.replacesEstimates === true && ctx.agentId === undefined,
@@ -465,11 +479,14 @@ export class CostTracker implements Resettable {
             cacheCreationUsd: breakdown.cacheCreationUsd,
           },
         }),
-    });
+    };
+    const recorded = this.ledger.insert(entry);
     if (recorded) {
       this.reportCount++;
-      this.noteActivity(day, ts, wallNowMs, breakdown.totalUsd);
-      if (ctx?.workflowRunId) {
+      this.ownReportCount++;
+      this.ownIds.add(id);
+      this.noteActivity(day, ts, wallNowMs, breakdown.totalUsd, true);
+      if (ctx?.workflowRunId && day !== null) {
         const agentTurns =
           this.lastTurnTokensByWorkflowRunId.get(ctx.workflowRunId) ?? new Map<string, number>();
         agentTurns.set(ctx.agentId ?? '', tokenCount(usage));
@@ -516,8 +533,10 @@ export class CostTracker implements Resettable {
     // estimate after that report and keep it forever.
     const ts = Math.min(atMs, nowMs);
     const day = localDateKey(ts);
+    const id = this.synthesizeId('est');
+    this.ownIds.add(id);
     this.ledger.insert({
-      id: this.synthesizeId('est'),
+      id,
       provisional: true,
       replaces: false,
       ts,
@@ -533,7 +552,8 @@ export class CostTracker implements Resettable {
       ...(pricing && { pricing }),
     });
     this.estimationCount++;
-    this.noteActivity(day, ts, nowMs, breakdown.totalUsd);
+    this.ownEstimationCount++;
+    this.noteActivity(day, ts, nowMs, breakdown.totalUsd, true);
     this.currentModel = model;
     this.latestCostBreakdown = breakdown;
     return breakdown;
@@ -545,10 +565,21 @@ export class CostTracker implements Resettable {
    * so cross-midnight burn-rate denominators stay correct. A day seeded with
    * spend but no saved first spend stays unanchored.
    */
-  private noteActivity(day: string | null, ts: number, wallNowMs: number, usd: number): void {
+  private noteActivity(
+    day: string | null,
+    ts: number,
+    wallNowMs: number,
+    usd: number,
+    own = false,
+  ): void {
     if (day === null) return;
     this.lastMutationMsByDay.set(day, wallNowMs);
-    if (usd <= 0 || this.unanchoredDays.has(day)) return;
+    if (usd <= 0) return;
+    if (own) {
+      const ownFirst = this.ownFirstActivityMsByDay.get(day);
+      if (ownFirst === undefined || ts < ownFirst) this.ownFirstActivityMsByDay.set(day, ts);
+    }
+    if (this.unanchoredDays.has(day)) return;
     const existingFirst = this.firstActivityMsByDay.get(day);
     if (existingFirst === undefined || ts < existingFirst) this.firstActivityMsByDay.set(day, ts);
   }
@@ -677,13 +708,56 @@ export class CostTracker implements Resettable {
   }
 
   /**
+   * This tracker's own entries, as written to its writer file. An estimate
+   * `markRetracted` retired is left out, so a reader retires it too.
+   */
+  getOwnUsageLedger(): PersistedUsageLedger | undefined {
+    const own = this.ownEntries().filter((e) => !e.provisional || e.ts > this.retiredUpToMs);
+    return own.length === 0 ? undefined : encodeUsageLedger(own, ZERO_TOTALS);
+  }
+
+  private ownEntries(): UsageEntry[] {
+    const out: UsageEntry[] = [];
+    for (const e of this.ledger.values()) if (this.ownIds.has(e.id)) out.push(e);
+    return out;
+  }
+
+  /** Every entry held, seeded ones included. */
+  private heldFold(): UsageFold {
+    if (this.retiredUpToMs === -Infinity) return this.ledger.fold();
+    return foldUsage(this.ledger.values(), this.ledger.getBase(), {
+      retireUpTo: this.retiredUpToMs,
+    });
+  }
+
+  /**
+   * The session's byte estimates are retracted: a report that replays
+   * history retired one this tracker held, seeded ones included, or
+   * `markRetracted` was called.
+   */
+  hasRetractedEstimates(): boolean {
+    if (this.retiredUpToMs !== -Infinity) return true;
+    const mark = retireMark(this.ledger.values());
+    for (const e of this.ledger.values()) if (e.provisional && e.ts <= mark) return true;
+    return false;
+  }
+
+  /**
+   * Another writer retracted the session's estimates: the ones this tracker
+   * made so far are retired, in its totals and in its writer file.
+   */
+  markRetracted(): void {
+    this.retiredUpToMs = Date.now();
+  }
+
+  /**
    * Cost spent during a specific local-time day, attributed at the moment
    * each token event was recorded. Used to fix the cross-midnight inflation
    * of "Today Spend" — when a session that started yesterday continues into
    * today, this returns only today's portion.
    */
   getCostForDay(dayKey: string): number {
-    return this.ledger.fold().totals.costByDayUsd[dayKey] ?? 0;
+    return this.heldFold().totals.costByDayUsd[dayKey] ?? 0;
   }
 
   /**
@@ -693,7 +767,7 @@ export class CostTracker implements Resettable {
    * "spend today" total.
    */
   getSubagentCostForDay(dayKey: string): number {
-    return this.ledger.fold().totals.subagentCostByDayUsd[dayKey] ?? 0;
+    return this.heldFold().totals.subagentCostByDayUsd[dayKey] ?? 0;
   }
 
   /** Earlier of the process start and the saved session start, so a restart keeps the session's real age. */
@@ -722,7 +796,7 @@ export class CostTracker implements Resettable {
    * touched. Returns 0 for unknown runIds.
    */
   getCostForWorkflowRun(runId: string): number {
-    const m = this.ledger.fold().totals.costByWorkflowRunId[runId];
+    const m = this.heldFold().totals.costByWorkflowRunId[runId];
     if (!m) return 0;
     let total = 0;
     for (const v of Object.values(m)) total += v;
@@ -763,7 +837,7 @@ export class CostTracker implements Resettable {
 
   /** Iterable view of every (runId, dayKey, usd) tuple — for dashboard joins. */
   *iterCostByWorkflowRun(): IterableIterator<{ runId: string; dayKey: string; usd: number }> {
-    for (const [runId, m] of Object.entries(this.ledger.fold().totals.costByWorkflowRunId)) {
+    for (const [runId, m] of Object.entries(this.heldFold().totals.costByWorkflowRunId)) {
       for (const [dayKey, usd] of Object.entries(m)) {
         yield { runId, dayKey, usd };
       }
@@ -778,7 +852,7 @@ export class CostTracker implements Resettable {
    * cost to detect attribution gaps. Returns null until that data is available.
    */
   getSubagentMetrics(): SubagentMetrics {
-    const t = this.ledger.fold().totals;
+    const t = this.heldFold().totals;
     const subagentUsd = t.subagentCostUsd;
     const parentUsd = Math.max(0, t.costUsd - t.subagentCostUsd);
     const total = subagentUsd + parentUsd;
@@ -797,9 +871,37 @@ export class CostTracker implements Resettable {
     this.totalLinesChanged += lines;
   }
 
+  /** Seeds plus own work. */
   getMetrics(): CostMetrics {
-    const hasData = this.reportCount > 0 || this.estimationCount > 0;
-    const fold = this.ledger.fold();
+    return this.metricsOf(
+      this.heldFold(),
+      this.reportCount,
+      this.estimationCount,
+      this.firstActivityMsByDay,
+    );
+  }
+
+  /**
+   * Only what this tracker recorded itself, without anything seeded: its
+   * writer file's share. An estimate a seeded report retired stays retired.
+   */
+  getOwnMetrics(): CostMetrics {
+    const retireUpTo = Math.max(retireMark(this.ledger.values()), this.retiredUpToMs);
+    return this.metricsOf(
+      foldUsage(this.ownEntries(), ZERO_TOTALS, { retireUpTo }),
+      this.ownReportCount,
+      this.ownEstimationCount,
+      this.ownFirstActivityMsByDay,
+    );
+  }
+
+  private metricsOf(
+    fold: UsageFold,
+    reportCount: number,
+    estimationCount: number,
+    firstActivityMsByDay: ReadonlyMap<string, number>,
+  ): CostMetrics {
+    const hasData = reportCount > 0 || estimationCount > 0;
     const t = fold.totals;
 
     const uniqueFilesWritten = this.sessionTracker
@@ -831,8 +933,8 @@ export class CostTracker implements Resettable {
       totalCacheCreationTokens: t.cacheCreationTokens,
       cacheHitRate: this.computeCacheHitRate(t),
       totalCacheSavingsUsd: t.cacheSavingsUsd,
-      reportCount: this.reportCount,
-      estimationCount: this.estimationCount,
+      reportCount,
+      estimationCount,
       ...(fold.byteEstimates !== undefined && {
         byteEstimates: {
           ...fold.byteEstimates,
@@ -845,7 +947,7 @@ export class CostTracker implements Resettable {
       parentCostUsd: Math.max(0, t.costUsd - t.subagentCostUsd),
       costByWorkflowRunId,
       costByDayUsd: { ...t.costByDayUsd },
-      firstActivityByDayMs: Object.fromEntries(this.firstActivityMsByDay),
+      firstActivityByDayMs: Object.fromEntries(firstActivityMsByDay),
       unpricedByModel: { ...t.unpricedByModel },
       estimatedByModel: { ...t.estimatedByModel },
       unpricedByDay: copyByDay(t.unpricedByDay),
@@ -921,6 +1023,11 @@ export class CostTracker implements Resettable {
     this.currentModel = null;
     this.reportCount = 0;
     this.estimationCount = 0;
+    this.ownIds = new Set();
+    this.ownReportCount = 0;
+    this.ownEstimationCount = 0;
+    this.ownFirstActivityMsByDay = new Map();
+    this.retiredUpToMs = -Infinity;
     this.latestCostBreakdown = null;
     this.firstActivityMsByDay = new Map();
     this.seededSessionStartMs = null;
