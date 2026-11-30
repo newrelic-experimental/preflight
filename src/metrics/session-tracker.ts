@@ -185,6 +185,11 @@ class SeededRepeats {
   }
 }
 
+interface CountedCall {
+  readonly record: ToolCallRecord;
+  readonly timelineSequence: number;
+}
+
 // ---------------------------------------------------------------------------
 // SessionTracker
 // ---------------------------------------------------------------------------
@@ -219,10 +224,8 @@ export class SessionTracker implements Resettable {
   private readonly bashCallsByCategory = new Map<string, number>();
   private timeline: TimelineEntry[] = [];
   private timelineEntryCount = 0;
-  private readonly amendable = new Map<
-    string,
-    { record: ToolCallRecord; timelineSequence: number }
-  >();
+  private readonly awaitingLatePost = new Map<string, CountedCall>();
+  private readonly awaitingSecondReport = new Map<string, CountedCall>();
   private readonly maxAmendable: number;
   /** The most recent calls counted, seeded ones included, so a call another process also drained counts once. */
   private readonly toolNameByCountedKey = new Map<string, string>();
@@ -263,8 +266,7 @@ export class SessionTracker implements Resettable {
       const key = countedKey(record.sessionId ?? this.sessionId, record.toolUseId);
       if (this.seededKeys.delete(key)) {
         this.seededRepeats.add(record, 1);
-        if (isAwaitingLatePost(record))
-          this.keepAmendable(this.amendableRepeats, record.id, record);
+        this.keepAmendable(this.amendableRepeats, record.id, record);
         return;
       }
       if (this.toolNameByCountedKey.has(key)) return;
@@ -342,9 +344,13 @@ export class SessionTracker implements Resettable {
       durationMs: record.durationMs,
       success: record.success,
     });
-    if (isAwaitingLatePost(record)) {
-      this.keepAmendable(this.amendable, record.id, { record, timelineSequence });
-    }
+    this.keepCounted({ record, timelineSequence });
+  }
+
+  private keepCounted(call: CountedCall): void {
+    const { record } = call;
+    if (isAwaitingLatePost(record)) this.keepAmendable(this.awaitingLatePost, record.id, call);
+    else if (record.toolUseId) this.keepAmendable(this.awaitingSecondReport, record.id, call);
   }
 
   private keepAmendable<T>(records: Map<string, T>, id: string, value: T): void {
@@ -370,17 +376,20 @@ export class SessionTracker implements Resettable {
     this.drainedWhilePending?.amendToolCall(record);
     const repeat = this.amendableRepeats.get(record.id);
     if (repeat) {
-      this.amendableRepeats.delete(record.id);
       this.seededRepeats.add(repeat, -1);
       this.seededRepeats.add(record, 1);
+      this.amendableRepeats.set(record.id, record);
       return;
     }
-    const amended = this.amendable.get(record.id);
+    const amended =
+      this.awaitingLatePost.get(record.id) ?? this.awaitingSecondReport.get(record.id);
     if (!amended) return;
-    this.amendable.delete(record.id);
+    this.awaitingLatePost.delete(record.id);
+    this.awaitingSecondReport.delete(record.id);
+    this.keepCounted({ record, timelineSequence: amended.timelineSequence });
     this.applyOutcome(amended.record, -1);
     this.applyOutcome(record, 1);
-    if (record.durationMs !== null) {
+    if (amended.record.durationMs == null && record.durationMs != null) {
       const durations = this.toolDurationsByTool.get(record.toolName) ?? [];
       if (durations.length < 500) durations.push(record.durationMs);
       this.toolDurationsByTool.set(record.toolName, durations);
@@ -638,7 +647,8 @@ export class SessionTracker implements Resettable {
     this.bashCallsByCategory.clear();
     this.timeline = [];
     this.timelineEntryCount = 0;
-    this.amendable.clear();
+    this.awaitingLatePost.clear();
+    this.awaitingSecondReport.clear();
     this.toolNameByCountedKey.clear();
     this.seededKeys.clear();
     this.seededToolCallCount = 0;
