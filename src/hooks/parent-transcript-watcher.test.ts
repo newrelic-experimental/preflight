@@ -552,6 +552,63 @@ describe('ParentTranscriptWatcher', () => {
     expect(events[0]!.messageId).toBe('msg_real');
   });
 
+  describe('agent-team identity', () => {
+    const teamLine = (fields: Record<string, unknown>): string =>
+      JSON.stringify({
+        type: 'user',
+        timestamp: '2026-06-15T12:00:00.000Z',
+        isSidechain: false,
+        ...fields,
+      });
+
+    function watch(lines: string[]): ParentTranscriptWatcher {
+      writeFileSync(transcriptPath, lines.join('\n') + '\n');
+      const watcher = new ParentTranscriptWatcher({
+        storagePath,
+        projectsDir,
+        parentSessionId: SESSION_ID,
+      });
+      watcher.poll();
+      return watcher;
+    }
+
+    it('reads the team and teammate name from a teammate transcript line', () => {
+      const watcher = watch([teamLine({ teamName: 'session-1a2b3c4d', agentName: 'reviewer' })]);
+      expect(watcher.teamOf(SESSION_ID)).toEqual({
+        teamName: 'session-1a2b3c4d',
+        teammateName: 'reviewer',
+      });
+    });
+
+    it('reads the team from an assistant line too, without a teammate name', () => {
+      const line = JSON.parse(makeAssistantLine({})) as Record<string, unknown>;
+      const watcher = watch([JSON.stringify({ ...line, teamName: 'session-1a2b3c4d' })]);
+      expect(watcher.teamOf(SESSION_ID)).toEqual({ teamName: 'session-1a2b3c4d' });
+    });
+
+    it('reports no team for a session whose lines carry none', () => {
+      const watcher = watch([makeAssistantLine({}), teamLine({})]);
+      expect(watcher.teamOf(SESSION_ID)).toBeUndefined();
+    });
+
+    it('ignores a sidechain line, whose agentName is a nested subagent', () => {
+      const watcher = watch([
+        teamLine({ teamName: 'session-1a2b3c4d', agentName: 'nested', isSidechain: true }),
+      ]);
+      expect(watcher.teamOf(SESSION_ID)).toBeUndefined();
+    });
+
+    it('strips control characters and caps the length', () => {
+      const watcher = watch([
+        teamLine({ teamName: `team\u0007-${'x'.repeat(300)}`, agentName: '\n\u0000' }),
+      ]);
+      const team = watcher.teamOf(SESSION_ID);
+      expect(team?.teamName).toHaveLength(128);
+      expect(team?.teamName.startsWith('team-')).toBe(true);
+      expect(team?.teammateName).toBeUndefined();
+    });
+  });
+
   it('skips synthetic model entries', () => {
     writeFileSync(
       transcriptPath,
