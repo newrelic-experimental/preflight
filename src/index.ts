@@ -3112,6 +3112,7 @@ async function main(): Promise<void> {
         // the no-downgrade invariant, so this can only upgrade or refresh —
         // never demote a user name to auto/cwd. A no-op for synthetic ids.
         applyAuthoritativeSessionName(sessionTraceId);
+        const team = activeParentTranscriptWatcher?.teamOf(sessionTraceId);
         const sources: BuildSessionSummarySources = {
           sessionTracker,
           costTracker,
@@ -3131,6 +3132,8 @@ async function main(): Promise<void> {
           outcome: opts?.periodic ? 'in progress' : 'completed',
           platform: eventProcessor?.activePlatform,
           instructionPromptHash: instructionDriftTracker.promptHash,
+          teamName: team?.teamName,
+          teammateName: team?.teammateName,
           backfillRecord: (record) => subagentAttribution.backfill(record),
         };
         const builtSummary = buildSessionSummary(sources);

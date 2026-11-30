@@ -105,13 +105,53 @@ interface ParsedParentTurn {
 /** See `ParsedParentTurn.responseMs`'s doc comment. */
 const MAX_RESPONSE_GAP_MS = 30 * 60 * 1000;
 
-/** Timestamp of any transcript line, assistant or not; NaN when absent or unparseable. */
-function lineTimestampMs(line: string): number {
+/** Longest team or teammate name kept; a transcript line is outside input. */
+const MAX_TEAM_FIELD_CHARS = 128;
+
+/**
+ * The agent team a split-pane teammate's session belongs to. Teammate
+ * transcript lines carry `teamName` (`session-<first 8 characters of the lead's
+ * session id>`) and `agentName`; the lead's own session id starts with the
+ * team's suffix, so a team's cost is the sum over sessions sharing a `teamName`
+ * plus that lead.
+ */
+export interface TeamIdentity {
+  readonly teamName: string;
+  readonly teammateName?: string;
+}
+
+function cleanTeamField(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const cleaned = value.replace(/[\x00-\x1f\x7f]/g, '').slice(0, MAX_TEAM_FIELD_CHARS);
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+interface LineMeta {
+  /** NaN when absent or unparseable. */
+  readonly timestampMs: number;
+  readonly team?: TeamIdentity;
+}
+
+/**
+ * Timestamp and team fields of any transcript line, assistant or not. A
+ * sidechain line is a nested subagent's, so its `agentName` never names this
+ * session's own teammate.
+ */
+function lineMeta(line: string): LineMeta {
   try {
-    const obj = JSON.parse(line) as { timestamp?: unknown };
-    return typeof obj.timestamp === 'string' ? Date.parse(obj.timestamp) : NaN;
+    const obj = JSON.parse(line) as {
+      timestamp?: unknown;
+      teamName?: unknown;
+      agentName?: unknown;
+      isSidechain?: unknown;
+    };
+    const timestampMs = typeof obj.timestamp === 'string' ? Date.parse(obj.timestamp) : NaN;
+    const teamName = obj.isSidechain === true ? undefined : cleanTeamField(obj.teamName);
+    if (teamName === undefined) return { timestampMs };
+    const teammateName = cleanTeamField(obj.agentName);
+    return { timestampMs, team: { teamName, ...(teammateName && { teammateName }) } };
   } catch {
-    return NaN;
+    return { timestampMs: NaN };
   }
 }
 
@@ -167,6 +207,7 @@ export class ParentTranscriptWatcher {
   private readonly decoderByPath = new Map<string, StringDecoder>();
   /** Timestamp (ms) of the last parseable raw line seen for each file, any role — see `ParsedParentTurn.responseMs`. */
   private readonly previousLineTimestampByPath = new Map<string, number>();
+  private readonly teamBySession = new Map<string, TeamIdentity>();
 
   private filesWatched = 0;
   private linesRead = 0;
@@ -213,6 +254,11 @@ export class ParentTranscriptWatcher {
       this.intervalId = null;
     }
     logger.info('ParentTranscriptWatcher stopped');
+  }
+
+  /** The agent team a session's transcript named, once a line carrying it has been read. */
+  teamOf(sessionId: string): TeamIdentity | undefined {
+    return this.teamBySession.get(sessionId);
   }
 
   /**
@@ -478,7 +524,7 @@ export class ParentTranscriptWatcher {
     for (const line of lines) {
       if (!line) continue;
       this.linesRead += 1;
-      const parsed = this.tryParseLine(line, path);
+      const parsed = this.tryParseLine(line, path, sessionId);
       if (parsed !== null) parsedTurns.push(parsed);
     }
 
@@ -555,7 +601,7 @@ export class ParentTranscriptWatcher {
    * Parse a JSONL line, returning non-null only for a real, non-sidechain
    * assistant turn with a usable model, message id, and usage object.
    */
-  private tryParseLine(line: string, path: string): ParsedParentTurn | null {
+  private tryParseLine(line: string, path: string, sessionId: string): ParsedParentTurn | null {
     const { fields, invalidJson } = parseAssistantTurnLine(line);
     if (invalidJson) {
       this.parseErrors += 1;
@@ -565,7 +611,11 @@ export class ParentTranscriptWatcher {
     // Every parseable line's timestamp is remembered, whatever its role, so a
     // qualifying assistant line can be timed against whatever came right
     // before it (a user message, a tool result, or another assistant chunk).
-    const rawTimestampMs = lineTimestampMs(line);
+    const { timestampMs: rawTimestampMs, team } = lineMeta(line);
+    const known = this.teamBySession.get(sessionId);
+    if (team && (team.teammateName || team.teamName !== known?.teamName)) {
+      this.teamBySession.set(sessionId, team);
+    }
     const previousLineTimestampMs = this.previousLineTimestampByPath.get(path);
     if (Number.isFinite(rawTimestampMs)) {
       this.previousLineTimestampByPath.set(path, rawTimestampMs);

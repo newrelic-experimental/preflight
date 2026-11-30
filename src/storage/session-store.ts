@@ -263,6 +263,14 @@ export interface FullSessionSummary extends SessionSummary {
   readonly observerCompletedAt?: number;
   readonly platform?: string;
   readonly instructionPromptHash?: string | null;
+  /**
+   * Agent-team link for a split-pane teammate session: `session-<first 8
+   * characters of the lead's session id>`. A team's cost is the sum over
+   * sessions sharing a `teamName` plus the lead whose session id starts with
+   * that suffix. Unset outside agent teams.
+   */
+  readonly teamName?: string;
+  readonly teammateName?: string;
   readonly timeline?: ReplayTimelineEntry[];
   /**
    * Tool-selection quality summary for this session, computed once at save
@@ -890,6 +898,8 @@ export function mergeSummaries(
         ? incoming.platform
         : (existing.platform ?? incoming.platform),
     instructionPromptHash: incoming.instructionPromptHash ?? existing.instructionPromptHash,
+    teamName: incoming.teamName ?? existing.teamName,
+    teammateName: incoming.teammateName ?? existing.teammateName,
     toolBreakdown: mergeCounts(existing.toolBreakdown, incoming.toolBreakdown),
     skillBreakdown: mergeCounts(existing.skillBreakdown, incoming.skillBreakdown),
     filesRead: union(existing.filesRead, incoming.filesRead),
@@ -1086,7 +1096,8 @@ type SummaryField = keyof {
  */
 type Span = 'sessionId' | 'developer' | 'startTime' | 'endTime' | 'durationMs' | 'timeline';
 type Labels = 'sessionName' | 'sessionNameSource' | 'sessionIntent' | 'repoName' | 'model';
-type Picks = 'platform' | 'instructionPromptHash' | 'toolSelectionMetrics';
+type Picks =
+  'platform' | 'instructionPromptHash' | 'teamName' | 'teammateName' | 'toolSelectionMetrics';
 type Unions = 'filesRead' | 'filesModified' | 'firstActivityByDayMs';
 type Outcome = 'outcome' | 'observerCompletedAt';
 type TranscriptCounts = 'userMessages' | 'assistantMessages' | 'userCorrections';
@@ -2102,6 +2113,8 @@ export interface BuildSessionSummarySources {
   outcome?: string;
   platform?: string;
   instructionPromptHash?: string | null;
+  teamName?: string;
+  teammateName?: string;
   /**
    * Re-runs the agent attribution join on each tool call before the anti-pattern
    * and tool-selection analyses. By save time `SubagentWatcher` has tailed more
@@ -2461,6 +2474,8 @@ function summaryOf(sources: BuildSessionSummarySources, reads: TrackerReads): Fu
     outcome: sources.outcome ?? 'completed',
     platform: sources.platform,
     instructionPromptHash: sources.instructionPromptHash ?? null,
+    ...(sources.teamName !== undefined && { teamName: sources.teamName }),
+    ...(sources.teammateName !== undefined && { teammateName: sources.teammateName }),
     timeline: timeline.length > 0 ? timeline : undefined,
     toolSelectionMetrics: toolSelectionResult,
     modelBreakdown: sources.modelUsageTracker ? reads.models(sources.modelUsageTracker) : {},
@@ -2581,6 +2596,8 @@ export interface SerializedFullSessionSummary {
   readonly observerCompletedAt?: unknown;
   readonly platform?: unknown;
   readonly instructionPromptHash?: unknown;
+  readonly teamName?: unknown;
+  readonly teammateName?: unknown;
   readonly timeline?: Array<Record<string, unknown>>;
   readonly toolSelectionMetrics?: unknown;
   readonly modelBreakdown?: Record<string, unknown>;
@@ -3027,6 +3044,8 @@ export function deserializeFullSessionSummary(
     platform: typeof obj.platform === 'string' ? obj.platform : undefined,
     instructionPromptHash:
       typeof obj.instructionPromptHash === 'string' ? obj.instructionPromptHash : null,
+    ...(typeof obj.teamName === 'string' && { teamName: obj.teamName }),
+    ...(typeof obj.teammateName === 'string' && { teammateName: obj.teammateName }),
     timeline: Array.isArray(obj.timeline)
       ? obj.timeline
           .filter(
