@@ -891,6 +891,9 @@ export interface LocalAlertRuleView {
   readonly channels: readonly ('banner' | 'os')[];
   readonly description?: string;
   readonly windowSeconds?: number;
+  readonly costPeriod?: 'session' | 'today' | 'week';
+  readonly percentile?: 50 | 95 | 99;
+  readonly tool?: string;
 }
 
 export const fetchAlertRules = (signal?: AbortSignal): Promise<LocalAlertRuleView[]> =>

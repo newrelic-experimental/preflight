@@ -267,6 +267,7 @@ describe('Alerts view — digest preview', () => {
         operator: 'above',
         channels: ['banner', 'os'],
         windowSeconds: 3600,
+        costPeriod: 'today',
       },
       {
         id: 'eff',
@@ -280,13 +281,45 @@ describe('Alerts view — digest preview', () => {
         channels: ['banner'],
         windowSeconds: 600,
       },
+      {
+        id: 'weekly-cost',
+        name: 'Weekly cost high',
+        type: 'cost.window',
+        severity: 'warning',
+        enabled: true,
+        firing: false,
+        threshold: 100,
+        operator: 'above',
+        channels: ['banner'],
+        windowSeconds: 3600,
+        costPeriod: 'week',
+      },
+      {
+        id: 'bash-latency',
+        name: 'Bash latency',
+        type: 'latency.percentile',
+        severity: 'info',
+        enabled: true,
+        firing: false,
+        threshold: 5000,
+        operator: 'above',
+        channels: ['banner'],
+        percentile: 99,
+        tool: 'Bash',
+      },
     ]);
     const rows = await screen.findAllByTestId('local-alert-rule');
-    expect(rows).toHaveLength(2);
+    expect(rows).toHaveLength(4);
     expect(within(rows[0]!).getByText('Daily cost high')).toBeInTheDocument();
-    expect(within(rows[0]!).getByText('> 25 over 3600s')).toBeInTheDocument();
+    // A cost rule compares the spend for its period, so it names the period
+    // rather than a window the engine never reads.
+    expect(within(rows[0]!).getByText('> 25 today')).toBeInTheDocument();
+    expect(within(rows[2]!).getByText('> 100 this week')).toBeInTheDocument();
+    expect(screen.queryByText(/3600s/)).toBeNull();
+    expect(within(rows[3]!).getByText('Bash p99 > 5000')).toBeInTheDocument();
     expect(within(rows[0]!).getByText('banner, os')).toBeInTheDocument();
     expect(within(rows[0]!).getByText('firing')).toBeInTheDocument();
+    expect(within(rows[1]!).getByText('< 0.5 over 600s')).toBeInTheDocument();
     expect(within(rows[1]!).getByText('disabled')).toBeInTheDocument();
     expect(within(rows[1]!).queryByText('firing')).toBeNull();
   });
