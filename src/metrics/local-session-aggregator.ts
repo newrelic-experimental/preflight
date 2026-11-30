@@ -375,8 +375,8 @@ export class LocalSessionAggregator {
     const index = rollup.records.findIndex((r) => r.id === record.id);
     const previous = rollup.records[index];
     const entry = rollup.timeline[index];
-    if (previous?.success !== false || !entry) return;
-    if (record.success) rollup.successCount += 1;
+    if (!previous || !entry) return;
+    rollup.successCount += Number(record.success) - Number(previous.success !== false);
     rollup.unsaved = true;
     rollup.records[index] = amendRecord(previous, record);
     const { errorType: _replaced, ...rest } = entry;

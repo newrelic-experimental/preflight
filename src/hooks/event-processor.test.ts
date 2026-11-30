@@ -5,9 +5,12 @@ import { tmpdir } from 'node:os';
 import { MAX_AGENT_TYPE_LENGTH } from '../lib/agent-id.js';
 import { appendToHookBuffer } from '../storage/hook-buffer.js';
 import { LocalStore } from '../storage/local-store.js';
-import { HookEventProcessor } from './event-processor.js';
+import { DEFAULT_MAX_PENDING, HookEventProcessor } from './event-processor.js';
+import { LocalSessionAggregator, RepoNameResolver } from '../metrics/local-session-aggregator.js';
+import { SessionTracker } from '../metrics/session-tracker.js';
 import { SkillActivationTracker } from '../metrics/skill-activation-tracker.js';
 import { DEFAULT_IDLE_TIMEOUT_MS } from '../metrics/task-detector.js';
+import { ToolSelectionScorer } from '../metrics/tool-selection-scorer.js';
 import { AntigravityAdapter } from '../platforms/antigravity-adapter.js';
 import { CLAUDE_CODE_ENV_SIGNALS } from '../platforms/claude-code-adapter.js';
 import {
@@ -526,6 +529,157 @@ describe('HookEventProcessor', () => {
 
       expect(records).toHaveLength(3);
       expect(amends).toEqual([]);
+    });
+  });
+
+  describe('session stats for two completions of one call', () => {
+    class NoRepoResolver extends RepoNameResolver {
+      override resolve(): null {
+        return null;
+      }
+    }
+
+    const sessionId = 'a143754c-f742-40b7-bf1a-7dc01ad1932f';
+    const pre = makePreEvent({ tool: 'Bash', toolUseId: 'toolu_002', sessionId });
+    const succeeded = makePostEvent({ tool: 'Bash', toolUseId: 'toolu_002', sessionId });
+    const failure = makeFailureEvent({ sessionId, isInterrupt: true });
+    const failedOnce = {
+      toolCallCount: 1,
+      toolErrorCount: 1,
+      toolErrorsByType: { interrupted: 1 },
+      toolSuccessRate: 0,
+      toolSuccessRateByTool: { Bash: 0 },
+      toolDurationMsByTool: { Bash: { count: 1 } },
+      toolCallTimeline: [{ success: false }],
+    };
+    const counted: ToolCallRecord = {
+      id: 'rec-002',
+      sessionId,
+      toolName: 'Bash',
+      toolUseId: 'toolu_002',
+      timestamp: 1000,
+      durationMs: 50,
+      success: true,
+    };
+
+    function summaryOf(aggregator: LocalSessionAggregator) {
+      return aggregator.toSummaries({
+        developer: 'tester',
+        outcome: 'in progress',
+        repoResolver: new NoRepoResolver(),
+        toolSelectionScorer: new ToolSelectionScorer(),
+      })[0];
+    }
+
+    function statsAfter(events: HookEvent[]) {
+      const tracker = new SessionTracker(sessionId, DEFAULT_MAX_PENDING);
+      const aggregator = new LocalSessionAggregator();
+      const processor = new HookEventProcessor({
+        store,
+        onRecord: (record) => {
+          tracker.recordToolCall(record);
+          aggregator.recordToolCall(record);
+        },
+        onRecordAmend: (record) => {
+          tracker.amendToolCall(record);
+          aggregator.amendToolCall(record);
+        },
+      });
+      processor.processEvents(events);
+      return { metrics: tracker.getMetrics(), summary: summaryOf(aggregator) };
+    }
+
+    it.each([
+      ['a succeeded post, then a failure event', [pre, succeeded, failure]],
+      ['a failure event, then a succeeded post', [pre, failure, succeeded]],
+      ['a succeeded post, then the same failure event twice', [pre, succeeded, failure, failure]],
+    ])('counts %s as one failed call', (_label, events) => {
+      const { metrics, summary } = statsAfter(events);
+
+      expect(metrics).toMatchObject(failedOnce);
+      expect(summary).toMatchObject({
+        toolCallCount: 1,
+        toolSuccessRate: 0,
+        timeline: [{ toolUseId: 'toolu_002', success: false, errorType: 'interrupted' }],
+      });
+    });
+
+    it('fails a counted success that a failure amends, once', () => {
+      const tracker = new SessionTracker(sessionId, 10);
+      const call = { ...counted, exitCode: 0 };
+      tracker.recordToolCall(call);
+      const failed = { ...call, success: false, errorType: 'interrupted', error: 'exit 1' };
+      tracker.amendToolCall(failed);
+      tracker.amendToolCall(failed);
+
+      expect(tracker.getMetrics()).toMatchObject({
+        ...failedOnce,
+        bashExitCodes: { '0': 1 },
+        toolDurationMsByTool: { Bash: { count: 1, sum: 50 } },
+      });
+    });
+
+    it('fails a timed-out call that a late post completed and a failure then amends', () => {
+      const tracker = new SessionTracker(sessionId, 10);
+      tracker.recordToolCall({
+        ...counted,
+        durationMs: null,
+        success: false,
+        errorType: 'timeout',
+      });
+      tracker.amendToolCall(counted);
+      tracker.amendToolCall({ ...counted, success: false, errorType: 'interrupted' });
+
+      expect(tracker.getMetrics()).toMatchObject(failedOnce);
+    });
+
+    it('fails a call a seed also counted when a failure amends it', () => {
+      const tracker = new SessionTracker(sessionId, 10);
+      const timedOut = { ...counted, id: 'rec-003', toolUseId: 'toolu_003' };
+      tracker.seedFromPersisted({
+        sessionId,
+        toolCallCount: 2,
+        bashCommandCount: 2,
+        toolNameByUseId: new Map([
+          ['toolu_002', 'Bash'],
+          ['toolu_003', 'Bash'],
+        ]),
+      });
+      tracker.recordToolCall(counted);
+      tracker.recordToolCall({
+        ...timedOut,
+        durationMs: null,
+        success: false,
+        errorType: 'timeout',
+      });
+      tracker.amendToolCall({ ...counted, success: false });
+      tracker.amendToolCall(timedOut);
+      tracker.amendToolCall({ ...timedOut, success: false });
+
+      expect(tracker.getOwnCallCounts()).toMatchObject({ toolCallCount: 2, toolSuccessRate: 0 });
+    });
+
+    it("ignores a failure for a guessed session's call once the guess is corrected", () => {
+      const tracker = new SessionTracker(sessionId, 10);
+      tracker.recordToolCall(counted);
+      tracker.adoptSessionId('b254865d-0853-41c8-ac2b-8ed12be2a040', [], true);
+      tracker.amendToolCall({ ...counted, success: false });
+
+      expect(tracker.getMetrics()).toMatchObject({ toolCallCount: 0, toolErrorCount: 0 });
+    });
+
+    it('saves a counted success that a failure amends as one failed call, once', () => {
+      const aggregator = new LocalSessionAggregator();
+      aggregator.recordToolCall(counted);
+      const failed = { ...counted, success: false, errorType: 'interrupted', error: 'exit 1' };
+      aggregator.amendToolCall(failed);
+      aggregator.amendToolCall(failed);
+
+      expect(summaryOf(aggregator)).toMatchObject({
+        toolCallCount: 1,
+        toolSuccessRate: 0,
+        timeline: [{ success: false, errorType: 'interrupted' }],
+      });
     });
   });
 
