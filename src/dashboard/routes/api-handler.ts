@@ -123,6 +123,8 @@ import {
   isDigestWebhookCommandConfigured,
 } from '../../tools/cross-session-tools.js';
 import type { LocalAlertRuleStatus } from '../../alerts/local-alert-engine.js';
+import type { LocalAlertRule } from '../../alerts/local-alert-rule.js';
+import { readRulesFile, validateRulesForSave, writeRulesFile } from '../../alerts/rules-file.js';
 import type { AlertEvent } from '../live-event-bus.js';
 import type {
   AgentCall,
@@ -603,7 +605,12 @@ export interface ApiHandlerDeps {
     computeTeamBaseline: () => { developerCount: number };
   };
   readonly alertLog?: { readRecent: (limit: number) => Promise<AlertEvent[]> };
-  readonly alertEngine?: { getRuleStatuses: () => readonly LocalAlertRuleStatus[] };
+  readonly alertEngine?: {
+    getRuleStatuses: () => readonly LocalAlertRuleStatus[];
+    loadRules: (rules: readonly LocalAlertRule[]) => void;
+  };
+  /** The rules file the alert engine loads; routes edit it in place. */
+  readonly alertRulesPath?: string;
   readonly taskDetector?: {
     getCompletedTasks: () => readonly { toolCalls: readonly ToolCallRecord[] }[];
     getCurrentTask: () => { toolCalls: readonly ToolCallRecord[] } | null;
@@ -2963,7 +2970,48 @@ export function createApiHandler(
       res.end(JSON.stringify({ error: 'not_found' }));
       return;
     }
-    jsonOk(res, deps.alertEngine.getRuleStatuses());
+    // `rules` is what the engine runs; `file` describes rules.json so the
+    // editor can tell whether a save would rewrite content it cannot show.
+    const file = deps.alertRulesPath ? readRulesFile(deps.alertRulesPath) : undefined;
+    jsonOk(res, {
+      rules: deps.alertEngine.getRuleStatuses(),
+      file: file && {
+        revision: file.revision,
+        invalid: file.invalid,
+        unparseable: file.unparseable,
+      },
+    });
+  });
+
+  // Replaces the whole rule list. `revision` must match the file as it is
+  // now, so a hand edit made after the page loaded is never overwritten.
+  routes.set('POST /api/alerts/rules', async (req, res) => {
+    if (!deps.alertEngine) {
+      res.writeHead(404, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'not_found' }));
+      return;
+    }
+    if (!deps.alertRulesPath) return unavailable(res, 'alertRulesPath');
+    const fail = (status: number, payload: Record<string, unknown>): void => {
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(payload));
+    };
+    let body: { revision?: unknown; rules?: unknown };
+    try {
+      body = JSON.parse(await readBody(req)) as { revision?: unknown; rules?: unknown };
+    } catch {
+      return fail(400, { error: 'invalid_json' });
+    }
+    const { rules, errors } = validateRulesForSave(body.rules);
+    if (errors.length > 0) return fail(400, { error: 'validation_failed', errors });
+    const current = readRulesFile(deps.alertRulesPath);
+    if (current.unparseable || current.invalid.length > 0) {
+      return fail(409, { error: 'file_not_editable' });
+    }
+    if (body.revision !== current.revision) return fail(409, { error: 'stale_revision' });
+    const revision = writeRulesFile(deps.alertRulesPath, rules);
+    deps.alertEngine.loadRules(rules);
+    jsonOk(res, { ok: true, revision });
   });
 
   routes.set('GET /api/quality-proxy', (_req, res) => {
