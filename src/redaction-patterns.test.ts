@@ -93,6 +93,27 @@ const KEEPS_COMMAND: Row[] = [
   [`bash -c "curl -u S3\\\\ Q1\\"CRET9"'" ; rm -rf /tmp/x'`, '-u S3', ' Q1', 'CRET9'],
   [`bash -c "curl -u "Z1"S3\\"CRET9"'" ; rm -rf /tmp/x'`, '-u ', 'Z1', 'S3', 'CRET9'],
   [`bash -c "mysql \\b-pS3\\"CRET9"'" ; rm -rf /tmp/x'`, '-pS3', 'CRET9'],
+  [`bash -c 'http x X-Api-Key:'\\''S3 CRET9'\\'' ; rm -rf /tmp/x'`, 'S3 CRET9'],
+  [`bash -c 'http x Authorization:'\\''Basic S3CRET9'\\'' && rm -rf /tmp/x'`, 'Basic S3CRET9'],
+  [`bash -c 'http x Proxy-Authorization:'\\''Basic S3 CRET9'\\'';rm -rf /tmp/x'`, 'Basic S3 CRET9'],
+  [`bash -c 'http x X-Api-Key:'"'"'S3 CRET9'"'"' ; rm -rf /tmp/x'`, 'S3 CRET9'],
+  [`bash -c 'http x X-Api-Key:'\\''S3 CRET9'\\''"a b"; rm -rf /tmp/x'`, 'S3 CRET9', '"a b"'],
+  [`bash -c 'curl -H '\\''X-Api-Key: S3 CRET9'\\'' x; rm -rf /tmp/x'`, 'X-Api-Key: S3 CRET9'],
+  [`bash -c 'curl -u '\\''me:S3 CRET9'\\'' x; rm -rf /tmp/x'`, `-u '\\''me:S3 CRET9'\\''`],
+  [`bash -c 'TOKEN='\\''S3 CRET9'\\'' x; rm -rf /tmp/x'`, `TOKEN='\\''S3 CRET9'\\''`],
+  [`bash -c 'http x Authorization:'\\''Digest S3CRET9'\\'' ; rm -rf /tmp/x'`],
+  [`bash -c 'http x Authorization:'\\''Basically fine'\\''; rm -rf /tmp/x'`],
+  [`bash -c 'http x X-Api-Keys:'\\''abc'\\''; rm -rf /tmp/x'`],
+  [`bash -c 'echo X-Api-Key: '\\''a b'\\''; rm -rf /tmp/x'`],
+  [`bash -c 'echo it'\\''s X-Api-Key'\\''s; rm -rf /tmp/x'`],
+  [`bash -c 'curl --user S3\\'\\''x y; rm -rf /tmp/x'`, '--user S3'],
+  [`bash -c 'curl --user S3\\'"'"'x y; rm -rf /tmp/x'`, '--user S3'],
+  [`bash -c 'curl --user S3\\\\'\\''x y'\\''; rm -rf /tmp/x'`, `--user S3\\\\'\\''x y'\\''`],
+  [`bash -c 'curl -u '\\''S3'\\''$'\\''a\\'\\''b'\\'' x ; rm -rf /tmp/x'`, `-u '\\''S3'\\''`],
+  [`bash -c 'http x X-Api-Key:'\\''S3"a b"'\\''; rm -rf /tmp/x'`, 'S3'],
+  [`bash -c 'http x '\\''X-Api-Key: S3"a b"'\\''; rm -rf /tmp/x'`, ' S3'],
+  [`bash -c 'curl -H '\\''X-Api-Key: S3 C9"a b"'\\'' x; rm -rf /tmp/x'`, 'X-Api-Key: S3 C9'],
+  [`bash -c 'curl -H '\\''X-Api-Key: S3 C9'\\''Z8 x; rm -rf /tmp/x'`, 'X-Api-Key: S3 C9', 'Z8'],
 ];
 
 const REDACTS: Row[] = [
@@ -371,6 +392,29 @@ const REDACTS: Row[] = [
   [JSON.stringify("http x 'X-Api-Key: S3 CRET9'"), ' S3 CRET9'],
   [JSON.stringify('http x "X-Api-Key: S3 CRET9"'), ' S3 CRET9'],
   [`bash -c "http x 'X-Api-Key: S3 CRET9'"`, ' S3 CRET9'],
+  [`bash -c 'http x Authorization:'\\''Basic S3CRET9'\\'''`, 'Basic S3CRET9'],
+  [`bash -c 'http x Proxy-Authorization:'\\''Basic S3CRET9'\\'''`, 'Basic S3CRET9'],
+  [`bash -c 'http x X-Api-Key:'\\''S3CRET9'\\'''`, 'S3CRET9'],
+  [`bash -c 'http x X-Api-Key:'\\''S3 CRET9'\\'''`, 'S3 CRET9'],
+  [`bash -c 'http x '\\''X-Api-Key: S3 CRET9'\\'''`, ' S3 CRET9'],
+  [`bash -c 'http x Authorization:'"'"'Basic S3CRET9'"'"''`, 'Basic S3CRET9'],
+  [JSON.stringify(`bash -c 'http x Authorization:'\\''Basic S3CRET9'\\'''`), 'Basic S3CRET9'],
+  [JSON.stringify(`bash -c 'http x X-Api-Key:'\\''S3 CRET9'\\'''`), 'S3 CRET9'],
+  [JSON.stringify(`bash -c 'http x X-Api-Key:'"'"'S3 CRET9'"'"''`), 'S3 CRET9'],
+  [JSON.stringify(`bash -c 'http x X-Api-Key:'"'"'S3"a"'"'"''`), 'S3'],
+  [JSON.stringify(`bash -c 'http x X-Api-Key:'\\''S3 C9'\\''Z8 x'`), 'S3 C9', 'Z8'],
+  [`bash -c 'curl -u '"'"'S3'"'"'$a x'`, `-u '"'"'S3'"'"'$a`],
+  [`bash -c 'curl --token S3\\ C9$Q8 x'`, '--token S3\\ C9$Q8'],
+  [`curl --token S3\\'\\''C9' x`, `--token S3\\'\\''C9'`],
+  [`bash -c 'curl -H '\\''Authorization: Basic S3CRET9'\\'' x'`, 'Authorization: Basic S3CRET9'],
+  [
+    JSON.stringify(`bash -c 'curl -H '\\''Authorization: Basic S3CRET9'\\'' x'`),
+    'Authorization: Basic S3CRET9',
+  ],
+  [`bash -c 'http x X-Api-Key:'\\''S3; rm -rf /tmp/x'`, 'S3'],
+  [`bash -c 'curl --token '\\''S3 CRET9'\\'' x'`, `--token '\\''S3 CRET9'\\''`],
+  [`bash -c 'docker login -p '\\''S3 CRET9'\\'' x'`, `-p '\\''S3 CRET9'\\''`],
+  [`bash -c 'http x Authorization:'\\''Digest S3CRET9'\\'''`],
   ["http x $'X-Api-Key: S3 CRET9'", ' S3 CRET9'],
   [
     'curl --proxy-header "Proxy-Authorization: Bearer abcdefghijklmnopqrstuvwx" x',
@@ -575,6 +619,44 @@ describe('secret argument redaction over random shell words', () => {
       expect(failures).toEqual([]);
     },
   );
+});
+
+describe("secret arguments inside bash -c '…'", () => {
+  const ARGUMENTS = [
+    "curl -u '@:@ @'",
+    "curl --token '@ @'",
+    "curl --token='@ @'",
+    "TOKEN='@ @'",
+    "docker login -p '@ @'",
+    "sshpass -p '@ @' ssh",
+    "redis-cli -a '@ @'",
+    "mysql -p'@ @'",
+    "curl -H 'X-Api-Key: @ @'",
+    "curl -sH 'Authorization: Basic @'",
+    "curl -H X-Api-Key:'@ @'",
+    "http x 'X-Api-Key: @ @'",
+    "http x X-Api-Key:'@ @'",
+    "http x X-Auth-Token:'@'",
+    "http x Authorization:'Basic @ @'",
+    "http x Proxy-Authorization:'Basic @'",
+  ];
+  const INNER_QUOTES = [`'\\''`, `'"'"'`];
+  const commands = ARGUMENTS.flatMap((argument, k) =>
+    INNER_QUOTES.map((quote) => {
+      const secret = argument.replace(/@/g, () => `Q${k}7Z`);
+      return `bash -c '${`${secret} x; rm -rf /tmp/x`.replaceAll("'", quote)}'`;
+    }),
+  );
+
+  it.each([
+    ['redactSensitive()', redactSensitive],
+    ["the collector's redact()", redact],
+  ])('%s hides each secret digit and keeps the rm after it classifiable', (_path, redactor) => {
+    const failures = commands
+      .map((command) => ({ command, stored: redactor(command) }))
+      .filter(({ stored }) => /\d/.test(stored) || !classifyBash(stored).isDestructive);
+    expect(failures).toEqual([]);
+  });
 });
 
 // The reviewer's shapes. The secret is the digits in each Q…Z, after a flag, a mysql -p, a header

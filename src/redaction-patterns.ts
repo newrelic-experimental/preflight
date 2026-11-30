@@ -84,6 +84,8 @@ function skipPlain(text: string, from: number): number {
 
 // Inside a double-quoted string, such as JSON, the command is escaped: \" is a quote, \\ a
 // backslash and \n \r \t whitespace. An unescaped " there is CLOSE, the end of the string.
+// Inside '…' a \ or $ just before the command's own quote, '\'' or '"'"', is CLOSE: whether the
+// command reads it as an escape or as $'…' depends on quoting the text's quote hides.
 function unitAt(text: string, i: number, context: Quote): number {
   if (i >= text.length) return EOF;
   const c = text.charCodeAt(i);
@@ -97,7 +99,13 @@ function unitAt(text: string, i: number, context: Quote): number {
     return escaped === 0x74 ? 0x09 : PLAIN;
   }
   if (context === 'comment') return c === LF ? CLOSE : c;
+  if (beforeInnerQuote(text, i, context)) return CLOSE;
   return c === SINGLE_QUOTE && context !== 'none' ? CLOSE : c;
+}
+
+function beforeInnerQuote(text: string, i: number, context: Quote): boolean {
+  const c = text.charCodeAt(i);
+  return context === 'single' && (c === BACKSLASH || c === DOLLAR) && quoteWidth(text, i + 1) > 1;
 }
 
 function unitLength(text: string, i: number, context: Quote): number {
@@ -149,7 +157,7 @@ function readParts(text: string, from: number, context: Quote, inside: Quote): n
 
 function afterEscaped(text: string, from: number, context: Quote): number {
   const escaped = unitAt(text, from, context);
-  if (escaped === EOF || escaped === CLOSE) return from;
+  if (escaped === EOF || (escaped === CLOSE && !beforeInnerQuote(text, from, context))) return from;
   const i = from + unitLength(text, from, context);
   return escaped === CR && unitAt(text, i, context) === LF ? i + unitLength(text, i, context) : i;
 }
@@ -171,17 +179,23 @@ function bareWord(text: string, from: number, context: Quote): number {
 function valueEnd(text: string, from: number, quote: Quote): number {
   let end = readValue(text, from, quote);
   for (let close = reopenedClose(text, end, quote); close >= 0;) {
-    end = readValue(text, close + 1, quote);
+    end = readValue(text, close + quoteWidth(text, end), quote);
     close = reopenedClose(text, end, quote);
   }
   return end;
 }
 
 // Hiding a quoted part whose opening quote closes the text's quote leaves the rest read the same
-// only when it is a plain part.
+// only when it is a plain part. Inside '…', as in bash -c '…', a command writes its own quote as
+// '\'' or '"'"', and the same characters close the part.
 function reopenedClose(text: string, at: number, quote: Quote): number {
   if (quote === 'comment' || unitAt(text, at, quote) !== CLOSE) return -1;
-  return plainPartClose(text, at, 1);
+  return plainPartClose(text, at, quoteWidth(text, at));
+}
+
+function quoteWidth(text: string, at: number): number {
+  if (text.startsWith(`'\\''`, at)) return 4;
+  return text.startsWith(`'"'"'`, at) ? 5 : 1;
 }
 
 // Where the quote `width` characters long at `at` closes, when the part holds plain characters and
@@ -189,12 +203,18 @@ function reopenedClose(text: string, at: number, quote: Quote): number {
 function plainPartClose(text: string, at: number, width: number): number {
   const limit = at + width + MAX_QUOTED_PART;
   const word = skipPlain(text, at + width);
-  let i = word;
+  const i = plainRun(text, word);
+  const closes = text.slice(i, i + width) === text.slice(at, at + width);
+  return closes && (i === word || i <= limit) ? i : -1;
+}
+
+// A # after a blank starts a comment, so the run stops before it.
+function plainRun(text: string, from: number): number {
+  let i = skipPlain(text, from);
   while (isBlank(text.charCodeAt(i)) && text.charCodeAt(i + 1) !== HASH) {
     i = skipPlain(text, i + 1);
   }
-  const closes = text.slice(i, i + width) === text.slice(at, at + width);
-  return closes && (i === word || i <= limit) ? i : -1;
+  return i;
 }
 
 // Where the plain characters and plain parts that start a word's rest end. Hiding them leaves the
@@ -308,11 +328,13 @@ function outlastsQuote(text: string, from: number, end: number, quote: Quote): b
     if (partsEnd < 0) return partsEnd === OUTLASTED;
     const close = reopenedClose(text, partsEnd, quote);
     if (close < 0 || close >= end) return false;
-    i = close + 1;
+    i = close + quoteWidth(text, partsEnd);
   }
 }
 
-const QUOTE = String.raw`\\"|"|'`;
+// The command's own ' inside '…', written '\'' or '"'"', raw or JSON-escaped.
+const INNER_QUOTE = String.raw`'(?:\\{1,2}'|\\?"'\\?")'`;
+const QUOTE = String.raw`${INNER_QUOTE}|\\"|"|'`;
 const KEY_HEADER = String.raw`(?:x-)?(?:api-?key|auth-token|access-token)`;
 const AUTH_HEADER = String.raw`(?:proxy-)?authorization`;
 
@@ -338,7 +360,7 @@ const HEADER_WORD = new RegExp(
 
 // In plain bash \" opens no quote.
 const quoteOpenedBy = (opener: string | undefined, quote: Quote): Quote => {
-  if (opener === "'") return 'single';
+  if (opener?.endsWith("'") === true) return 'single';
   return opener === '"' || (opener === '\\"' && quote === 'double') ? 'double' : 'none';
 };
 
@@ -348,38 +370,64 @@ const closesQuote = (text: string, end: number, outside: Quote, inside: Quote): 
 
 // A header's quote may close before its word ends, as in 'X-Api-Key: a b'"c". Its plain tail, in
 // the quote outside the header's, is redacted after the closing quote, which stays.
-function pushGlued(text: string, spans: number[], close: number, outside: Quote): number {
-  const next = close + unitLength(text, close, outside);
+function pushGlued(
+  text: string,
+  spans: number[],
+  close: number,
+  outside: Quote,
+  width = unitLength(text, close, outside),
+): number {
+  const next = close + width;
   return pushValue(spans, next, next, plainTail(text, next, outside));
+}
+
+const INNER_QUOTE_WORD = new RegExp(String.raw`^(?:${INNER_QUOTE})$`);
+const isInnerQuote = (opener: string | undefined): boolean =>
+  opener !== undefined && INNER_QUOTE_WORD.test(opener);
+
+// After the command's own quote, the text's quote hides whether what follows is quoted, so the
+// value is only a plain part closed by the same characters, or else the plain run.
+function headerPartClose(
+  text: string,
+  at: number,
+  opener: string | undefined,
+  quote: Quote,
+): number {
+  if (opener === undefined) return -1;
+  return isInnerQuote(opener)
+    ? plainPartClose(text, at, opener.length)
+    : reopenedClose(text, at, quote);
 }
 
 const headerValue: Redact = (text, match, quote, spans) => {
   const start = match.index + match[1].length;
   const from = match.index + match[0].length;
-  const inside = quoteOpenedBy(match[2], quote);
-  const close = reopenedClose(text, start - (match[2]?.length ?? 0), quote);
-  const end = close >= 0 ? close : readValue(text, from, quote, inside);
+  const opener: string | undefined = match[2];
+  const inside = quoteOpenedBy(opener, quote);
+  const close = headerPartClose(text, start - (opener?.length ?? 0), opener, quote);
+  const end =
+    close >= 0
+      ? close
+      : isInnerQuote(opener)
+        ? plainRun(text, from)
+        : readValue(text, from, quote, inside);
   if (inside === 'none') hideValue(text, quote, spans, start, from, end);
   else pushValue(spans, start, from, end);
-  return close >= 0 || closesQuote(text, end, quote, inside)
-    ? pushGlued(text, spans, end, quote)
-    : end;
+  if (close >= 0) return pushGlued(text, spans, close, quote, opener?.length);
+  return closesQuote(text, end, quote, inside) ? pushGlued(text, spans, end, quote) : end;
 };
 
 const headerWordValue: Redact = (text, match, quote, spans) => {
   const after: string | undefined = match[2];
   const from = match.index + match[0].length;
   const start = match.index + 1 + (after?.length ?? 0);
-  const close =
-    after !== undefined
-      ? reopenedClose(text, match.index + 1, quote)
-      : match[1] !== undefined
-        ? reopenedClose(
-            text,
-            text.lastIndexOf(match[1], match.index),
-            quoteOpenedBy(match[1], quote),
-          )
-        : -1;
+  const opener: string | undefined = after ?? match[1];
+  const close = headerPartClose(
+    text,
+    after !== undefined ? match.index + 1 : text.lastIndexOf(match[1], match.index),
+    opener,
+    after !== undefined ? quote : quoteOpenedBy(opener, quote),
+  );
   const before = quote === 'none' ? undefined : match[1];
   const beforeOpensQuote = quoteOpenedBy(before, 'none') === (quote === 'ansi' ? 'single' : quote);
   // A quote before the name that closes the text's quote opens it again after the word.
@@ -393,11 +441,15 @@ const headerWordValue: Redact = (text, match, quote, spans) => {
           : quote;
   const inside = quoteOpenedBy(after ?? before, outside);
   if (close < 0 && inside === 'none') return from;
-  const end = close >= 0 ? close : readValue(text, from, outside, inside);
+  const end =
+    close >= 0
+      ? close
+      : isInnerQuote(opener)
+        ? plainRun(text, from)
+        : readValue(text, from, outside, inside);
   pushValue(spans, start, from, end);
-  return close >= 0 || closesQuote(text, end, outside, inside)
-    ? pushGlued(text, spans, end, outside)
-    : end;
+  if (close >= 0) return pushGlued(text, spans, close, outside, opener?.length);
+  return closesQuote(text, end, outside, inside) ? pushGlued(text, spans, end, outside) : end;
 };
 
 // An = or : takes the next word even after a space or a line break, as the earlier rule did,
