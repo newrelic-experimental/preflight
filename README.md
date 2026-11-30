@@ -93,13 +93,13 @@ The wizard defaults to **local mode** — press Enter through the prompts and yo
 
 When prompted, pick a mode:
 
-| Mode                  | What it does                                                                                                                                 | New Relic account? |
-| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------ |
-| **local** _(default)_ | Everything stays on your machine unless you opt in to [usage reports](./PRIVACY.md#usage-reports-opt-in); live dashboard at `localhost:7777` | Not needed         |
-| **cloud**             | Ships telemetry to New Relic                                                                                                                 | Required           |
-| **both**              | Local dashboard **and** New Relic                                                                                                            | Required           |
+| Mode                  | What it does                                                                                                                          | New Relic account? |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | ------------------ |
+| **local** _(default)_ | Everything stays on your machine unless [usage reports](./PRIVACY.md#usage-reports-opt-in) are on; live dashboard at `localhost:7777` | Not needed         |
+| **cloud**             | Ships telemetry to New Relic                                                                                                          | Required           |
+| **both**              | Local dashboard **and** New Relic                                                                                                     | Required           |
 
-The wizard's last question is whether to share usage reports with the Preflight team at New Relic: a daily count of how you use Preflight, identified only by a random install ID. Nothing is sent unless you say yes. `preflight usage-reports show`, or Settings in the dashboard, shows exactly what would be sent and what has been. [PRIVACY.md](./PRIVACY.md#usage-reports-opt-in) lists every field.
+The wizard's last question is whether to share usage reports with the Preflight team at New Relic: a daily count of how you use Preflight, identified only by a random install ID. Nothing is sent unless you say yes, or an administrator turns reports on for you. `preflight usage-reports show`, or Settings in the dashboard, shows exactly what would be sent and what has been. [PRIVACY.md](./PRIVACY.md#usage-reports-opt-in) lists every field.
 
 ### 3. Start coding
 
