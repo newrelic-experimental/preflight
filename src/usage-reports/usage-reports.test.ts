@@ -1,4 +1,12 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+  mkdirSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
@@ -19,14 +27,22 @@ import { runReportTick, type ReportInputs } from './reporter.js';
 import { resolveUsageReports } from './resolve.js';
 import { UsageReportSender, type FetchFn } from './sender.js';
 import {
+  disable,
   getOrCreateInstallId,
   mayPrompt,
   readConsent,
   readInstallId,
   recordAnswer,
   recordDismissed,
+  resetInstallId,
+  usageReportsDir,
 } from './state.js';
-import { ANSWER_MESSAGES, askInTerminal, terminalSummary } from './wizard.js';
+import {
+  ANSWER_MESSAGES,
+  askInTerminal,
+  askUsageReportsInWizard,
+  terminalSummary,
+} from './wizard.js';
 import { runUsageReportsCli } from './cli.js';
 import { UsageReportsService } from './service.js';
 import type { McpServerConfig } from '../config.js';
@@ -51,10 +67,12 @@ const ENV_KEYS = [
   'DO_NOT_TRACK',
   'NEW_RELIC_AI_USAGE_REPORTS',
   'CLAUDE_CODE_ENTRYPOINT',
+  'NEW_RELIC_AI_HIGH_SECURITY',
 ] as const;
 const savedEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
 
 beforeEach(() => {
+  mockSelect.mockReset();
   jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
   home = mkdtempSync(join(tmpdir(), 'usage-reports-'));
   dir = join(home, '.newrelic-preflight', 'usage-reports');
@@ -63,7 +81,16 @@ beforeEach(() => {
   process.env.NEW_RELIC_AI_MCP_STORAGE_PATH = join(home, '.newrelic-preflight');
 });
 
+const ttyBefore = { stdin: process.stdin.isTTY, stdout: process.stdout.isTTY };
+function setTty(value: boolean | undefined): void {
+  Object.defineProperty(process.stdin, 'isTTY', { value, configurable: true });
+  Object.defineProperty(process.stdout, 'isTTY', { value, configurable: true });
+}
+
 afterEach(() => {
+  setTty(undefined);
+  Object.defineProperty(process.stdin, 'isTTY', { value: ttyBefore.stdin, configurable: true });
+  Object.defineProperty(process.stdout, 'isTTY', { value: ttyBefore.stdout, configurable: true });
   for (const k of ENV_KEYS) {
     if (savedEnv[k] === undefined) delete process.env[k];
     else process.env[k] = savedEnv[k];
@@ -119,13 +146,22 @@ describe('resolveUsageReports', () => {
     recordAnswer(dir, 'yes', 'cli_enable');
     const consent = readConsent(dir);
     const r = (env: NodeJS.ProcessEnv, highSecurity = false, configValue?: boolean) =>
-      resolveUsageReports({ highSecurity, configValue, consent, env }).reason;
-    expect(r({ NEW_RELIC_AI_USAGE_REPORTS: 'true' }, true)).toBe('high_security');
-    expect(r({ DO_NOT_TRACK: '1', NEW_RELIC_AI_USAGE_REPORTS: 'true' })).toBe('do_not_track');
-    expect(r({ NEW_RELIC_AI_USAGE_REPORTS: 'true', CI: 'true' })).toBe('env');
-    expect(r({ GITHUB_ACTIONS: 'true' }, false, true)).toBe('ci');
-    expect(r({}, false, false)).toBe('config');
-    expect(r({})).toBe('answer');
+      resolveUsageReports({ highSecurity, configValue, consent, env });
+    expect(r({ NEW_RELIC_AI_USAGE_REPORTS: 'true' }, true)).toEqual({
+      enabled: false,
+      reason: 'high_security',
+    });
+    expect(r({ DO_NOT_TRACK: '1', NEW_RELIC_AI_USAGE_REPORTS: 'true' })).toEqual({
+      enabled: false,
+      reason: 'do_not_track',
+    });
+    expect(r({ NEW_RELIC_AI_USAGE_REPORTS: 'true', CI: 'true' })).toEqual({
+      enabled: true,
+      reason: 'env',
+    });
+    expect(r({ GITHUB_ACTIONS: 'true' }, false, true)).toEqual({ enabled: false, reason: 'ci' });
+    expect(r({}, false, false)).toEqual({ enabled: false, reason: 'config' });
+    expect(r({})).toEqual({ enabled: true, reason: 'answer' });
   });
 });
 
@@ -273,6 +309,113 @@ describe('runReportTick', () => {
     ).toBe(true);
     expect(readFileSync(join(dir, 'sent.log'), 'utf-8')).toContain(EVENTS.install);
   });
+
+  it('resends only the events that failed, so nothing is counted twice', async () => {
+    recordAnswer(dir, 'yes', 'cli_enable');
+    const now = new Date('2026-11-02T12:00:00Z');
+    const sent: string[] = [];
+    let call = 0;
+    const flaky: FetchFn = async (_url, init) => {
+      call++;
+      if (call === 2) return { ok: false, status: 503 };
+      const body = JSON.parse(String(init.body));
+      sent.push(`${body.event}:${body.properties.preflight_feature ?? ''}`);
+      return { ok: true, status: 200 };
+    };
+    const first = await runReportTick(dir, makeSender(flaky), makeInputs(), identity(), { now });
+    const second = await runReportTick(dir, makeSender(flaky), makeInputs(), identity(), { now });
+    expect(first.startReportSent).toBe(false);
+    expect(second.startReportSent).toBe(true);
+    expect(sent).toHaveLength(1 + FEATURES.length);
+    expect(new Set(sent).size).toBe(sent.length);
+  });
+
+  it('keeps a day queued until every event of its summary is sent', async () => {
+    recordAnswer(dir, 'yes', 'cli_enable');
+    const c = new UsageCounters(
+      dir,
+      identity().sessionId,
+      false,
+      () => new Date('2026-11-01T10:00:00Z'),
+    );
+    c.recordToolCall('nr_observe_health');
+    c.flush();
+    const now = new Date('2026-11-02T12:00:00Z');
+    const pendingFile = join(dir, 'pending', `2026-11-01-${identity().sessionId}.json`);
+    const sent: string[] = [];
+    const failTools: FetchFn = async (_url, init) => {
+      const body = JSON.parse(String(init.body));
+      if (body.event === EVENTS.tool) return { ok: false, status: 503 };
+      sent.push(body.event);
+      return { ok: true, status: 200 };
+    };
+    expect(
+      (await runReportTick(dir, makeSender(failTools), makeInputs(), identity(), { now }))
+        .summariesSent,
+    ).toEqual([]);
+    expect(existsSync(pendingFile)).toBe(true);
+    const fetchFn = jest.fn(ok);
+    expect(
+      (await runReportTick(dir, makeSender(fetchFn), makeInputs(), identity(), { now }))
+        .summariesSent,
+    ).toEqual(['2026-11-01']);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(sent.filter((e) => e === EVENTS.usage)).toHaveLength(1);
+    expect(existsSync(pendingFile)).toBe(false);
+  });
+
+  it('takes over a claim whose process vanished, and leaves a live one alone', async () => {
+    recordAnswer(dir, 'yes', 'cli_enable');
+    const now = new Date('2026-11-02T12:00:00Z');
+    const claims = join(dir, 'claims');
+    mkdirSync(claims, { recursive: true });
+    const live = join(claims, 'start-2026-11-02-install');
+    writeFileSync(live, 'claimed');
+    const sent: string[] = [];
+    const fetchFn: FetchFn = async (_url, init) => {
+      sent.push(JSON.parse(String(init.body)).event);
+      return { ok: true, status: 200 };
+    };
+    await runReportTick(dir, makeSender(fetchFn), makeInputs(), identity(), { now });
+    expect(sent).not.toContain(EVENTS.install);
+
+    const twoHoursAgo = (now.getTime() - 2 * 60 * 60_000) / 1000;
+    utimesSync(live, twoHoursAgo, twoHoursAgo);
+    await runReportTick(dir, makeSender(fetchFn), makeInputs(), identity(), { now });
+    expect(sent.filter((e) => e === EVENTS.install)).toHaveLength(1);
+  });
+
+  it('deletes pending counts and claims older than seven days', async () => {
+    recordAnswer(dir, 'yes', 'cli_enable');
+    const now = new Date('2026-11-20T12:00:00Z');
+    mkdirSync(join(dir, 'pending'), { recursive: true });
+    mkdirSync(join(dir, 'claims'), { recursive: true });
+    const oldPending = join(dir, 'pending', 'old.json');
+    const oldClaim = join(dir, 'claims', 'summary-2026-11-01-daily_usage');
+    const freshClaim = join(dir, 'claims', 'summary-2026-11-19-daily_usage');
+    for (const f of [oldPending, oldClaim, freshClaim]) writeFileSync(f, 'sent');
+    const eightDaysAgo = (now.getTime() - 8 * 24 * 60 * 60_000) / 1000;
+    utimesSync(oldPending, eightDaysAgo, eightDaysAgo);
+    utimesSync(oldClaim, eightDaysAgo, eightDaysAgo);
+    await runReportTick(dir, makeSender(ok), makeInputs(), identity(), { now });
+    expect(existsSync(oldPending)).toBe(false);
+    expect(existsSync(oldClaim)).toBe(false);
+    expect(existsSync(freshClaim)).toBe(true);
+  });
+
+  it('refuses redirects, so a report only ever reaches the endpoint', async () => {
+    recordAnswer(dir, 'yes', 'cli_enable');
+    const inits: RequestInit[] = [];
+    const fetchFn: FetchFn = async (_url, init) => {
+      inits.push(init);
+      return { ok: true, status: 200 };
+    };
+    await runReportTick(dir, makeSender(fetchFn), makeInputs(), identity(), {
+      now: new Date('2026-11-02T12:00:00Z'),
+    });
+    expect(inits.length).toBeGreaterThan(0);
+    for (const init of inits) expect(init.redirect).toBe('error');
+  });
 });
 
 describe('askInTerminal', () => {
@@ -293,18 +436,70 @@ describe('askInTerminal', () => {
   });
 });
 
+const serviceFetch = jest.fn<FetchFn>();
+
+const makeService = () =>
+  new UsageReportsService({
+    // Every field the start report reads, so a tick runs to the send.
+    config: {
+      storagePath: join(home, '.newrelic-preflight'),
+      highSecurity: false,
+      usageReports: undefined,
+      dashboard: { openOnStart: false },
+      mode: 'local',
+      otlp: { endpoint: null, receiverEnabled: false },
+      proxyUpstreams: [],
+      sessionBudgetUsd: null,
+      dailyBudgetUsd: null,
+      weeklyBudgetUsd: null,
+      digestWebhookUrl: null,
+      alerts: { enabled: false },
+      tiers: [],
+      companionMode: false,
+    } as unknown as McpServerConfig,
+    adapterName: () => 'claude-code',
+    hooksInstalled: () => true,
+    fetchFn: serviceFetch,
+  });
+
+beforeEach(() => {
+  serviceFetch.mockReset();
+  serviceFetch.mockResolvedValue({ ok: true, status: 200 });
+});
+
+describe('UsageReportsService.tick', () => {
+  it('stops at once when another process records a no', async () => {
+    recordAnswer(dir, 'yes', 'cli_enable');
+    const service = makeService();
+    expect(service.status().enabled).toBe(true);
+    disable(dir);
+    expect(await service.tick()).toBeNull();
+    expect(serviceFetch).not.toHaveBeenCalled();
+  });
+
+  it('sends with a new session_id once the install ID is reset', async () => {
+    jest.useFakeTimers({ now: new Date('2026-11-02T12:00:00Z'), doNotFake: ['setImmediate'] });
+    try {
+      recordAnswer(dir, 'yes', 'cli_enable');
+      const service = makeService();
+      const installEvents = () =>
+        serviceFetch.mock.calls
+          .map(([, init]) => JSON.parse(String(init.body)))
+          .filter((b) => b.event === EVENTS.install);
+      await service.tick();
+      resetInstallId(dir);
+      jest.setSystemTime(new Date('2026-11-03T12:00:00Z'));
+      await service.tick();
+      const [before, after] = installEvents();
+      expect(after.anonymousId).not.toBe(before.anonymousId);
+      expect(after.properties.session_id).not.toBe(before.properties.session_id);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+});
+
 describe('UsageReportsService.askWithForm', () => {
-  const makeService = () =>
-    new UsageReportsService({
-      config: {
-        storagePath: join(home, '.newrelic-preflight'),
-        highSecurity: false,
-        usageReports: undefined,
-        dashboard: { openOnStart: false },
-      } as unknown as McpServerConfig,
-      adapterName: () => 'claude-code',
-      hooksInstalled: () => true,
-    });
   const makeServer = (answer: () => Promise<{ action: string; content?: object }>) =>
     ({
       getClientCapabilities: () => ({ elicitation: {} }),
@@ -455,6 +650,43 @@ describe('UsageReportsService.askWithForm', () => {
     }
   });
 
+  it('stops opening forms in a process whose client never shows them', async () => {
+    const elicit = jest.fn(async () => ({ action: 'cancel' }));
+    const service = makeService();
+    const server = makeServer(elicit);
+    for (let i = 0; i < 10; i++) {
+      service.maybeAskAtToolCall(server);
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    expect(elicit).toHaveBeenCalledTimes(3);
+    expect(readConsent(dir).unansweredPrompts).toBe(0);
+  });
+
+  it("doesn't count a form the client rejected at once", async () => {
+    const outcome = await makeService().askWithForm(
+      makeServer(async () => {
+        throw new Error('elicitation not supported');
+      }),
+      'tool_call_form',
+    );
+    expect(outcome).toBe('not_shown');
+    expect(readConsent(dir).unansweredPrompts).toBe(0);
+  });
+
+  it('counts a form that failed after a person had time to see it', async () => {
+    const t0 = Date.now();
+    jest.spyOn(Date, 'now').mockImplementation(() => t0);
+    const outcome = await makeService().askWithForm(
+      makeServer(async () => {
+        jest.spyOn(Date, 'now').mockImplementation(() => t0 + 5_000);
+        throw new Error('timed out');
+      }),
+      'tool_call_form',
+    );
+    expect(outcome).toBe('dismissed');
+    expect(readConsent(dir).unansweredPrompts).toBe(1);
+  });
+
   it("skips the desktop app, which can't show forms", async () => {
     process.env.CLAUDE_CODE_ENTRYPOINT = 'claude-desktop-3p';
     const elicit = jest.fn(async () => ({ action: 'cancel' }));
@@ -490,6 +722,103 @@ describe('preflight usage-reports disable', () => {
     expect(code).toBe(1);
     expect(out).toContain('NEW_RELIC_AI_USAGE_REPORTS');
     expect(readConsent(dir).answer).toBeNull();
+  });
+});
+
+describe('preflight usage-reports status, enable, show and reset-id', () => {
+  const run = async (args: string[]): Promise<{ code: number; out: string }> => {
+    let out = '';
+    jest.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      out += String(chunk);
+      return true;
+    });
+    const code = await runUsageReportsCli(args);
+    return { code, out };
+  };
+
+  it('status says nothing is sent until you choose, and how to choose', async () => {
+    const { code, out } = await run(['status']);
+    expect(code).toBe(0);
+    expect(out).toContain('not set: nothing is sent until you choose');
+    expect(out).toContain('Install ID:    none');
+    expect(out).toContain(SHOW_COMMAND);
+    expect(out).toContain('preflight usage-reports enable');
+  });
+
+  it('enable needs a terminal, so a shell tool without one cannot turn reports on', async () => {
+    setTty(undefined);
+    const { code, out } = await run(['enable']);
+    expect(code).toBe(1);
+    expect(out).toContain('needs a terminal');
+    expect(mockSelect).not.toHaveBeenCalled();
+    expect(readConsent(dir).answer).toBeNull();
+  });
+
+  it('enable asks in a terminal and records the answer', async () => {
+    setTty(true);
+    mockSelect.mockResolvedValueOnce('yes');
+    const { code, out } = await run(['enable']);
+    expect(code).toBe(0);
+    expect(out).toContain(SHOW_COMMAND);
+    expect(readConsent(dir)).toMatchObject({ answer: 'yes', answerSurface: 'cli_enable' });
+  });
+
+  it("enable doesn't ask when another setting decides it", async () => {
+    setTty(true);
+    process.env.DO_NOT_TRACK = '1';
+    const { code, out } = await run(['enable']);
+    expect(code).toBe(1);
+    expect(out).toContain('Change that setting first');
+    expect(mockSelect).not.toHaveBeenCalled();
+  });
+
+  it('show prints the next start report and that nothing has been sent', async () => {
+    const { code, out } = await run(['show']);
+    expect(code).toBe(0);
+    expect(out).toContain('Start report');
+    expect(out).toContain(EVENTS.install);
+    expect(out).toContain('Sent: nothing yet');
+  });
+
+  it('reset-id replaces the install ID, and only when there is one', async () => {
+    expect((await run(['reset-id'])).out).toContain('No install ID to reset');
+    recordAnswer(dir, 'yes', 'cli_enable');
+    const before = readInstallId(dir);
+    const { code, out } = await run(['reset-id']);
+    expect(code).toBe(0);
+    expect(readInstallId(dir)).not.toBe(before);
+    expect(out).toContain(`New install ID: ${readInstallId(dir)}`);
+  });
+});
+
+describe('askUsageReportsInWizard', () => {
+  const print = jest.fn();
+
+  it('records the answer under the configured storage path', async () => {
+    setTty(true);
+    const custom = join(home, 'custom-storage');
+    mockSelect.mockResolvedValueOnce('no');
+    await askUsageReportsInWizard({
+      highSecurity: false,
+      configValue: undefined,
+      storagePath: custom,
+      print,
+    });
+    expect(readConsent(usageReportsDir(custom)).answer).toBe('no');
+    expect(readConsent(dir).answer).toBeNull();
+  });
+
+  it("doesn't ask when highSecurity decides it", async () => {
+    setTty(true);
+    print.mockClear();
+    await askUsageReportsInWizard({
+      highSecurity: true,
+      configValue: undefined,
+      storagePath: undefined,
+      print,
+    });
+    expect(mockSelect).not.toHaveBeenCalled();
+    expect(print).toHaveBeenCalledWith(expect.stringContaining('Usage reports: off'));
   });
 });
 

@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
+import { patchSettings } from '../api/client';
 import { UsageReportsBanner } from './UsageReportsBanner';
 
 const view = {
@@ -43,5 +44,16 @@ describe('UsageReportsBanner', () => {
       view.privacyUrl,
     );
     expect(screen.getByText(view.showCommand)).toBeTruthy();
+  });
+
+  it.each([
+    ['Yes', 'yes'],
+    ['No', 'no'],
+    ['Not now', 'dismissed'],
+  ])('%s saves %s and hides the banner', async (label, answer) => {
+    wrap();
+    fireEvent.click(await screen.findByRole('button', { name: label }));
+    await waitFor(() => expect(patchSettings).toHaveBeenCalledWith({ usageReports: answer }));
+    expect(screen.queryByRole('region', { name: 'Usage statistics' })).toBeNull();
   });
 });

@@ -48,14 +48,6 @@ export class UsageReportSender {
     return this.consecutiveFailures < MAX_CONSECUTIVE_SEND_FAILURES;
   }
 
-  /** Sends events in order and stops at the first failure. Returns true if all were sent. */
-  async sendAll(events: readonly TrackEvent[]): Promise<boolean> {
-    for (const event of events) {
-      if (!(await this.send(event))) return false;
-    }
-    return true;
-  }
-
   async send(event: TrackEvent): Promise<boolean> {
     if (!this.available) return false;
     if (this.opts.debug) {
@@ -67,6 +59,8 @@ export class UsageReportSender {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'user-agent': `preflight/${VERSION}` },
         body: JSON.stringify(event),
+        // The endpoint is a constant so reports can't go anywhere else; a redirect would.
+        redirect: 'error',
         signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);

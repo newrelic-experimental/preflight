@@ -3488,6 +3488,19 @@ export function createApiHandler(
         return;
       }
       if (!sink) return unavailable(res, 'usageReports');
+      // An answer is stored only while one is being asked for. Otherwise a "yes"
+      // under highSecurity, DO_NOT_TRACK or after a "no" would still create an
+      // install ID, and would take effect if that setting changed.
+      if (!sink.canAsk()) {
+        res.writeHead(409, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            error: 'usageReports is already decided',
+            usageReports: usageReportsView(),
+          }),
+        );
+        return;
+      }
       sink.answer(answer, 'dashboard_banner');
       delete body.usageReports;
       if (Object.keys(body).length === 0) {

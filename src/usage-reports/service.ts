@@ -29,7 +29,7 @@ import {
   resolveUsageReports,
   type UsageReportsResolution,
 } from './resolve.js';
-import { UsageReportSender } from './sender.js';
+import { UsageReportSender, type FetchFn } from './sender.js';
 import {
   deleteLocalData,
   getOrCreateInstallId,
@@ -45,10 +45,12 @@ const logger = createLogger('usage-reports');
 const RESOLUTION_TTL_MS = 60_000;
 const FORM_TIMEOUT_MS = 10 * 60_000;
 /**
- * An answer faster than this didn't come from a person reading the form. Some
- * clients declare form support but answer every form at once without showing
- * it (anthropics/claude-code#89858, #98256), and a hook or auto-approve could
- * accept it; those answer in milliseconds. It's kept short so a person who
+ * An answer or error faster than this didn't come from a person reading the
+ * form. Some clients declare form support but answer every form at once
+ * without showing it: Claude Code declines forms unseen in the desktop app and
+ * stream-json sessions (anthropics/claude-code#89858) and in some VS Code
+ * sessions (anthropics/claude-code#98256), and a hook or auto-approve could
+ * accept one. Those answer in milliseconds. It's kept short so a person who
  * already knows their answer isn't ignored, which means an Enter typed for the
  * prompt just after the form opens can still count as Accept.
  */
@@ -76,12 +78,21 @@ const FORM_MESSAGE = [
  */
 const STARTUP_FORM_DELAYS_MS = [3_000, 5_000, 10_000];
 
+/**
+ * Forms a process may open that the client then answers without showing. They
+ * don't count toward the install's unanswered-prompt limit, so this caps them
+ * for a client that never shows forms.
+ */
+const MAX_NOT_SHOWN_PER_PROCESS = 3;
+
 export type FormOutcome = 'yes' | 'no' | 'dismissed' | 'unsupported' | 'not_shown' | 'not_asked';
 
 export interface UsageReportsServiceOptions {
   readonly config: McpServerConfig;
   readonly adapterName: () => string | undefined;
   readonly hooksInstalled: () => boolean;
+  /** Replaces `fetch` for sends, so tests never reach the endpoint. */
+  readonly fetchFn?: FetchFn;
 }
 
 /**
@@ -96,6 +107,13 @@ export function isNonInteractiveSession(env: NodeJS.ProcessEnv = process.env): b
 export class UsageReportsService {
   readonly dir: string;
   readonly sessionId = randomUUID();
+  /**
+   * The `session_id` reports carry. It changes with the install ID, so reports
+   * after `reset-id` can't be linked to earlier ones through it.
+   */
+  private reportSessionId = this.sessionId;
+  private reportedInstallId: string | null = null;
+  private notShown = 0;
   private readonly counters: UsageCounters;
   private readonly sender: UsageReportSender;
   private resolution: UsageReportsResolution;
@@ -109,7 +127,11 @@ export class UsageReportsService {
   constructor(private readonly opts: UsageReportsServiceOptions) {
     this.dir = usageReportsDir(opts.config.storagePath);
     this.counters = new UsageCounters(this.dir, this.sessionId, opts.config.dashboard.openOnStart);
-    this.sender = new UsageReportSender({ dir: this.dir, debug: isDebug() });
+    this.sender = new UsageReportSender({
+      dir: this.dir,
+      debug: isDebug(),
+      fetchFn: opts.fetchFn,
+    });
     this.resolution = this.resolveNow();
   }
 
@@ -177,14 +199,21 @@ export class UsageReportsService {
 
   async tick(): Promise<TickResult | null> {
     if (this.ticking) return this.ticking;
-    if (!this.status().enabled) return null;
+    // Not the cached status: a "no" from another process or the CLI stops this send.
+    this.refresh();
+    if (!this.resolution.enabled) return null;
     this.ticking = (async () => {
       try {
         this.flush();
         const consent = readConsent(this.dir);
+        const installId = getOrCreateInstallId(this.dir);
+        if (this.reportedInstallId !== null && installId !== this.reportedInstallId) {
+          this.reportSessionId = randomUUID();
+        }
+        this.reportedInstallId = installId;
         return await runReportTick(this.dir, this.sender, this.reportInputs(), {
-          installId: getOrCreateInstallId(this.dir),
-          sessionId: this.sessionId,
+          installId,
+          sessionId: this.reportSessionId,
           fieldListVersion: consent.fieldListVersion ?? FIELD_LIST_VERSION,
         });
       } catch (err) {
@@ -234,6 +263,11 @@ export class UsageReportsService {
     return this.status().reason === 'unasked' && mayPrompt(readConsent(this.dir));
   }
 
+  /** `canAsk`, and this process hasn't hit its limit of forms the client didn't show. */
+  private canAskWithForm(): boolean {
+    return this.notShown < MAX_NOT_SHOWN_PER_PROCESS && this.canAsk();
+  }
+
   /**
    * The consent form at session start, opened by the server itself once the
    * client has connected, so the assistant plays no part in it.
@@ -262,7 +296,7 @@ export class UsageReportsService {
    * session; never awaited by the tool call it rides on.
    */
   maybeAskAtToolCall(server: Server): void {
-    if (this.askedThisSession || !this.canAsk() || isNonInteractiveSession()) return;
+    if (this.askedThisSession || !this.canAskWithForm() || isNonInteractiveSession()) return;
     if (!server.getClientCapabilities()?.elicitation || clientCantShowForms()) return;
     this.askedThisSession = true;
     void this.askWithForm(server, 'tool_call_form').then((outcome) => {
@@ -277,7 +311,7 @@ export class UsageReportsService {
    * so it doesn't use up one of the person's prompts.
    */
   async askWithForm(server: Server, surface: PromptSurface): Promise<FormOutcome> {
-    if (!this.canAsk() || isNonInteractiveSession()) return 'not_asked';
+    if (!this.canAskWithForm() || isNonInteractiveSession()) return 'not_asked';
     if (!server.getClientCapabilities()?.elicitation || clientCantShowForms()) {
       return 'unsupported';
     }
@@ -297,11 +331,19 @@ export class UsageReportsService {
         logger.info('The client answered the usage reports form without showing it', {
           action: result.action,
         });
+        this.notShown++;
         return 'not_shown';
       }
       outcome =
         result.action === 'accept' ? 'yes' : result.action === 'decline' ? 'no' : 'dismissed';
     } catch (err) {
+      if (Date.now() - sentAt < MIN_HUMAN_ANSWER_MS) {
+        logger.info('The client rejected the usage reports form without showing it', {
+          error: String(err),
+        });
+        this.notShown++;
+        return 'not_shown';
+      }
       logger.debug('Usage reports form failed or timed out', { error: String(err) });
       outcome = 'dismissed';
     }

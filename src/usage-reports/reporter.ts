@@ -1,7 +1,9 @@
 /**
  * Decides what to send and makes sure only one process sends it. Several
  * Preflight processes run at once (usually one per assistant session), so
- * each report is claimed by creating a file exclusively before sending.
+ * each event is claimed by creating a file exclusively before sending. A
+ * retry resends only the events whose sends failed, so no count is delivered
+ * twice.
  */
 
 import { readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -61,6 +63,14 @@ function claim(dir: string, key: string, now: number): boolean {
     } catch {
       // lost a race; someone else has it
     }
+    return false;
+  }
+}
+
+function isSent(dir: string, key: string): boolean {
+  try {
+    return readFileSync(join(claimsDir(dir), key), 'utf-8').trim() === 'sent';
+  } catch {
     return false;
   }
 }
@@ -153,6 +163,45 @@ export function sweep(dir: string, now: number): void {
   }
 }
 
+/** The claim name for one event of a report: the event plus the feature or tool it covers. */
+function eventKey(prefix: string, event: TrackEvent): string {
+  const subject = event.event.slice('preflight/'.length, event.event.indexOf(' '));
+  const which = event.properties.preflight_feature ?? event.properties.preflight_tool_name;
+  return which === undefined ? `${prefix}-${subject}` : `${prefix}-${subject}-${String(which)}`;
+}
+
+type EventOutcome = 'sent' | 'done' | 'held' | 'failed';
+
+/** Claims and sends each event that hasn't gone out yet. */
+async function sendEach(
+  dir: string,
+  sender: UsageReportSender,
+  prefix: string,
+  events: readonly TrackEvent[],
+  nowMs: number,
+): Promise<EventOutcome[]> {
+  const outcomes: EventOutcome[] = [];
+  for (const event of events) {
+    const key = eventKey(prefix, event);
+    if (isSent(dir, key)) outcomes.push('done');
+    else if (!sender.available) outcomes.push('failed');
+    else if (!claim(dir, key, nowMs)) outcomes.push(isSent(dir, key) ? 'done' : 'held');
+    else if (await sender.send(event)) {
+      markSent(dir, key, sender);
+      outcomes.push('sent');
+    } else {
+      release(dir, key);
+      outcomes.push('failed');
+    }
+  }
+  return outcomes;
+}
+
+/** Every event has gone out, and this pass sent at least one of them. */
+function sentNow(outcomes: readonly EventOutcome[]): boolean {
+  return outcomes.includes('sent') && outcomes.every((o) => o === 'sent' || o === 'done');
+}
+
 export interface TickOptions {
   readonly now?: Date;
 }
@@ -175,16 +224,14 @@ export async function runReportTick(
   sweep(dir, nowMs);
   const today = utcDate(now);
 
-  let startReportSent = false;
-  const startKey = `start-${today}`;
-  if (sender.available && claim(dir, startKey, nowMs)) {
-    if (await sender.sendAll(buildStartReport(inputs, identity))) {
-      markSent(dir, startKey, sender);
-      startReportSent = true;
-    } else {
-      release(dir, startKey);
-    }
-  }
+  const start = await sendEach(
+    dir,
+    sender,
+    `start-${today}`,
+    buildStartReport(inputs, identity),
+    nowMs,
+  );
+  const startReportSent = sentNow(start);
 
   const summariesSent: string[] = [];
   const pending = listPending(dir);
@@ -192,16 +239,18 @@ export async function runReportTick(
   for (const date of dates) {
     const dayEnd = Date.parse(`${date}T00:00:00Z`) + 24 * 60 * 60_000;
     if (nowMs < dayEnd + SUMMARY_GRACE_MS) continue;
-    const key = `summary-${date}`;
-    if (!sender.available || !claim(dir, key, nowMs)) continue;
     const files = pending.filter((p) => p.counts.usage_date === date);
-    if (await sender.sendAll(buildSummary(summarize(date, files), identity))) {
-      markSent(dir, key, sender);
-      if (!sender.debug) for (const f of files) rmSync(f.file, { force: true });
-      summariesSent.push(date);
-    } else {
-      release(dir, key);
+    const outcomes = await sendEach(
+      dir,
+      sender,
+      `summary-${date}`,
+      buildSummary(summarize(date, files), identity),
+      nowMs,
+    );
+    if (outcomes.every((o) => o === 'sent' || o === 'done') && !sender.debug) {
+      for (const f of files) rmSync(f.file, { force: true });
     }
+    if (sentNow(outcomes)) summariesSent.push(date);
   }
   return { startReportSent, summariesSent };
 }

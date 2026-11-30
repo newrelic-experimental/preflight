@@ -1,9 +1,4 @@
-/**
- * Local usage-reports state: the consent record and the install ID.
- *
- * Imports only Node builtins, because the hook collector reads it on every
- * SessionStart and must stay cheap.
- */
+/** Local usage-reports state: the consent record and the install ID. */
 
 import { randomUUID } from 'node:crypto';
 import {
