@@ -3400,7 +3400,10 @@ async function main(): Promise<void> {
       const viaCwdOnly = opts?.source === 'cwd';
       if (opts?.isCorrection) {
         eventProcessor!.halt();
-        if (sessionsInEngineShare.has(staleId)) persistSession?.();
+        localStoreForShutdown?.removeHeartbeat();
+        if (sessionsInEngineShare.has(staleId)) {
+          persistSession?.({ periodic: hasLiveOwningEngine(config!.storagePath, staleId) });
+        }
         // A real correction means the previously-adopted id was wrong, and
         // anything these trackers accumulated or were seeded with under that
         // wrong id (ParentTranscriptWatcher backfill from an unrelated old
@@ -3419,8 +3422,6 @@ async function main(): Promise<void> {
       // Replace the current LocalStore with one scoped to the real id.
       const realLocalStore = new LocalStore(config!.storagePath, realId);
       realLocalStore.initialize();
-      // A corrected guess's heartbeat would keep drain-all processes off its buffer.
-      localStoreForShutdown?.removeHeartbeat();
       writeHeartbeat(realLocalStore, viaCwdOnly || opts?.source === 'ppid-ancestor');
       localStoreForShutdown = realLocalStore;
       try {
@@ -3429,15 +3430,9 @@ async function main(): Promise<void> {
         logger.warn('Legacy buffer migration failed (continuing)', { error: String(err) });
       }
 
-      // Hot-swap the event processor to the scoped store so it only drains
-      // this session's events going forward. Its final drain routes tokens by
-      // realId, and runs before the tracker adopts realId, so adoptSessionId()
-      // replays what it drains.
       for (const step of heldUntilAdoption.get(realId) ?? []) step();
       heldUntilAdoption.delete(realId);
       sessionTraceId = realId;
-      // Keep this above replaceStore. Its halt() runs a final drain-all on the old
-      // store, which must stay drain-all so the adopter gets the no-session buffer.
       localStore.setOwnIdPending(false);
       eventProcessor!.replaceStore(realLocalStore, false);
       localStore.removePendingMarker();
@@ -3456,7 +3451,6 @@ async function main(): Promise<void> {
         qualityProxy: localSessionAggregator.qualityOf(realId),
         taskCount: localSessionAggregator.taskCountOf(realId) ?? 0,
       });
-      // A correction saves the stale guess's whole rollup below, so the guess's held one goes.
       cwdGuessRolledUpWhilePending = viaCwdOnly ? rolledUpWhilePending(realId) : [];
       if (!viaCwdOnly) saveRollups(rolledUpWhilePending(realId), 'running');
       // Session thresholds fired so far belong to a conversation the engine

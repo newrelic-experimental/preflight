@@ -3818,6 +3818,60 @@ describe('stdio integration', () => {
         });
       }, 60000);
 
+      it("a correction after the cap leaves the wrong guess in progress while that session's own engine runs", async () => {
+        await withCappedEngine('300', async (env, _adopt, close, pid) => {
+          const storage = env.NEW_RELIC_AI_MCP_STORAGE_PATH;
+          const store = new SessionStore({ storagePath: storage });
+          const start = Date.now() - 60_000;
+          store.writer('engine').save({
+            summary: {
+              sessionId: 'conv-guess',
+              startTime: start,
+              endTime: start + 1000,
+              tokensInput: 1000,
+              outcome: 'in progress',
+            } as unknown as FullSessionSummary,
+            retracted: false,
+          });
+          const { StdioClientTransport } =
+            await import('@modelcontextprotocol/sdk/client/stdio.js');
+          const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+          const jobDir = mkdtempSync(join(tmpdir(), 'nr-guess-owner-job-'));
+          writeFileSync(
+            resolve(jobDir, 'state.json'),
+            JSON.stringify({ linkScanPath: '/x/conv-guess.jsonl' }),
+          );
+          const owner = new Client({ name: 'owner', version: '1.0.0' });
+          await owner.connect(
+            new StdioClientTransport({
+              command: 'node',
+              args: [resolve(distDir, 'index.js'), '--stdio'],
+              env: { ...env, CLAUDE_JOB_DIR: jobDir, NR_AI_SESSION_PERSIST_INTERVAL_MS: '600000' },
+            }),
+          );
+          try {
+            const ownerLive = () => existsSync(resolve(storage, 'active-conv-guess.pid'));
+            expect(await until(ownerLive, (live) => live)).toBe(true);
+            await guessFromCwd(storage, 'conv-guess');
+            const writers = resolve(storage, 'sessions', '.writers', 'conv-guess');
+            const guessSaved = () =>
+              readdirSync(writers).some((name) => name.startsWith(`engine.${pid}.`));
+            expect(await until(guessSaved, (saved) => saved)).toBe(true);
+            const ppidCrumbs = resolve(breadcrumbRoot(storage, 'claude-code'), 'session-by-ppid');
+            mkdirSync(ppidCrumbs, { recursive: true });
+            writeFileSync(resolve(ppidCrumbs, `${process.pid}.txt`), 'conv-corrected');
+            const corrected = () => existsSync(resolve(storage, 'active-conv-corrected.pid'));
+            expect(await until(corrected, (adopted) => adopted)).toBe(true);
+
+            expect(store.loadSession('conv-guess')?.outcome).toBe('in progress');
+          } finally {
+            await owner.close();
+            rmSync(jobDir, { recursive: true, force: true });
+          }
+          await close();
+        });
+      }, 40000);
+
       it('a correction after the cap keeps every call its wrong guess streamed while it corrects', async () => {
         await withCappedEngine('300', async (env, _adopt, close) => {
           const storage = env.NEW_RELIC_AI_MCP_STORAGE_PATH;
