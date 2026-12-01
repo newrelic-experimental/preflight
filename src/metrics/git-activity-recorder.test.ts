@@ -841,6 +841,8 @@ describe('GitActivityRecorder', () => {
       ['gh pr reopen 7', 'reopen', '7'],
       ['gh pr close https://github.com/acme/app/pull/7', 'close', '7'],
       ['gh pr merge https://ghe.example.com/acme/app/pull/7 --squash', 'merge', '7'],
+      ['gh pr close https://ghe.example.com:8443/acme/app/pull/7', 'close', '7'],
+      ['gh pr close https://github.com/ac%20me/app/pull/7', 'close', null],
     ])('reads `%s` as a %s of PR %s', (command, action, prNumber) => {
       expect(processGhCommand(command, 1000)).toEqual({ timestamp: 1000, action, prNumber });
     });

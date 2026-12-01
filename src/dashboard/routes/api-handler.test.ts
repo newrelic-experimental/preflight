@@ -5350,6 +5350,14 @@ describe('api-handler GET /api/sessions/today/aggregate', () => {
       expect(parsed.sessionStatus.sessionIds.ready_for_review).toEqual([]);
     });
 
+    it('matches a close by a URL with a port to the create on that host', async () => {
+      const close = (repo: string) => `gh pr close https://ghe.example.com:8443/${repo}/pull/42`;
+      const ghe = 'ghe.example.com/acme/app';
+      expect(await readyAfter([close('acme/app')], 10_000, ghe)).toEqual([]);
+      expect(await readyAfter([close('acme/other')], 10_000, ghe)).toEqual(['creator']);
+      expect(await readyAfter([close('acme/other')])).toEqual(['creator']);
+    });
+
     it('keeps ready_for_review when the close came before the PR was created', async () => {
       expect(await readyAfter(['gh pr close 42'], 30_000)).toEqual(['creator']);
     });
@@ -5357,6 +5365,12 @@ describe('api-handler GET /api/sessions/today/aggregate', () => {
     it('puts the PR back in ready_for_review once it is reopened', async () => {
       expect(await readyAfter(['gh pr close 42', 'gh pr reopen 42'])).toEqual(['creator']);
       expect(await readyAfter(['gh pr close 42 && gh pr reopen 42'])).toEqual(['creator']);
+    });
+
+    it('keeps the PR closed when its reopen failed', async () => {
+      expect(await readyAfter(['gh pr close 42', ['gh pr reopen 42', { success: false }]])).toEqual(
+        [],
+      );
     });
 
     it('clears it again when the reopened PR is closed or merged', async () => {

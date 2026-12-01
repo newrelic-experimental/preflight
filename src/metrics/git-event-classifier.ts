@@ -263,9 +263,9 @@ const GIT_SEGMENT_RE = new RegExp(String.raw`^\s*${ENV_PREFIX}(?:\S*\/)?git\s+`)
 // message) never matches.
 // The PR is a number or a PR URL, and must end its word, so `gh pr merge
 // 123-fix-login` names a branch, not #123; a `)` closing a subshell also ends
-// it.
+// it. A URL's host is read without its port, as gh names it.
 const GH_PR_COMMAND_RE = new RegExp(
-  String.raw`^\s*${ENV_PREFIX}gh\s+pr\s+(\w+)\b(?:\s+(?:(\d+)|https?:\/\/([^\s/]+\/[^\s/]+\/[^\s/]+)\/pull\/(\d+))(?=[\s)]|$))?`,
+  String.raw`^\s*${ENV_PREFIX}gh\s+pr\s+(\w+)\b(?:\s+(?:(\d+)|https?:\/\/([^\s/:]+)(?::\d+)?\/([^\s/]+\/[^\s/]+)\/pull\/(\d+))(?=[\s)]|$))?`,
 );
 
 /** `gh pr <verb>` actions this tracks; any other verb returns null. */
@@ -294,19 +294,29 @@ export const PR_STATE_AFTER: Readonly<Partial<Record<PrEvent['action'], PrState>
 /** What decides whether a segment's success follows the command's. */
 type ShellChain = Pick<ShellReading, 'segments' | 'operators' | 'balanced'>;
 
-/** The PrEvent a `gh pr <verb>` segment denotes, or null when it is not one. */
+/** The `[host/]owner/repo` a PR URL match names, or null when it names none
+ *  this can read. */
+function urlRepoOf(match: RegExpExecArray): string | null {
+  return match[3] === undefined ? null : (parsePrRepo(`${match[3]}/${match[4]}`) ?? null);
+}
+
+/** The PrEvent a `gh pr <verb>` segment denotes, or null when it is not one.
+ *  A PR URL gives its number only when its repo can be read too, so a URL
+ *  naming an unreadable repo never credits its number to the cwd's repo. */
 export function processGhCommand(command: string, timestamp: number): PrEvent | null {
   const match = GH_PR_COMMAND_RE.exec(command);
   if (!match) return null;
   const action = GH_PR_VERB_ACTION[match[1]];
   if (!action) return null;
-  return { timestamp, action, prNumber: match[2] ?? match[4] ?? null };
+  const urlNumber = urlRepoOf(match) === null ? undefined : match[5];
+  return { timestamp, action, prNumber: match[2] ?? urlNumber ?? null };
 }
 
 /** The `[host/]owner/repo` of the PR URL a `gh pr <verb>` segment names, or
  *  null when it names the PR some other way. */
 export function ghPrUrlRepo(segment: string): string | null {
-  return parsePrRepo(GH_PR_COMMAND_RE.exec(segment)?.[3]) ?? null;
+  const match = GH_PR_COMMAND_RE.exec(segment);
+  return match === null ? null : urlRepoOf(match);
 }
 
 // `--auto` queues a merge until its requirements pass and `--disable-auto`
