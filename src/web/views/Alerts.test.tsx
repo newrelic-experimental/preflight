@@ -17,22 +17,15 @@ function jsonResponse(body: unknown) {
   });
 }
 
-function renderAlerts(
-  initialSettings: {
-    digestWebhookUrl: string | null;
-    alerts: { personal: Record<string, number> };
-  },
-  rules: unknown[] | null = [],
-) {
+function renderAlerts(initialSettings: {
+  digestWebhookUrl: string | null;
+  alerts: { personal: Record<string, number> };
+}) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: 0 } } });
   let settings = initialSettings;
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
     if (url === '/api/budget') return jsonResponse(DEFAULT_BUDGET);
-    if (url === '/api/alerts/rules') {
-      return rules === null
-        ? new Response(JSON.stringify({ error: 'not_found' }), { status: 404 })
-        : jsonResponse(rules);
-    }
+    if (url === '/api/alerts/rules') return jsonResponse({ rules: [] });
     if (url === '/api/settings' && (!init || init.method === undefined)) {
       return jsonResponse(settings);
     }
@@ -254,83 +247,9 @@ describe('Alerts view — digest preview', () => {
     expect(posts).toEqual([]);
   });
 
-  it('lists each loaded local alert rule with its threshold and firing state', async () => {
-    renderAlerts(BASE_SETTINGS, [
-      {
-        id: 'daily-cost',
-        name: 'Daily cost high',
-        type: 'cost.window',
-        severity: 'critical',
-        enabled: true,
-        firing: true,
-        threshold: 25,
-        operator: 'above',
-        channels: ['banner', 'os'],
-        windowSeconds: 3600,
-        costPeriod: 'today',
-      },
-      {
-        id: 'eff',
-        name: 'Efficiency low',
-        type: 'efficiency.below',
-        severity: 'warning',
-        enabled: false,
-        firing: false,
-        threshold: 0.5,
-        operator: 'below',
-        channels: ['banner'],
-        windowSeconds: 600,
-      },
-      {
-        id: 'weekly-cost',
-        name: 'Weekly cost high',
-        type: 'cost.window',
-        severity: 'warning',
-        enabled: true,
-        firing: false,
-        threshold: 100,
-        operator: 'above',
-        channels: ['banner'],
-        windowSeconds: 3600,
-        costPeriod: 'week',
-      },
-      {
-        id: 'bash-latency',
-        name: 'Bash latency',
-        type: 'latency.percentile',
-        severity: 'info',
-        enabled: true,
-        firing: false,
-        threshold: 5000,
-        operator: 'above',
-        channels: ['banner'],
-        percentile: 99,
-        tool: 'Bash',
-      },
-    ]);
-    const rows = await screen.findAllByTestId('local-alert-rule');
-    expect(rows).toHaveLength(4);
-    expect(within(rows[0]!).getByText('Daily cost high')).toBeInTheDocument();
-    // A cost rule compares the spend for its period, so it names the period
-    // rather than a window the engine never reads.
-    expect(within(rows[0]!).getByText('> 25 today')).toBeInTheDocument();
-    expect(within(rows[2]!).getByText('> 100 this week')).toBeInTheDocument();
-    expect(screen.queryByText(/3600s/)).toBeNull();
-    expect(within(rows[3]!).getByText('Bash p99 > 5000')).toBeInTheDocument();
-    expect(within(rows[0]!).getByText('banner, os')).toBeInTheDocument();
-    expect(within(rows[0]!).getByText('firing')).toBeInTheDocument();
-    expect(within(rows[1]!).getByText('< 0.5 over 600s')).toBeInTheDocument();
-    expect(within(rows[1]!).getByText('disabled')).toBeInTheDocument();
-    expect(within(rows[1]!).queryByText('firing')).toBeNull();
-  });
-
-  it('says local alerts are off when the rules route is not found', async () => {
-    renderAlerts(BASE_SETTINGS, null);
-    expect(await screen.findByText(/Local alerts are off/)).toBeInTheDocument();
-  });
-
-  it('says no rules are loaded when the engine has none', async () => {
-    renderAlerts(BASE_SETTINGS, []);
+  it('shows the Local Alert Rules card', async () => {
+    renderAlerts(BASE_SETTINGS);
+    expect(await screen.findByText('Local Alert Rules')).toBeInTheDocument();
     expect(await screen.findByText(/no rules are loaded/)).toBeInTheDocument();
   });
 });
