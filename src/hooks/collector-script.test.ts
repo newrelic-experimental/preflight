@@ -38,6 +38,7 @@ import { parseToolSpecificFields } from './tool-parsers.js';
 import { DRAIN_SEAL } from '../storage/hook-buffer.js';
 import { sessionBreadcrumbs } from './session-resolver.js';
 import { HookEventProcessor } from './event-processor.js';
+import { GitEfficiencyTracker } from '../metrics/git-efficiency-tracker.js';
 import { LocalStore } from '../storage/local-store.js';
 import type { ToolCallRecord } from '../storage/types.js';
 
@@ -2634,6 +2635,77 @@ describe('collector-script', () => {
         }),
       );
       expect(readBufferLines('traj-abc123')).toHaveLength(0);
+    });
+  });
+
+  describe('GitHub MCP pull request calls from Cursor and Windsurf hooks', () => {
+    type Call = (tool: string, result: unknown) => Record<string, unknown>[];
+    const args = { owner: 'acme', repo: 'widgets', pullNumber: 7 };
+    const toolResult = (text: string, isError?: boolean) => ({
+      content: [{ type: 'text', text }],
+      ...(isError !== undefined && { isError }),
+    });
+    const failed = (text: string) => JSON.stringify(toolResult(text, true));
+    const succeeded = (text: string, isError?: false) => JSON.stringify(toolResult(text, isError));
+
+    const cursorCall: Call = (tool, result) => {
+      const call = {
+        conversation_id: 'conv-pr',
+        mcp_server_name: 'github',
+        tool_name: tool,
+        tool_input: JSON.stringify(args),
+      };
+      return [
+        { ...call, hook_event_name: 'beforeMCPExecution' },
+        { ...call, hook_event_name: 'afterMCPExecution', result_json: result, duration: 120 },
+      ];
+    };
+    const windsurfCall: Call = (tool, result) => {
+      const toolInfo = { mcp_server_name: 'github', mcp_tool_name: tool, mcp_tool_arguments: args };
+      return [
+        { agent_action_name: 'pre_mcp_tool_use', trajectory_id: 'traj-pr', tool_info: toolInfo },
+        {
+          agent_action_name: 'post_mcp_tool_use',
+          trajectory_id: 'traj-pr',
+          tool_info: { ...toolInfo, mcp_result: result },
+        },
+      ];
+    };
+
+    function prCounts(...payloads: Record<string, unknown>[]) {
+      for (const payload of payloads) processHook(JSON.stringify(payload));
+      const tracker = new GitEfficiencyTracker();
+      const store = new LocalStore(tmpDir);
+      new HookEventProcessor({ store, onRecord: (r) => tracker.recordToolCall(r) }).processEvents(
+        store.drainBuffer(),
+      );
+      const { created, merged } = tracker.getMetrics().prMetrics;
+      return { created, merged };
+    }
+
+    it.each([
+      ['Cursor', cursorCall],
+      ['Windsurf', windsurfCall],
+    ])('%s counts a create or merge only when the tool result is not an error', (_label, call) => {
+      const counts = prCounts(
+        ...call('create_pull_request', failed('422 Validation Failed')),
+        ...call('merge_pull_request', failed('405 Pull Request is not mergeable')),
+        ...call('create_pull_request', succeeded('https://github.com/acme/widgets/pull/8')),
+        ...call('merge_pull_request', succeeded('Pull request successfully merged', false)),
+      );
+
+      expect(counts).toEqual({ created: 1, merged: 1 });
+    });
+
+    it('reads a failed Windsurf merge whose mcp_result is an object', () => {
+      const counts = prCounts(
+        ...windsurfCall(
+          'merge_pull_request',
+          toolResult('405 Pull Request is not mergeable', true),
+        ),
+      );
+
+      expect(counts).toEqual({ created: 0, merged: 0 });
     });
   });
 
