@@ -78,7 +78,12 @@ function unitAt(text, i, context) {
     return escaped === 116 ? 9 : PLAIN;
   }
   if (context === "comment") return c === LF ? CLOSE : c;
+  if (beforeInnerQuote(text, i, context)) return CLOSE;
   return c === SINGLE_QUOTE && context !== "none" ? CLOSE : c;
+}
+function beforeInnerQuote(text, i, context) {
+  const c = text.charCodeAt(i);
+  return context === "single" && (c === BACKSLASH || c === DOLLAR) && quoteWidth(text, i + 1) > 1;
 }
 function unitLength(text, i, context) {
   return context === "double" && text.charCodeAt(i) === BACKSLASH && i + 1 < text.length ? 2 : 1;
@@ -124,7 +129,7 @@ function readParts(text, from, context, inside) {
 }
 function afterEscaped(text, from, context) {
   const escaped = unitAt(text, from, context);
-  if (escaped === EOF || escaped === CLOSE) return from;
+  if (escaped === EOF || escaped === CLOSE && !beforeInnerQuote(text, from, context)) return from;
   const i = from + unitLength(text, from, context);
   return escaped === CR && unitAt(text, i, context) === LF ? i + unitLength(text, i, context) : i;
 }
@@ -141,24 +146,33 @@ function bareWord(text, from, context) {
 function valueEnd(text, from, quote) {
   let end = readValue(text, from, quote);
   for (let close = reopenedClose(text, end, quote); close >= 0; ) {
-    end = readValue(text, close + 1, quote);
+    end = readValue(text, close + quoteWidth(text, end), quote);
     close = reopenedClose(text, end, quote);
   }
   return end;
 }
 function reopenedClose(text, at, quote) {
   if (quote === "comment" || unitAt(text, at, quote) !== CLOSE) return -1;
-  return plainPartClose(text, at, 1);
+  return plainPartClose(text, at, quoteWidth(text, at));
+}
+function quoteWidth(text, at) {
+  if (text.startsWith(`'\\''`, at)) return 4;
+  return text.startsWith(`'"'"'`, at) ? 5 : 1;
 }
 function plainPartClose(text, at, width) {
   const limit = at + width + MAX_QUOTED_PART;
   const word = skipPlain(text, at + width);
-  let i = word;
+  const i = plainRun(text, word);
+  const closes = text.slice(i, i + width) === text.slice(at, at + width);
+  return closes && (i === word || i <= limit) ? i : -1;
+}
+function plainRun(text, from) {
+  if (text.charCodeAt(from) === HASH && isBlank(text.charCodeAt(from - 1))) return from;
+  let i = skipPlain(text, from);
   while (isBlank(text.charCodeAt(i)) && text.charCodeAt(i + 1) !== HASH) {
     i = skipPlain(text, i + 1);
   }
-  const closes = text.slice(i, i + width) === text.slice(at, at + width);
-  return closes && (i === word || i <= limit) ? i : -1;
+  return i;
 }
 function plainTail(text, from, quote) {
   for (let end = skipPlain(text, from); ; ) {
@@ -237,10 +251,12 @@ function outlastsQuote(text, from, end, quote) {
     if (partsEnd < 0) return partsEnd === OUTLASTED;
     const close = reopenedClose(text, partsEnd, quote);
     if (close < 0 || close >= end) return false;
-    i = close + 1;
+    i = close + quoteWidth(text, partsEnd);
   }
 }
 var QUOTE = String.raw`\\"|"|'`;
+var INNER_QUOTE = String.raw`'(?:\\{1,2}'|\\?"'\\?")'`;
+var WORD_QUOTE = String.raw`${INNER_QUOTE}|${QUOTE}`;
 var KEY_HEADER = String.raw`(?:x-)?(?:api-?key|auth-token|access-token)`;
 var AUTH_HEADER = String.raw`(?:proxy-)?authorization`;
 var CREDENTIAL_HEADER = String.raw`(?:${KEY_HEADER}(?:[ \t]{0,4}:[ \t]{0,4}|[ \t]{1,4})|${AUTH_HEADER}[ \t]{0,4}:[ \t]{0,4}basic[ \t]{1,4})`;
@@ -252,9 +268,9 @@ var CURL_HEADER = new RegExp(
   String.raw`((?:${CONTINUATION})*(${QUOTE})?)${CREDENTIAL_HEADER}`,
   "iy"
 );
-var UNESCAPED_QUOTE = String.raw`(?:(?<!\\)(${QUOTE}))`;
+var UNESCAPED_QUOTE = String.raw`(?:(?<!\\)(${WORD_QUOTE}))`;
 var HEADER_WORD = new RegExp(
-  String.raw`:(?<=${UNESCAPED_QUOTE}?(?:${KEY_HEADER}|${AUTH_HEADER}):)(${QUOTE})?(?:(?<=${KEY_HEADER}:(?:${QUOTE})?)|[ \t]{0,4}basic[ \t]{1,4})`,
+  String.raw`:(?<=${UNESCAPED_QUOTE}?(?:${KEY_HEADER}|${AUTH_HEADER}):)(${WORD_QUOTE})?(?:(?<=${KEY_HEADER}:(?:${WORD_QUOTE})?)|[ \t]{0,4}basic[ \t]{1,4})`,
   "gi"
 );
 var quoteOpenedBy = (opener, quote) => {
@@ -262,8 +278,8 @@ var quoteOpenedBy = (opener, quote) => {
   return opener === '"' || opener === '\\"' && quote === "double" ? "double" : "none";
 };
 var closesQuote = (text, end, outside, inside) => inside !== "none" && unitAt(text, end, outside) === (inside === "double" ? DOUBLE_QUOTE : SINGLE_QUOTE);
-function pushGlued(text, spans, close, outside) {
-  const next = close + unitLength(text, close, outside);
+function pushGlued(text, spans, close, outside, width = unitLength(text, close, outside)) {
+  const next = close + width;
   return pushValue(spans, next, next, plainTail(text, next, outside));
 }
 var headerValue = (text, match, quote, spans) => {
@@ -276,24 +292,62 @@ var headerValue = (text, match, quote, spans) => {
   else pushValue(spans, start, from, end);
   return close >= 0 || closesQuote(text, end, quote, inside) ? pushGlued(text, spans, end, quote) : end;
 };
+var INNER_QUOTE_WORD = new RegExp(String.raw`^(?:${INNER_QUOTE})$`);
+var isInnerQuote = (opener) => opener !== void 0 && INNER_QUOTE_WORD.test(opener);
+var INNER_QUOTE_FORMS = [`'\\''`, `'"'"'`];
+var ESCAPED_INNER_QUOTE_FORMS = [`'\\\\''`, `'\\"'\\"'`];
+function innerQuoteWidth(text, at, opener) {
+  const forms = /\\[\\"]/.test(opener) ? ESCAPED_INNER_QUOTE_FORMS : INNER_QUOTE_FORMS;
+  return forms.find((form) => text.startsWith(form, at))?.length ?? 0;
+}
+function innerPartClose(text, from, opener, quote) {
+  for (let i = skipPlain(text, from); i - from <= MAX_QUOTED_PART; i = skipPlain(text, i)) {
+    if (innerQuoteWidth(text, i, opener) > 0) return i;
+    const unit = unitAt(text, i, quote);
+    if (unit === EOF || unit === SINGLE_QUOTE) return -1;
+    if (unit === CLOSE && !beforeInnerQuote(text, i, quote)) return -1;
+    i += unitLength(text, i, quote);
+  }
+  return -1;
+}
+function innerHeaderWord(text, match, opener, quote, spans) {
+  const after = match[2];
+  const start = match.index + 1 + (after?.length ?? 0);
+  const from = match.index + match[0].length;
+  if (after !== void 0 && isInnerQuote(match[1]) && from === start) {
+    return pushGlued(text, spans, match.index + 1, quote, after.length);
+  }
+  const close = after === void 0 ? innerPartClose(text, from, opener, quote) : plainPartClose(text, match.index + 1, after.length);
+  if (close < 0 && after === void 0) return quotedHeaderWord(text, match, "'", quote, spans);
+  if (close < 0) return pushValue(spans, start, from, plainRun(text, from));
+  const plain = plainRun(text, from);
+  const end = /^[\\$]+$/.test(text.slice(plain, close)) ? plain : close;
+  pushValue(spans, start, from, end);
+  return pushGlued(text, spans, close, quote, innerQuoteWidth(text, close, opener));
+}
 var headerWordValue = (text, match, quote, spans) => {
+  const opener = match[2] ?? match[1];
+  if (isInnerQuote(opener)) return innerHeaderWord(text, match, opener, quote, spans);
+  return quotedHeaderWord(text, match, match[1], quote, spans);
+};
+function quotedHeaderWord(text, match, nameQuote, quote, spans) {
   const after = match[2];
   const from = match.index + match[0].length;
   const start = match.index + 1 + (after?.length ?? 0);
-  const close = after !== void 0 ? reopenedClose(text, match.index + 1, quote) : match[1] !== void 0 ? reopenedClose(
+  const close = after !== void 0 ? reopenedClose(text, match.index + 1, quote) : nameQuote !== void 0 ? reopenedClose(
     text,
-    text.lastIndexOf(match[1], match.index),
-    quoteOpenedBy(match[1], quote)
+    text.lastIndexOf(nameQuote, match.index),
+    quoteOpenedBy(nameQuote, quote)
   ) : -1;
-  const before = quote === "none" ? void 0 : match[1];
+  const before = quote === "none" ? void 0 : nameQuote;
   const beforeOpensQuote = quoteOpenedBy(before, "none") === (quote === "ansi" ? "single" : quote);
-  const outside = after !== void 0 ? quote : before === void 0 ? quoteOpenedBy(match[1], quote) : beforeOpensQuote ? "none" : quote;
+  const outside = after !== void 0 ? quote : before === void 0 ? quoteOpenedBy(nameQuote, quote) : beforeOpensQuote ? "none" : quote;
   const inside = quoteOpenedBy(after ?? before, outside);
   if (close < 0 && inside === "none") return from;
   const end = close >= 0 ? close : readValue(text, from, outside, inside);
   pushValue(spans, start, from, end);
   return close >= 0 || closesQuote(text, end, outside, inside) ? pushGlued(text, spans, end, outside) : end;
-};
+}
 var SECRET_NAME = String.raw`(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSPHRASE|PRIVATE_KEY)`;
 var SECRET_WORD = String.raw`(?:token|password|passwd|secret|(?:api|access|secret|private)[-_]?key)`;
 var SECRET_KEY = new RegExp(
