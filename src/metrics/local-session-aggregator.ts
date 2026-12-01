@@ -30,7 +30,6 @@ import { SESSION_ID_RE } from '../hooks/self-report.js';
 import { isSyntheticSessionId } from '../hooks/synthetic-session-id.js';
 import { commitUrlFromRemote, repoNameFromRemote } from '../lib/git-remote.js';
 import { amendRecord, type ReplayTimelineEntry, type ToolCallRecord } from '../storage/types.js';
-import { isAwaitingLatePost } from './session-tracker.js';
 import { costFieldsOfLedger, hasRecordedUsage } from '../storage/session-store.js';
 import { UsageLedger, dayOf, tokenCount } from './usage-ledger.js';
 import type { PricingMark } from './usage-ledger.js';
@@ -69,11 +68,6 @@ export interface ModelBreakdownTally {
   cacheRead: number;
   cacheCreation: number;
   thinking: number;
-}
-
-export interface LocalSessionAggregatorOptions {
-  /** Tasks this session's file already records, so a restarted process adds to them instead of starting from 0. */
-  readonly persistedTaskCount?: (sessionId: string) => number;
 }
 
 export interface LocalSessionRollup {
@@ -197,11 +191,6 @@ export class LocalSessionAggregator {
   private anonymousUsageSeq = 0;
   /** Unique per process, so the ids it gives usages without one never collide across restarts. */
   private readonly instanceId = randomUUID().slice(0, 8);
-  private readonly persistedTaskCount: LocalSessionAggregatorOptions['persistedTaskCount'];
-
-  constructor(options: LocalSessionAggregatorOptions = {}) {
-    this.persistedTaskCount = options.persistedTaskCount;
-  }
 
   private static isReal(sessionId: string | null | undefined): sessionId is string {
     if (typeof sessionId !== 'string' || !SESSION_ID_RE.test(sessionId)) return false;
@@ -232,8 +221,6 @@ export class LocalSessionAggregator {
         models: new Set(),
         successCount: 0,
       };
-      const saved = this.persistedTaskCount?.(sessionId) ?? 0;
-      if (saved > 0) applyTaskSeed(rollup.tasks, saved);
       this.sessions.set(sessionId, rollup);
     }
     rollup.unsaved = true;
@@ -255,43 +242,12 @@ export class LocalSessionAggregator {
     return rollup ? taskCountOf(rollup.tasks) : null;
   }
 
-  ownTaskCountOf(sessionId: string): number | null {
-    return this.sessions.get(sessionId)?.tasks.getOwnTasksCompleted() ?? null;
-  }
-
   qualityOf(sessionId: string): QualityProxyRawCounts {
     return this.sessions.get(sessionId)?.quality.getRawCounts() ?? ZERO_QUALITY_PROXY_COUNTS;
   }
 
   recordsOf(sessionId: string): readonly ToolCallRecord[] {
     return this.sessions.get(sessionId)?.records ?? [];
-  }
-
-  /**
-   * A rollup's summary for a session whose file has calls, without what another process may count:
-   * a timeout, whose post may land elsewhere, and a call whose id is in `countedIds`.
-   */
-  withoutCallsOtherProcessesMayCount(
-    summary: Record<string, unknown>,
-    countedIds: ReadonlySet<string>,
-  ): Record<string, unknown> {
-    const rollup = this.sessions.get(String(summary.sessionId))!;
-    const isLeftOut = (r: ToolCallRecord): boolean =>
-      isAwaitingLatePost(r) || (r.toolUseId !== undefined && countedIds.has(r.toolUseId));
-    const leftOut = rollup.records.filter(isLeftOut);
-    const calls = rollup.toolCallCount - leftOut.length;
-    const successes = rollup.successCount - leftOut.filter((r) => r.success).length;
-    const tools = new Map(Object.entries(rollup.toolBreakdown));
-    for (const { toolName } of leftOut) tools.set(toolName, tools.get(toolName)! - 1);
-    const timeline = rollup.timeline.filter((_, i) => !isLeftOut(rollup.records[i]!));
-    return {
-      ...summary,
-      toolCallCount: calls,
-      toolBreakdown: Object.fromEntries([...tools].filter(([, count]) => count > 0)),
-      timeline: timeline.length > 0 ? timeline : undefined,
-      // A null rate keeps the file's own.
-      toolSuccessRate: calls > 0 ? successes / calls : null,
-    };
   }
 
   isUnsaved(sessionId: string): boolean {
@@ -301,8 +257,7 @@ export class LocalSessionAggregator {
   /** Records that the store wrote this session's file with what the rollup holds now. */
   markSaved(sessionId: string): void {
     const rollup = this.sessions.get(sessionId);
-    if (!rollup) return;
-    rollup.unsaved = false;
+    if (rollup) rollup.unsaved = false;
   }
 
   amendToolCall(record: ToolCallRecord): void {
@@ -311,8 +266,8 @@ export class LocalSessionAggregator {
     const index = rollup.records.findIndex((r) => r.id === record.id);
     const previous = rollup.records[index];
     const entry = rollup.timeline[index];
-    if (previous?.success !== false || !entry) return;
-    if (record.success) rollup.successCount += 1;
+    if (!previous || !entry) return;
+    rollup.successCount += Number(record.success) - Number(previous.success !== false);
     rollup.unsaved = true;
     rollup.records[index] = amendRecord(previous, record);
     const { errorType: _replaced, ...rest } = entry;
@@ -553,15 +508,6 @@ export class LocalSessionAggregator {
     return this.sessions.size;
   }
 
-  /**
-   * Session summaries ready for `SessionStore.saveSession()`. Only sessions
-   * with recorded usage (see `hasRecordedUsage`) are returned. A rollup with
-   * none is an idle process, and writing it would burn a file that the
-   * empty-summary guard then has to defend. A subagent-only rollup (dead
-   * parent, tail still being read) DOES qualify: it has real dollars even
-   * though its parent timeline and toolCallCount are both zero. So does a
-   * chat-only rollup, with no tool calls but real cost or tokens.
-   */
   toSummaries(context: {
     developer: string;
     platform?: string | null;
@@ -625,7 +571,7 @@ export class LocalSessionAggregator {
             : null,
         linesAdded: 0,
         linesRemoved: 0,
-        bashCommandCount: 0,
+        bashCommandCount: rollup.toolBreakdown.Bash ?? 0,
         testRunCount: 0,
         testPassCount: 0,
         buildRunCount: 0,
@@ -683,21 +629,6 @@ export class LocalSessionAggregator {
     }
     return out;
   }
-}
-
-function applyTaskSeed(tasks: TaskDetector, taskCount: number): void {
-  tasks.seedFromPersisted({
-    filesRead: [],
-    filesModified: [],
-    linesAdded: 0,
-    linesRemoved: 0,
-    testsRun: 0,
-    testsPassed: 0,
-    buildRun: 0,
-    buildPassed: 0,
-    agentSpawns: 0,
-    taskCount,
-  });
 }
 
 function taskCountOf(tasks: TaskDetector): number {

@@ -168,6 +168,40 @@ describe('foldWriterContributions', () => {
     expect(folded.timeline).toHaveLength(1);
   });
 
+  it("keeps one writer's copy of a shared call in the rate and the timeline: its outcome over a pre awaiting its post, else the newest", () => {
+    const call = { toolUseId: 'toolu_split', toolName: 'Read', timestamp: START + 5 };
+    type Copy = { durationMs: number | null; success: boolean; errorType?: string };
+    const share = (endTime: number, copy: Copy) =>
+      contribution({
+        ...summaryOf({ ...randomShare(mulberry32(endTime), 0), calls: [call], endTime }),
+        timeline: [{ ...call, ...copy }],
+        toolSuccessRate: copy.success ? 1 : 0,
+      });
+    const seen: Copy = { durationMs: 40, success: true };
+    const failed: Copy = { durationMs: 40, success: false, errorType: 'tool_error' };
+    const timedOut: Copy = { durationMs: null, success: false, errorType: 'timeout' };
+    const rejected: Copy = { durationMs: null, success: false, errorType: 'rejected' };
+    const cases: [Copy, Copy, Copy][] = [
+      [seen, timedOut, seen],
+      [timedOut, seen, seen],
+      [rejected, seen, seen],
+      [failed, seen, seen],
+      [seen, failed, failed],
+    ];
+    for (const [older, newer, kept] of cases) {
+      const folded = fold([share(START + 1000, older), share(START + 2000, newer)]);
+      expect(folded).toMatchObject({ toolCallCount: 1, toolSuccessRate: Number(kept.success) });
+      expect(folded.timeline).toEqual([{ ...call, ...kept }]);
+    }
+  });
+
+  it('counts two calls one writer made in one millisecond with one tool and no toolUseId', () => {
+    const read = { toolName: 'Read', timestamp: START + 5, durationMs: 1, success: true };
+    const parallel = file({ toolCallCount: 2, toolBreakdown: { Read: 2 }, timeline: [read, read] });
+    const other = summaryOf({ ...randomShare(mulberry32(3), 1), calls: [], endTime: START + 2000 });
+    expect(fold([contribution(parallel), contribution(other)]).toolCallCount).toBe(2);
+  });
+
   it('counts each call by its toolUseId when writers share some of them', () => {
     for (let seed = 1; seed <= RUNS; seed++) {
       const shares = randomShares(seed);
@@ -287,6 +321,62 @@ describe('foldWriterContributions', () => {
     expect(folded.unpricedByDay).toBeUndefined();
     expect(folded.estimatedByModel).toBeUndefined();
     expect(folded.estimatedByDay).toBeUndefined();
+  });
+});
+
+describe('the outcome of writers folded together', () => {
+  const writer = (outcome: string, end: number, completedAt?: number) =>
+    contribution({
+      ...summaryOf({ ...randomShare(mulberry32(end), 0), calls: [], endTime: START + end }),
+      outcome,
+      ...(completedAt !== undefined && { observerCompletedAt: START + completedAt }),
+    });
+  const outcomes = (writers: WriterContribution[]) =>
+    permutations(writers).map((order) => {
+      const { outcome, observerCompletedAt } = fold(order);
+      return { outcome, observerCompletedAt };
+    });
+  const inEveryOrder = (orders: number, outcome: string, completedAt?: number) =>
+    Array(orders).fill({
+      outcome,
+      observerCompletedAt: completedAt === undefined ? undefined : START + completedAt,
+    });
+
+  it("keeps an observer's completion over a writer in progress with no activity after it", () => {
+    expect(outcomes([writer('completed', 1000, 3000), writer('in progress', 2000)])).toEqual(
+      inEveryOrder(2, 'completed', 3000),
+    );
+  });
+
+  it('goes back in progress once a writer shows activity after every completion', () => {
+    const writers = [
+      writer('completed', 1000, 3000),
+      writer('completed', 2500),
+      writer('in progress', 3500),
+    ];
+    expect(outcomes(writers)).toEqual(inEveryOrder(6, 'in progress'));
+  });
+
+  it("keeps an engine's completion until a writer shows activity after its end", () => {
+    for (const end of [2000, 3000]) {
+      expect(outcomes([writer('completed', 3000), writer('in progress', end)])).toEqual(
+        inEveryOrder(2, 'completed'),
+      );
+    }
+    expect(outcomes([writer('completed', 3000), writer('in progress', 3001)])).toEqual(
+      inEveryOrder(2, 'in progress'),
+    );
+  });
+
+  it('carries the time of the latest completion that stands', () => {
+    const observer = writer('completed', 1000, 4000);
+    const quiet = writer('in progress', 2000);
+    expect(outcomes([writer('completed', 3000), observer, quiet])).toEqual(
+      inEveryOrder(6, 'completed', 4000),
+    );
+    expect(outcomes([writer('completed', 5000), observer, quiet])).toEqual(
+      inEveryOrder(6, 'completed'),
+    );
   });
 });
 

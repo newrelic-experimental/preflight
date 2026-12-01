@@ -404,6 +404,12 @@ export interface ToolCallRecord {
   readonly [key: string]: unknown;
 }
 
+const AMENDABLE_ERROR_TYPES = new Set(['timeout', 'rejected']);
+
+export function isAwaitingLatePost(record: Pick<ToolCallRecord, 'errorType'>): boolean {
+  return record.errorType !== undefined && AMENDABLE_ERROR_TYPES.has(record.errorType);
+}
+
 export function amendRecord(previous: ToolCallRecord, amend: ToolCallRecord): ToolCallRecord {
   const { errorType: _replaced, ...intake } = previous;
   return { ...intake, ...amend };

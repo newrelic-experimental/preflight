@@ -140,83 +140,6 @@ describe('LocalSessionAggregator', () => {
     expect(timeline[0]).toMatchObject({ timestamp: 2, durationMs: 222, success: true });
     expect(timeline[1]).toMatchObject({ timestamp: 3 });
   });
-  it('leaves out what another process may count, and nothing else', () => {
-    const agg = new LocalSessionAggregator();
-    const call = (toolName: string, rest: object): void =>
-      agg.recordToolCall({ sessionId: REAL_ID, toolName, ...rest });
-    call('Read', { toolUseId: 'paired', timestamp: 1, success: true });
-    call('Bash', { toolUseId: 'failed', timestamp: 2, success: false, errorType: 'tool_error' });
-    call('Grep', { toolUseId: 'timed-out', timestamp: 3, success: false, errorType: 'timeout' });
-    call('Grep', { toolUseId: 'rejected', timestamp: 4, success: false, errorType: 'rejected' });
-    call('Edit', { toolUseId: 'counted', timestamp: 5, success: true });
-
-    const kept = agg.withoutCallsOtherProcessesMayCount(summariesOf(agg)[0]!, new Set(['counted']));
-
-    expect(kept.toolCallCount).toBe(2);
-    expect(kept.toolBreakdown).toEqual({ Read: 1, Bash: 1 });
-    expect(kept.timeline).toMatchObject([{ toolName: 'Read' }, { toolName: 'Bash' }]);
-    expect(kept.toolSuccessRate).toBe(0.5);
-  });
-
-  it('keeps each timeline entry paired with its record at the cap, including after an amend', () => {
-    const agg = new LocalSessionAggregator();
-    const call = (id: string, timestamp: number, rest: object = {}) => ({
-      id,
-      sessionId: REAL_ID,
-      toolName: 'Read',
-      timestamp,
-      success: true,
-      ...rest,
-    });
-    agg.recordToolCall(
-      call('late', 1, {
-        toolUseId: 'late',
-        success: false,
-        errorType: 'timeout',
-        durationMs: null,
-      }),
-    );
-    agg.recordToolCall(
-      call('pending', 2, { toolUseId: 'pending', success: false, errorType: 'timeout' }),
-    );
-    for (let i = 3; i <= 10_001; i++) agg.recordToolCall(call(`f${i}`, i, { toolUseId: `t${i}` }));
-    agg.amendToolCall({ ...call('pending', 2), toolUseId: 'pending', durationMs: 9 });
-
-    const kept = agg.withoutCallsOtherProcessesMayCount(
-      summariesOf(agg)[0]!,
-      new Set(['t3', 't9999']),
-    ) as { timeline: Array<{ timestamp: number; durationMs: number | null }> };
-
-    const stamps = kept.timeline.map((e) => e.timestamp);
-    expect(stamps).toHaveLength(10_000 - 2);
-    expect(stamps[0]).toBe(2);
-    expect(kept.timeline[0]?.durationMs).toBe(9);
-    expect(stamps).not.toContain(3);
-    expect(stamps).not.toContain(9_999);
-    expect(stamps).toContain(10_000);
-    expect(stamps.at(-1)).toBe(10_001);
-  });
-
-  it("writes no success rate over a file's when it leaves out every call", () => {
-    const agg = new LocalSessionAggregator();
-    const timedOut = { success: false, errorType: 'timeout' };
-    agg.recordToolCall({ sessionId: REAL_ID, toolName: 'Read', ...timedOut });
-
-    const kept = agg.withoutCallsOtherProcessesMayCount(summariesOf(agg)[0]!, new Set());
-
-    expect(kept.toolSuccessRate).toBeNull();
-    expect(kept.timeline).toBeUndefined();
-  });
-
-  it('keeps a call with no tool use id when a counted id is empty', () => {
-    const agg = new LocalSessionAggregator();
-    agg.recordToolCall({ sessionId: REAL_ID, toolName: 'Read', timestamp: 1, success: true });
-
-    const kept = agg.withoutCallsOtherProcessesMayCount(summariesOf(agg)[0]!, new Set(['']));
-
-    expect(kept.toolCallCount).toBe(1);
-  });
-
   it('keeps a failing post as a failure, with the error type it carries', () => {
     const agg = new LocalSessionAggregator();
     const timedOut = { id: 'r1', sessionId: REAL_ID, toolName: 'Agent', timestamp: 1000 };
@@ -1253,7 +1176,7 @@ describe('LocalSessionAggregator saving into a pre-ledger file with byte estimat
       agg.recordTokenUsage(REAL_ID, { costUsd: 0.25, timestamp: LATER, agentId: 'agent-1' });
       const [rollup] = summariesOf(agg);
       const prior = store.loadSession(REAL_ID)!.toolCallCount;
-      const kept = agg.withoutCallsOtherProcessesMayCount(rollup!, new Set());
+      const kept = rollup!;
       store.saveSession({
         ...kept,
         toolCallCount: prior + Number(kept.toolCallCount),
@@ -1432,14 +1355,15 @@ describe('saved timeline past the cap', () => {
   });
 });
 
+const closedTask = (agg: LocalSessionAggregator, sessionId: string, at: number): void => {
+  agg.recordToolCall({ sessionId, toolName: 'Read', timestamp: at });
+  agg.recordToolCall({ sessionId, toolName: 'AskUserQuestion', timestamp: at + 1 });
+};
+
 describe('saved taskCount', () => {
   const OTHER_ID = '5b0f3c1e-92d4-4f7a-8a63-0d2c7e9b1a55';
   const taskCountsById = (agg: LocalSessionAggregator): Record<string, unknown> =>
     Object.fromEntries(summariesOf(agg).map((s) => [String(s.sessionId), s.taskCount]));
-  const closedTask = (agg: LocalSessionAggregator, sessionId: string, at: number): void => {
-    agg.recordToolCall({ sessionId, toolName: 'Read', timestamp: at });
-    agg.recordToolCall({ sessionId, toolName: 'AskUserQuestion', timestamp: at + 1 });
-  };
 
   it('counts the tasks a session closed', () => {
     const agg = new LocalSessionAggregator();
@@ -1489,12 +1413,68 @@ describe('saved taskCount', () => {
     agg.markTaskBoundary(REAL_ID, 1700);
     expect(taskCountsById(agg)).toEqual({ [REAL_ID]: 1 });
   });
+});
 
-  it('adds to the tasks an earlier process saved, once', () => {
-    const agg = new LocalSessionAggregator({ persistedTaskCount: () => 3 });
-    closedTask(agg, REAL_ID, 1000);
-    closedTask(agg, REAL_ID, 2000);
+describe('saved share', () => {
+  it('saves a Bash call another writer also drained as one command', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agg-bash-'));
+    try {
+      const store = new SessionStore({ storagePath: dir });
+      const bash = { sessionId: REAL_ID, toolName: 'Bash', toolUseId: 'toolu_b', timestamp: 1000 };
+      for (const drainer of [new LocalSessionAggregator(), new LocalSessionAggregator()]) {
+        drainer.recordToolCall(bash);
+        store.writer('aggregator').save({
+          summary: summariesOf(drainer)[0] as unknown as FullSessionSummary,
+          retracted: false,
+        });
+      }
 
-    expect(taskCountsById(agg)).toEqual({ [REAL_ID]: 5 });
+      expect(store.loadSession(REAL_ID)).toMatchObject({ toolCallCount: 1, bashCommandCount: 1 });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("saves only what it drained, and the session adds it to an earlier writer's file", () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agg-share-'));
+    try {
+      const store = new SessionStore({ storagePath: dir });
+      const noon = new Date(2026, 8, 10, 12).getTime();
+      const day = localDateKey(noon);
+      // A usage recorded more than 48 hours late joins no day bucket.
+      jest.spyOn(Date, 'now').mockReturnValue(noon + 60 * 60 * 1000);
+      const earlier = new LocalSessionAggregator();
+      closedTask(earlier, REAL_ID, noon - 5000);
+      earlier.recordTokenUsage(REAL_ID, { costUsd: 10, timestamp: noon - 4000, agentId: 'a' });
+      const save = (agg: LocalSessionAggregator) =>
+        store.writer('aggregator').save({
+          summary: summariesOf(agg)[0] as unknown as FullSessionSummary,
+          retracted: false,
+        });
+      save(earlier);
+
+      const restarted = new LocalSessionAggregator();
+      restarted.recordTokenUsage(REAL_ID, { costUsd: 1, timestamp: noon, agentId: 'a' });
+      restarted.recordTokenUsage(REAL_ID, { costUsd: 2, timestamp: noon + 1 });
+      closedTask(restarted, REAL_ID, noon + 2);
+
+      expect(summariesOf(restarted)[0]).toMatchObject({
+        estimatedCostUsd: 3,
+        subagentCostUsd: 1,
+        costByDayUsd: { [day]: 3 },
+        taskCount: 1,
+      });
+      save(restarted);
+      expect(store.loadSession(REAL_ID)).toMatchObject({
+        estimatedCostUsd: 13,
+        subagentCostUsd: 11,
+        costByDayUsd: { [day]: 13 },
+        firstActivityByDayMs: { [day]: noon - 4000 },
+        taskCount: 2,
+      });
+    } finally {
+      jest.restoreAllMocks();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

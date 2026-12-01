@@ -1875,6 +1875,22 @@ describe('stdio integration', () => {
       await client.close();
     }, 30000);
 
+    it('puts a session an observer completed back in progress as soon as it starts on that session', async () => {
+      const storage = makeStorage();
+      const observer = await startEngine(storage);
+      await drainCalls(storage, 'own-real-session', 1);
+      await observer.close();
+      await waitFor(() => savedField(storage, 'own-real-session', 'outcome') === 'completed');
+
+      const jobDir = mkdtempSync(join(tmpdir(), 'nr-owner-job-'));
+      storages.push(jobDir);
+      const transcript = '/fake/transcript/own-real-session.jsonl';
+      writeFileSync(resolve(jobDir, 'state.json'), JSON.stringify({ linkScanPath: transcript }));
+      const client = await startEngine(storage, undefined, { CLAUDE_JOB_DIR: jobDir });
+      await waitFor(() => savedField(storage, 'own-real-session', 'outcome') === 'in progress');
+      await client.close();
+    }, 30000);
+
     const guessFromCwd = (storage: string, cwd: string): void => {
       const crumbs = resolve(breadcrumbRoot(storage, 'claude-code'), 'session-by-cwd');
       mkdirSync(crumbs, { recursive: true });
@@ -2285,12 +2301,27 @@ describe('stdio integration', () => {
       return atSwap;
     };
 
-    it("counts another session's call once when a second process drains its post after the swap", async () => {
+    const savedOutcome = (storage: string) => {
+      const timeline = (savedField(storage, 'other-real-session', 'timeline') ?? []) as Array<{
+        toolUseId?: string;
+        success: boolean;
+        errorType?: string;
+      }>;
+      const call = timeline.find((entry) => entry.toolUseId === 'toolu_x');
+      return {
+        rate: savedField(storage, 'other-real-session', 'toolSuccessRate'),
+        success: call?.success,
+        errorType: call?.errorType,
+      };
+    };
+
+    it("counts another session's call once, as its post ended it, when a second process drains the post after the swap", async () => {
       const storage = makeStorage();
       await splitCallAcrossSwap(storage);
 
       expect(savedCalls(storage, 'other-real-session')).toBe(1);
       expect(savedCalls(storage, 'own-real-session') ?? 0).toBe(0);
+      expect(savedOutcome(storage)).toEqual({ rate: 1, success: true, errorType: undefined });
     }, 30000);
 
     const saveCalls = async (storage: string, id: string, count: number): Promise<void> => {
@@ -2310,25 +2341,52 @@ describe('stdio integration', () => {
       expect(savedCalls(storage, 'other-real-session')).toBe(5);
     }, 30000);
 
-    it("counts another session's call in flight once when that session has a file", async () => {
+    it("counts another session's call in flight once, as its post ended it, when that session has a file", async () => {
       const storage = makeStorage();
       await saveCalls(storage, 'other-real-session', 3);
 
-      expect(await splitCallAcrossSwap(storage)).toBe(3);
+      expect(await splitCallAcrossSwap(storage)).toBe(4);
       expect(savedCalls(storage, 'other-real-session')).toBe(4);
+      expect(savedOutcome(storage)).toEqual({ rate: 1, success: true, errorType: undefined });
     }, 30000);
 
-    it('adds no call that another process marked counted after this one drained its post', async () => {
+    it("counts another session's call in flight at the swap once, as a timeout, when no post ever comes", async () => {
+      const storage = makeStorage();
+      await saveCalls(storage, 'other-real-session', 3);
+      const adopted = await startEngine(storage);
+      writeHook(storage, 'other-real-session', 'pre', 'toolu_x');
+      await waitFor(drained(storage, 'other-real-session'));
+      await adoptAndStop(storage, adopted, 'own-real-session');
+
+      expect(savedCalls(storage, 'other-real-session')).toBe(4);
+      expect(savedOutcome(storage)).toEqual({ rate: 0.75, success: false, errorType: 'timeout' });
+    }, 30000);
+
+    it('counts once a call that another process saved and marked counted after this one drained its post', async () => {
       const storage = makeStorage();
       await saveCalls(storage, 'other-real-session', 1);
       const client = await startEngine(storage);
       writeHook(storage, 'other-real-session', 'post', 'toolu_x');
       await waitFor(drained(storage, 'other-real-session'));
+      const now = Date.now();
+      const call = { timestamp: now, toolUseId: 'toolu_x', toolName: 'Read', success: true };
+      const otherProcess = {
+        sessionId: 'other-real-session',
+        startTime: now,
+        endTime: now,
+        toolCallCount: 1,
+        toolBreakdown: { Read: 1 },
+        timeline: [{ ...call, durationMs: null }],
+      };
+      new SessionStore({ storagePath: storage }).writer('engine').save({
+        summary: otherProcess as unknown as FullSessionSummary,
+        retracted: false,
+      });
       mkdirSync(resolve(storage, 'counted'), { recursive: true });
       writeFileSync(resolve(storage, 'counted', 'other-real-session.1.json'), '["toolu_x"]');
       await adoptAndStop(storage, client, 'own-real-session');
 
-      expect(savedCalls(storage, 'other-real-session')).toBe(1);
+      expect(savedCalls(storage, 'other-real-session')).toBe(2);
     }, 30000);
 
     it('counts a call once when another engine drained its post and saved before this one adopted', async () => {
@@ -3546,37 +3604,52 @@ describe('stdio integration', () => {
         });
       }, 40000);
 
-      it("a pending engine whose save of the guess's rollup fails at the cap saves it at its next session save", async () => {
+      it("a pending engine whose saves of the guess's rollup fail until it saves its own share saves the rollup at a later session save", async () => {
         const preloadDir = mkdtempSync(join(tmpdir(), 'nr-cap-save-fails-'));
         const failed = resolve(preloadDir, 'failed');
         const storeUrl = pathToFileURL(resolve(distDir, 'storage', 'session-store.js')).href;
         writeFileSync(
           resolve(preloadDir, 'preload.mjs'),
           [
-            "import { existsSync, writeFileSync } from 'node:fs';",
+            "import { writeFileSync } from 'node:fs';",
             `const { SessionStore } = await import(${JSON.stringify(storeUrl)});`,
-            'const save = SessionStore.prototype.saveSession;',
-            'SessionStore.prototype.saveSession = function (summary) {',
-            `  if (summary.sessionId !== 'conv-guess' || existsSync(${JSON.stringify(failed)}))`,
-            '    return save.call(this, summary);',
-            `  writeFileSync(${JSON.stringify(failed)}, String(new Error().stack));`,
-            '  return null;',
+            'const writer = SessionStore.prototype.writer;',
+            'let engineSaved = false;',
+            'let injected = 0;',
+            'SessionStore.prototype.writer = function (producer) {',
+            '  const own = writer.call(this, producer);',
+            '  return { ...own, save: (contribution) => {',
+            "    if (contribution.summary.sessionId !== 'conv-guess') return own.save(contribution);",
+            "    if (producer === 'engine' || engineSaved) {",
+            '      const result = own.save(contribution);',
+            "      engineSaved ||= producer === 'engine' && result.kind === 'saved';",
+            '      return result;',
+            '    }',
+            `    writeFileSync(${JSON.stringify(failed)}, String(new Error().stack));`,
+            "    if (++injected % 2) throw new Error('injected save failure');",
+            "    return { kind: 'failed', error: 'injected' };",
+            '  } };',
             '};',
           ].join('\n'),
         );
         const preload = pathToFileURL(resolve(preloadDir, 'preload.mjs')).href;
         try {
           await withPendingEngine(
-            '600000',
+            '300',
             async (env, _adopt, close) => {
               const storage = env.NEW_RELIC_AI_MCP_STORAGE_PATH;
               await subagentTurn(storage, 'conv-guess', 'msg_sub_1');
               await guessFromCwd(storage, 'conv-guess');
               await new Promise((r) => setTimeout(r, 1000));
               expect(existsSync(failed)).toBe(true);
-              await close();
+              runHook(env, reportHook('conv-guess', 'r-guess-0002'));
+              expect(await drained(storage, 'conv-guess')).toBe('');
 
-              expect(savedSession(storage, 'conv-guess')?.tokensInput).toBe(100000);
+              expect(await until(loadedTokens(storage), (tokens) => tokens === 101000)).toBe(
+                101000,
+              );
+              await close();
+              expect(loadedTokens(storage)()).toBe(101000);
             },
             () => ['--import', preload],
             'claude-code',
@@ -3601,6 +3674,30 @@ describe('stdio integration', () => {
             await close();
 
             expect(savedSession(storage, 'conv-guess')?.tokensInput).toBe(100000);
+          },
+          () => [],
+          'claude-code',
+          { NR_AI_PENDING_CONFIRMATION_CAP_MS: '120000' },
+        );
+      }, 40000);
+
+      it('a pending engine the ppid corrects before the cap keeps the turns its wrong guess drained before and after the guess', async () => {
+        await withPendingEngine(
+          '300',
+          async (env, _adopt, close) => {
+            const storage = env.NEW_RELIC_AI_MCP_STORAGE_PATH;
+            await subagentTurn(storage, 'conv-guess', 'msg_sub_1');
+            await guessFromCwd(storage, 'conv-guess');
+            await subagentTurn(storage, 'conv-guess', 'msg_sub_2');
+            const ppidCrumbs = resolve(breadcrumbRoot(storage, 'claude-code'), 'session-by-ppid');
+            mkdirSync(ppidCrumbs, { recursive: true });
+            writeFileSync(resolve(ppidCrumbs, `${process.pid}.txt`), 'conv-corrected');
+            const corrected = () => existsSync(resolve(storage, 'active-conv-corrected.pid'));
+            expect(await until(corrected, (adopted) => adopted)).toBe(true);
+            await new Promise((r) => setTimeout(r, 1000));
+            await close();
+
+            expect(savedSession(storage, 'conv-guess')?.tokensInput).toBe(200000);
           },
           () => [],
           'claude-code',
@@ -3644,6 +3741,183 @@ describe('stdio integration', () => {
 
           expect(own).toBe(2000);
           expect(savedSession(storage, 'conv-guess')?.tokensInput).toBe(2000);
+        });
+      }, 40000);
+
+      it("a pending engine the ppid confirms after the cap adds the subagent turn it drained before the guess to another writer's tokens, counted once", async () => {
+        await withCappedEngine('200', async (env, _adopt, close) => {
+          const storage = env.NEW_RELIC_AI_MCP_STORAGE_PATH;
+          const store = new SessionStore({ storagePath: storage });
+          const start = Date.now() - 60_000;
+          const prior = {
+            sessionId: 'conv-guess',
+            startTime: start,
+            endTime: start + 1000,
+            tokensInput: 1_000_000,
+            estimatedCostUsd: 1,
+          };
+          store.writer('engine').save({
+            summary: prior as unknown as FullSessionSummary,
+            retracted: false,
+          });
+          const loaded = () => store.loadSession('conv-guess');
+          await subagentTurn(storage, 'conv-guess', 'msg_sub_1');
+          expect(
+            await until(
+              () => loaded()?.estimatedCostUsd ?? 0,
+              (usd) => usd > 1.5,
+            ),
+          ).toBeCloseTo(1.6);
+          await guessFromCwd(storage, 'conv-guess');
+          await new Promise((r) => setTimeout(r, 1000));
+          runHook(env, reportHook('conv-guess', 'r-guess-0001'));
+          expect(await drained(storage, 'conv-guess')).toBe('');
+          const ppidCrumbs = resolve(breadcrumbRoot(storage, 'claude-code'), 'session-by-ppid');
+          mkdirSync(ppidCrumbs, { recursive: true });
+          writeFileSync(resolve(ppidCrumbs, `${process.pid}.txt`), 'conv-guess');
+          await new Promise((r) => setTimeout(r, 3000));
+          await close();
+
+          const saved = loaded();
+          expect(saved).toMatchObject({ tokensInput: 1_101_000, tokensOutput: 20_200 });
+          expect(saved?.estimatedCostUsd).toBeCloseTo(1.6075, 9);
+        });
+      }, 40000);
+
+      it('a correction after the cap keeps each turn the wrong guess drained once, saved or not', async () => {
+        await withCappedEngine('8000', async (env, _adopt, close) => {
+          const storage = env.NEW_RELIC_AI_MCP_STORAGE_PATH;
+          const writers = resolve(storage, 'sessions', '.writers', 'conv-guess');
+          const ownFileTokens = (): number | undefined => {
+            const own = existsSync(writers)
+              ? readdirSync(writers).find((name) => name.startsWith('engine.'))
+              : undefined;
+            if (!own) return undefined;
+            const { summary } = JSON.parse(readFileSync(resolve(writers, own), 'utf-8')) as {
+              summary: { tokensInput: number };
+            };
+            return summary.tokensInput;
+          };
+          await subagentTurn(storage, 'conv-guess', 'msg_sub_1');
+          await guessFromCwd(storage, 'conv-guess');
+          expect(await until(ownFileTokens, (tokens) => tokens === 0)).toBe(0);
+          await subagentTurn(storage, 'conv-guess', 'msg_sub_2');
+          expect(await until(ownFileTokens, (tokens) => tokens === 100_000)).toBe(100_000);
+          await subagentTurn(storage, 'conv-guess', 'msg_sub_3');
+          const ppidCrumbs = resolve(breadcrumbRoot(storage, 'claude-code'), 'session-by-ppid');
+          mkdirSync(ppidCrumbs, { recursive: true });
+          writeFileSync(resolve(ppidCrumbs, `${process.pid}.txt`), 'conv-corrected');
+          const ownStore = () => existsSync(resolve(storage, 'active-conv-corrected.pid'));
+          expect(await until(ownStore, (adopted) => adopted)).toBe(true);
+          await close();
+
+          expect(savedSession(storage, 'conv-guess')).toMatchObject({
+            tokensInput: 300_000,
+            tokensOutput: 60_000,
+            outcome: 'completed',
+          });
+        });
+      }, 60000);
+
+      it("a correction after the cap leaves the wrong guess in progress while that session's own engine runs", async () => {
+        await withCappedEngine('300', async (env, _adopt, close, pid) => {
+          const storage = env.NEW_RELIC_AI_MCP_STORAGE_PATH;
+          const store = new SessionStore({ storagePath: storage });
+          const start = Date.now() - 60_000;
+          store.writer('engine').save({
+            summary: {
+              sessionId: 'conv-guess',
+              startTime: start,
+              endTime: start + 1000,
+              tokensInput: 1000,
+              outcome: 'in progress',
+            } as unknown as FullSessionSummary,
+            retracted: false,
+          });
+          const { StdioClientTransport } =
+            await import('@modelcontextprotocol/sdk/client/stdio.js');
+          const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+          const jobDir = mkdtempSync(join(tmpdir(), 'nr-guess-owner-job-'));
+          writeFileSync(
+            resolve(jobDir, 'state.json'),
+            JSON.stringify({ linkScanPath: '/x/conv-guess.jsonl' }),
+          );
+          const owner = new Client({ name: 'owner', version: '1.0.0' });
+          await owner.connect(
+            new StdioClientTransport({
+              command: 'node',
+              args: [resolve(distDir, 'index.js'), '--stdio'],
+              env: { ...env, CLAUDE_JOB_DIR: jobDir, NR_AI_SESSION_PERSIST_INTERVAL_MS: '600000' },
+            }),
+          );
+          try {
+            const ownerLive = () => existsSync(resolve(storage, 'active-conv-guess.pid'));
+            expect(await until(ownerLive, (live) => live)).toBe(true);
+            await guessFromCwd(storage, 'conv-guess');
+            const writers = resolve(storage, 'sessions', '.writers', 'conv-guess');
+            const guessSaved = () =>
+              readdirSync(writers).some((name) => name.startsWith(`engine.${pid}.`));
+            expect(await until(guessSaved, (saved) => saved)).toBe(true);
+            const ppidCrumbs = resolve(breadcrumbRoot(storage, 'claude-code'), 'session-by-ppid');
+            mkdirSync(ppidCrumbs, { recursive: true });
+            writeFileSync(resolve(ppidCrumbs, `${process.pid}.txt`), 'conv-corrected');
+            const corrected = () => existsSync(resolve(storage, 'active-conv-corrected.pid'));
+            expect(await until(corrected, (adopted) => adopted)).toBe(true);
+
+            expect(store.loadSession('conv-guess')?.outcome).toBe('in progress');
+          } finally {
+            await owner.close();
+            rmSync(jobDir, { recursive: true, force: true });
+          }
+          await close();
+        });
+      }, 40000);
+
+      it('a correction after the cap keeps every call its wrong guess streamed while it corrects', async () => {
+        await withCappedEngine('300', async (env, _adopt, close) => {
+          const storage = env.NEW_RELIC_AI_MCP_STORAGE_PATH;
+          const buffer = resolve(storage, 'buffer-conv-guess.jsonl');
+          const written: string[] = [];
+          const call = () => {
+            const base = {
+              tool: 'Read',
+              sessionId: 'conv-guess',
+              toolUseId: `toolu_${written.length}`,
+            };
+            written.push(base.toolUseId);
+            for (const mode of ['pre', 'post'])
+              appendToHookBuffer(
+                buffer,
+                JSON.stringify({ ...base, mode, timestamp: Date.now() }) + '\n',
+              );
+          };
+          const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+          const writers = resolve(storage, 'sessions', '.writers', 'conv-guess');
+          const ownFileSaved = () =>
+            existsSync(writers) && readdirSync(writers).some((name) => name.startsWith('engine.'));
+          await guessFromCwd(storage, 'conv-guess');
+          await sleep(1000);
+          call();
+          expect(await until(ownFileSaved, (saved) => saved)).toBe(true);
+          const ppidCrumbs = resolve(breadcrumbRoot(storage, 'claude-code'), 'session-by-ppid');
+          mkdirSync(ppidCrumbs, { recursive: true });
+          const corrected = () => existsSync(resolve(storage, 'active-conv-corrected.pid'));
+          let correctedAt = 0;
+          for (let i = 0; i < 1000 && (!correctedAt || Date.now() - correctedAt < 500); i++) {
+            call();
+            if (i === 50)
+              writeFileSync(resolve(ppidCrumbs, `${process.pid}.txt`), 'conv-corrected');
+            if (!correctedAt && corrected()) correctedAt = Date.now();
+            await sleep(15);
+          }
+          await close();
+
+          const timeline = (savedSession(storage, 'conv-guess')?.timeline ?? []) as Array<{
+            toolUseId?: string;
+          }>;
+          const saved = new Set(timeline.map((entry) => entry.toolUseId));
+          const left = existsSync(buffer) ? readFileSync(buffer, 'utf-8') : '';
+          expect(written.filter((id) => !saved.has(id) && !left.includes(`"${id}"`))).toEqual([]);
         });
       }, 40000);
     });
@@ -3714,24 +3988,20 @@ describe('stdio integration', () => {
         [
           "import { appendFileSync } from 'node:fs';",
           `const { SessionStore } = await import(${JSON.stringify(storeUrl)});`,
-          'const save = SessionStore.prototype.saveSession;',
           'const writer = SessionStore.prototype.writer;',
           'let ownerSaved = false;',
           'let failedAfterOwner = false;',
           'SessionStore.prototype.writer = function (producer) {',
           '  const own = writer.call(this, producer);',
           '  return { ...own, save: (contribution) => {',
-          `    appendFileSync(${JSON.stringify(saveLog)}, contribution.summary.sessionId + '\\n');`,
-          "    if (contribution.summary.sessionId === 'real-owner-session') ownerSaved = true;",
+          '    const id = contribution.summary.sessionId;',
+          `    appendFileSync(${JSON.stringify(saveLog)}, id + '\\n');`,
+          "    if (id === 'real-owner-session') ownerSaved = true;",
+          "    if (id === 'conv-throws') throw new Error('injected save failure');",
+          "    if (id === 'conv-fails' && !failedAfterOwner)",
+          "      return (failedAfterOwner = ownerSaved), { kind: 'failed', error: 'injected' };",
           '    return own.save(contribution);',
           '  } };',
-          '};',
-          'SessionStore.prototype.saveSession = function (summary) {',
-          `  appendFileSync(${JSON.stringify(saveLog)}, summary.sessionId + '\\n');`,
-          "  if (summary.sessionId === 'conv-throws') throw new Error('injected save failure');",
-          "  if (summary.sessionId === 'conv-fails' && !failedAfterOwner)",
-          '    return (failedAfterOwner = ownerSaved), null;',
-          '  return save.call(this, summary);',
           '};',
         ].join('\n'),
       );
@@ -3756,9 +4026,10 @@ describe('stdio integration', () => {
                 .split('\n')
                 .filter((s) => s === id).length;
             const savedOnce = savesOf('conv-saved');
+            const ownerSaves = savesOf('real-owner-session');
             await until(
               () => savesOf('real-owner-session'),
-              (n) => n > 2,
+              (n) => n > ownerSaves + 1,
             );
             expect(savesOf('conv-saved')).toBe(savedOnce);
             await close();
@@ -7462,25 +7733,11 @@ describe('NrIngestManager tier wiring', () => {
 });
 
 describe('--local persisting the sessions it drains', () => {
-  it('marks a call counted only for the sessions it could save', async () => {
+  it('saves how a call ended when a later process drains the post of a pre it timed out', async () => {
     const { spawn } = await import('node:child_process');
-    const storage = mkdtempSync(join(tmpdir(), 'nr-local-counted-'));
-    const sessions = resolve(storage, 'sessions');
-    const ts = Date.now() - 2 * 60 * 60 * 1000;
-    const date = new Date(ts).toISOString().slice(0, 10);
-    for (const sessionId of ['saved-session', 'unsaved-session']) {
-      writeFileSync(
-        resolve(storage, `buffer-${sessionId}.jsonl`),
-        JSON.stringify({
-          mode: 'pre',
-          tool: 'Read',
-          timestamp: ts,
-          sessionId,
-          toolUseId: `toolu_${sessionId}`,
-        }) + '\n',
-      );
-    }
-    mkdirSync(resolve(sessions, `${date}_unsaved-session.json`), { recursive: true });
+    const storage = mkdtempSync(join(tmpdir(), 'nr-local-split-'));
+    const buffer = resolve(storage, 'buffer-split-session.jsonl');
+    const call = { tool: 'Read', timestamp: Date.now(), sessionId: 'split-session' };
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       NEW_RELIC_AI_MCP_STORAGE_PATH: storage,
@@ -7488,33 +7745,44 @@ describe('--local persisting the sessions it drains', () => {
       NR_AI_ALERTS_ENABLED: 'false',
       NR_AI_MODE: 'local',
     };
-    const child = spawn(
-      process.execPath,
-      [resolve(__dirname, '..', 'dist', 'index.js'), '--local'],
-      {
-        env,
-        stdio: ['ignore', 'ignore', 'ignore'],
-      },
-    );
-    try {
-      for (let i = 0; i < 80 && readdirSync(storage).some((f) => f.startsWith('buffer-')); i++) {
-        await new Promise((r) => setTimeout(r, 250));
+    const drainInOwnProcess = async (line: Record<string, unknown>) => {
+      appendToHookBuffer(
+        buffer,
+        JSON.stringify({ ...call, toolUseId: 'toolu_split', ...line }) + '\n',
+      );
+      const child = spawn(
+        process.execPath,
+        [resolve(__dirname, '..', 'dist', 'index.js'), '--local'],
+        {
+          env,
+          stdio: ['ignore', 'ignore', 'ignore'],
+        },
+      );
+      try {
+        for (let i = 0; i < 80 && existsSync(buffer); i++)
+          await new Promise((r) => setTimeout(r, 250));
+        const exited = new Promise((r) => child.once('exit', r));
+        child.kill('SIGTERM');
+        await exited;
+      } finally {
+        child.kill('SIGKILL');
       }
-      const exited = new Promise((r) => child.once('exit', r));
-      child.kill('SIGTERM');
-      await exited;
-      const counted = resolve(storage, 'counted');
-      expect(
-        readdirSync(counted).map((f) => [
-          f.split('.')[0],
-          readFileSync(resolve(counted, f), 'utf-8'),
-        ]),
-      ).toEqual([['saved-session', '["toolu_saved-session"]']]);
+    };
+    try {
+      await drainInOwnProcess({ mode: 'pre' });
+      await drainInOwnProcess({ mode: 'post', success: true });
+
+      const sessions = resolve(storage, 'sessions');
+      const name = readdirSync(sessions).find((f) => f.endsWith('_split-session.json'))!;
+      const saved = JSON.parse(readFileSync(resolve(sessions, name), 'utf-8'));
+      expect(saved).toMatchObject({ toolCallCount: 1, toolSuccessRate: 1 });
+      expect(saved.timeline).toEqual([
+        expect.objectContaining({ toolUseId: 'toolu_split', success: true }),
+      ]);
     } finally {
-      child.kill('SIGKILL');
       rmSync(storage, { recursive: true, force: true });
     }
-  }, 30000);
+  }, 40000);
 
   it('feeds its trackers every session it drains, since it owns none', async () => {
     const { spawn } = await import('node:child_process');
