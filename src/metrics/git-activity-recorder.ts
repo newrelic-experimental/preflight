@@ -7,12 +7,11 @@ import { ActivityStore } from './git-activity-store.js';
 import {
   cdSegmentTarget,
   classifyGitSegments,
-  ghPrMergeTogglesAuto,
+  ghPrStepHappened,
   ghPrUrlRepo,
   PR_STATE_AFTER,
   processGhCommand,
   segmentAssignsGhRepo,
-  segmentSuccessFollowsCommand,
   type GitEvent,
 } from './git-event-classifier.js';
 import { UNATTRIBUTED_WORKSPACE_KEY, WorktreeIdentityResolver } from './git-workspace-identity.js';
@@ -139,7 +138,6 @@ export class GitActivityRecorder {
     // Classify on the command *minus* any inline script bodies: a heredoc
     // that merely mentions git/gh words is not a git or PR operation.
     const reading = readShell(rawCommand);
-    const heredocsUncertain = reading.unclosed || reading.readingsDiffer;
     const { segments } = reading;
 
     // Track GitHub CLI PR commands. Each segment is checked on its own — a
@@ -151,29 +149,8 @@ export class GitActivityRecorder {
     for (let i = 0; i < segments.length; i++) {
       const segment = segments[i].trim();
       const parsed = ghEvents[i];
-      if (!parsed) continue;
-      // A failed `gh pr create`, `merge`, `close` or `reopen` changed
-      // nothing, so it doesn't count; nor does a merge that only toggles
-      // auto-merge, or a merge, close or reopen whose outcome the command's
-      // exit status doesn't show (`gh pr close 5 | tail`, or a Bash call run
-      // in the background, which reports success as soon as it starts). A
-      // heredoc that never closed hid the rest of the command, and a `<<`
-      // whose reading depends on quotes may have, so what follows it is
-      // unknown. Every other verb stays real even on failure: `gh pr checks`
-      // exits non-zero when checks are failing, and that's still a genuine
-      // checks view.
+      if (!parsed || !ghPrStepHappened(parsed, reading, i, record)) continue;
       const state = PR_STATE_AFTER[parsed.action];
-      if (state !== undefined && record.success === false) continue;
-      if (
-        state !== undefined &&
-        parsed.action !== 'create' &&
-        (record.runInBackground === true ||
-          heredocsUncertain ||
-          (parsed.action === 'merge' && ghPrMergeTogglesAuto(segment)) ||
-          !segmentSuccessFollowsCommand(reading, i))
-      ) {
-        continue;
-      }
       // The activity is keyed to the cwd's repo, so a number that may belong
       // to another repo is dropped. `gh pr create` takes no number; the one
       // it opened comes from its output.

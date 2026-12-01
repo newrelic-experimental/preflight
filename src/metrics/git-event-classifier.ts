@@ -324,7 +324,7 @@ export function ghPrUrlRepo(segment: string): string | null {
 const GH_PR_AUTO_MERGE_RE = /(?:^|\s)--(?:auto|disable-auto)(?=[\s=]|$)/;
 
 /** True when a `gh pr merge` segment only enables or disables auto-merge. */
-export function ghPrMergeTogglesAuto(segment: string): boolean {
+function ghPrMergeTogglesAuto(segment: string): boolean {
   return GH_PR_AUTO_MERGE_RE.test(segment);
 }
 
@@ -357,7 +357,7 @@ export function segmentRunsNoCommand(segment: string): boolean {
  * or misread, and the merge doesn't count. A chain whose quotes or groups
  * did not balance shows none of this.
  */
-export function segmentSuccessFollowsCommand(chain: ShellChain, index: number): boolean {
+function segmentSuccessFollowsCommand(chain: ShellChain, index: number): boolean {
   const { segments, operators } = chain;
   if (!chain.balanced) return false;
   let lastRun = operators.length;
@@ -388,6 +388,35 @@ export function segmentSuccessFollowsCommand(chain: ShellChain, index: number): 
     while (pipelineStart > 0 && operators[pipelineStart - 1] === '|') pipelineStart--;
     return pipelineStart === 0 || operators[pipelineStart - 1] !== '||';
   });
+}
+
+/**
+ * True when the `gh pr` step segment `index` of a command denotes happened.
+ * A failed create, merge, close or reopen changed nothing; nor did a merge
+ * that only toggles auto-merge. A merge, close or reopen whose outcome the
+ * command's exit status doesn't show (`gh pr close 5 | tail`, or a Bash call
+ * run in the background, which reports success as soon as it starts) may not
+ * have happened. A heredoc that never closed hid the rest of the command, and
+ * a `<<` whose reading depends on quotes may have, so what follows it is
+ * unknown. Every other verb stays real even on failure: `gh pr checks` exits
+ * non-zero when checks are failing, and that's still a genuine checks view.
+ */
+export function ghPrStepHappened(
+  event: PrEvent,
+  reading: ShellReading,
+  index: number,
+  record: ToolCallRecord,
+): boolean {
+  if (PR_STATE_AFTER[event.action] === undefined) return true;
+  if (record.success === false) return false;
+  if (event.action === 'create') return true;
+  return !(
+    record.runInBackground === true ||
+    reading.unclosed ||
+    reading.readingsDiffer ||
+    (event.action === 'merge' && ghPrMergeTogglesAuto(reading.segments[index])) ||
+    !segmentSuccessFollowsCommand(reading, index)
+  );
 }
 
 // `cd [dir]` or `pushd [dir]` opening a segment, including as the first

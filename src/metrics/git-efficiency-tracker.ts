@@ -2,6 +2,7 @@ import type { MetricAggregator } from '../core/index.js';
 import type { ReplayTimelineEntry, ToolCallRecord } from '../storage/types.js';
 import {
   classifyGitSegments,
+  ghPrStepHappened,
   isAmendCommit,
   isCountedCommit,
   isCountedPush,
@@ -322,14 +323,10 @@ export class GitEfficiencyTracker {
     // create --fill`) is still detected. `processGhCommand`'s own anchoring
     // is what skips "gh" text inside a git argument, e.g. `git commit -m "gh
     // pr create note"` — that segment doesn't START with `gh pr ...`.
-    for (const segment of reading.segments) {
+    reading.segments.forEach((segment, i) => {
       const prEvent = processGhCommand(segment.trim(), record.timestamp);
-      if (!prEvent) continue;
-      // A failed `gh pr create` made no PR — see git-activity-recorder.ts's
-      // matching gate for the full rationale.
-      if (prEvent.action === 'create' && record.success === false) continue;
-      this.prEvents.push(prEvent);
-    }
+      if (prEvent && ghPrStepHappened(prEvent, reading, i, record)) this.prEvents.push(prEvent);
+    });
 
     const resolveRepo = (dir: string | null): string | null => this.repoResolver.resolve(dir);
     for (const { segment, event } of classifyGitSegments(reading, record, resolveRepo)) {
@@ -493,6 +490,7 @@ export class GitEfficiencyTracker {
         isBuildCommand: entry.isBuildCommand,
         createdPrNumber: entry.createdPrNumber,
         mcpPrNumber: entry.mcpPrNumber,
+        runInBackground: entry.runInBackground,
       };
       this.recordToolCall(syntheticRecord);
     }

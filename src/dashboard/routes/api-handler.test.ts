@@ -39,7 +39,10 @@ import type { ToolCallRecord } from '../../storage/types.js';
 import type { SessionTracker } from '../../metrics/session-tracker.js';
 import type { FullSessionSummary } from '../../storage/session-store.js';
 import type { GitWorkspaceReport } from '../../metrics/git-workspace-report.js';
-import type { GitWorkspaceReportWithWindow } from '../../metrics/git-workspace-reporter.js';
+import {
+  GitWorkspaceReporter,
+  type GitWorkspaceReportWithWindow,
+} from '../../metrics/git-workspace-reporter.js';
 
 jest.mock('../../install/diagnostics.js', () => ({
   runDiagnostics: jest.fn(async () => [
@@ -9377,6 +9380,45 @@ describe('api-handler GET /api/git-efficiency', () => {
     expect(reportArgs[1].historical).toEqual(reportArgs[0].historical);
     const gitRecord = reportArgs[0].historical!.find((r) => r.kind === 'git');
     expect(gitRecord?.kind === 'git' && gitRecord.gitEvent.command).toBe('git commit -m "first"');
+  });
+
+  it('lists in PR activity only the closes, reopens and merges that happened', async () => {
+    const reporter = new GitWorkspaceReporter();
+    const now = Date.now();
+    const steps: [string, Partial<ToolCallRecord>][] = [
+      ['gh pr close 5', { success: false }],
+      ['gh pr merge 6', { success: false }],
+      ['gh pr close 7 | tail', {}],
+      ['gh pr close 8', {}],
+      ['gh pr reopen 8', {}],
+      ['gh pr merge 9', {}],
+    ];
+    steps.forEach(([command, extra], i) => {
+      reporter.recordToolCall({
+        id: `r-${i}`,
+        sessionId: 's-1',
+        toolName: 'Bash',
+        toolUseId: `tu-${i}`,
+        timestamp: now - 60_000 + i,
+        durationMs: 1,
+        success: true,
+        command,
+        cwd: os.tmpdir(),
+        ...extra,
+      });
+    });
+    const handler = createApiHandler({ gitWorkspaceReporter: reporter });
+    const { res, status, body } = fakeRes();
+    await handler({ method: 'GET', url: '/api/git-efficiency' } as IncomingMessage, res);
+
+    expect(status()).toBe(200);
+    const { prMetrics } = (JSON.parse(body()) as GitWorkspaceReportWithWindow).metrics;
+    expect(prMetrics.prActivity.map((e) => `${e.action} ${e.prNumber}`)).toEqual([
+      'close 8',
+      'reopen 8',
+      'merge 9',
+    ]);
+    expect(prMetrics.merged).toBe(1);
   });
 });
 
