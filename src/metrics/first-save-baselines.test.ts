@@ -1,7 +1,21 @@
 import { describe, it, expect } from '@jest/globals';
-import { FirstSaveBaselines, costSeedOf, toolCallSeedOf } from './first-save-baselines.js';
-import type { FullSessionSummary } from '../storage/session-store.js';
+import {
+  FirstSaveBaselines,
+  costSeedOf,
+  seedSavedRollups,
+  toolCallSeedOf,
+} from './first-save-baselines.js';
+import {
+  buildContribution,
+  costFieldsOfLedger,
+  type FullSessionSummary,
+} from '../storage/session-store.js';
+import { localDateKey } from '../lib/date.js';
+import { UsageLedger } from './usage-ledger.js';
+import { CostTracker } from './cost-tracker.js';
+import { ModelUsageTracker } from './model-usage-tracker.js';
 import { ZERO_QUALITY_PROXY_COUNTS } from './quality-proxy-tracker.js';
+import { SessionTracker } from './session-tracker.js';
 
 function makeSummary(overrides?: Partial<FullSessionSummary>): FullSessionSummary {
   const now = Date.now();
@@ -119,19 +133,45 @@ describe('FirstSaveBaselines', () => {
   it('reports the file before its own first save, and nothing before any own save', () => {
     const baselines = new FirstSaveBaselines();
     baselines.recordSave({ sessionId: 'sess-a', previous: beforeSave, ownSession: false });
-    expect(baselines.costFileBeforeOwnSave('sess-a')).toBeUndefined();
+    expect(baselines.costSeedFile('sess-a')).toBeUndefined();
 
     baselines.recordSave({ sessionId: 'sess-a', previous: current, ownSession: true });
     baselines.recordSave({ sessionId: 'sess-a', previous: beforeSave, ownSession: true });
-    expect(baselines.costFileBeforeOwnSave('sess-a')).toBe(current);
+    expect(baselines.costSeedFile('sess-a')).toBe(current);
 
     baselines.take('sess-a', () => current);
-    expect(baselines.costFileBeforeOwnSave('sess-a')).toBeUndefined();
+    expect(baselines.costSeedFile('sess-a')).toBeUndefined();
+  });
+
+  it('seeds cost from before any save once its cost trackers count the rollups', () => {
+    const baselines = new FirstSaveBaselines();
+    const afterRollup = makeSummary({ toolCallCount: 4, estimatedCostUsd: 0.9 });
+    baselines.recordSave({ sessionId: 'sess-a', previous: beforeSave, ownSession: false });
+    baselines.recordSave({ sessionId: 'sess-a', previous: afterRollup, ownSession: true });
+    baselines.countRollupCost('sess-a');
+
+    expect(baselines.costSeedFile('sess-a')).toBe(beforeSave);
+    expect(baselines.take('sess-a', () => current)).toEqual({
+      toolCalls: toolCallSeedOf(beforeSave),
+      cost: costSeedOf(beforeSave),
+    });
+  });
+
+  it('seeds cost from the current file when its cost trackers count rollups it never saved', () => {
+    const baselines = new FirstSaveBaselines();
+    baselines.countRollupCost('sess-a');
+
+    expect(baselines.costSeedFile('sess-a')).toBeUndefined();
+    expect(baselines.take('sess-a', () => current).cost).toEqual(costSeedOf(current));
   });
 
   it('forgets a session once taken', () => {
     const baselines = new FirstSaveBaselines();
     baselines.recordSave({ sessionId: 'sess-a', previous: beforeSave, ownSession: true });
+    baselines.countRollupCost('sess-a');
+    baselines.take('sess-a', () => current);
+    baselines.recordSave({ sessionId: 'sess-a', previous: beforeSave, ownSession: false });
+    expect(baselines.costSeedFile('sess-a')).toBeUndefined();
     baselines.take('sess-a', () => current);
 
     expect(baselines.take('sess-a', () => current)).toEqual({
@@ -160,5 +200,96 @@ describe('toolCallSeedOf', () => {
 
     expect(toolCallSeedOf(scored).efficiency).toEqual({ score: 60, components, sampleCount: 3 });
     expect(toolCallSeedOf({ ...scored, efficiencyScoreSampleCount: 0 }).efficiency).toBeNull();
+  });
+});
+
+describe('toolCallSeedOf', () => {
+  it('lets a tracker skip a saved Bash call it already counted', () => {
+    const tracker = new SessionTracker('sess-a');
+    tracker.recordToolCall({
+      id: 'rec-bash',
+      sessionId: 'sess-a',
+      toolName: 'Bash',
+      toolUseId: 'toolu_bash',
+      timestamp: 1000,
+      durationMs: 5,
+      success: true,
+    });
+    const saved = makeSummary({
+      toolCallCount: 1,
+      bashCommandCount: 1,
+      timeline: [
+        {
+          timestamp: 1000,
+          toolUseId: 'toolu_bash',
+          toolName: 'Bash',
+          durationMs: 5,
+          success: true,
+        },
+      ],
+    });
+
+    tracker.seedFromPersisted(toolCallSeedOf(saved).sessionTracker);
+
+    const metrics = tracker.getMetrics();
+    expect(metrics.toolCallCount).toBe(1);
+    expect(metrics.bashCommandsRun).toBe(1);
+  });
+});
+
+describe('seedSavedRollups', () => {
+  const MODEL = 'claude-sonnet-4-6';
+  // A rollup this process saved carries the ledger of the calls it drained.
+  const rollupLedger = new UsageLedger();
+  rollupLedger.insert({
+    id: 'msg_rollup',
+    provisional: false,
+    replaces: true,
+    ts: Date.now() - 1000,
+    day: localDateKey(Date.now() - 1000),
+    model: MODEL,
+    inputTokens: 100_000,
+    outputTokens: 0,
+    thinkingTokens: 0,
+    cacheReadTokens: 0,
+    cacheCreationTokens: 0,
+    costUsd: 0.6,
+    cacheSavingsUsd: 0,
+  });
+  const rollup = makeSummary({
+    ...costFieldsOfLedger(rollupLedger, false),
+    modelBreakdown: {
+      [MODEL]: {
+        requestCount: 1,
+        totalInputTokens: 100_000,
+        totalOutputTokens: 0,
+        totalCostUsd: 0.6,
+        totalCacheReadTokens: 0,
+        totalCacheCreationTokens: 0,
+        totalThinkingTokens: 0,
+      },
+    },
+  });
+
+  it('shows a rollup this process drained and saved, but leaves it out of its own contribution', () => {
+    const sessionTracker = new SessionTracker('sess-a');
+    const costTracker = new CostTracker(sessionTracker);
+    const modelUsageTracker = new ModelUsageTracker();
+    const other = costSeedOf(makeSummary({ estimatedCostUsd: 2, tokensInput: 9_000 }));
+    costTracker.seedFromPersisted(other.costTracker);
+
+    seedSavedRollups([rollup], costTracker, modelUsageTracker);
+    const own = buildContribution({
+      sessionTracker,
+      costTracker,
+      modelUsageTracker,
+      developer: 'alice',
+    }).summary;
+
+    expect(own.estimatedCostUsd).toBeNull();
+    expect(own.tokensInput).toBe(0);
+    expect(own.modelBreakdown).toEqual({});
+    expect(costTracker.getMetrics().sessionTotalCostUsd).toBeCloseTo(2.6, 9);
+    expect(modelUsageTracker.getRawBreakdown()[MODEL]).toMatchObject({ requestCount: 1 });
   });
 });

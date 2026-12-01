@@ -7,33 +7,46 @@
  * extracts key fields, and appends a single JSONL line to the buffer file.
  *
  * Design constraints:
- *   - <5ms execution budget — must never slow Claude Code
- *   - No heavy imports (no shared package, no commander, no zod)
+ *   - ~5ms in-process execution budget — must never slow Claude Code
+ *   - No heavy imports (no core imports, no commander, no zod)
  *   - All errors caught silently — always exits 0
  *   - Config via env vars only (no file reads for config)
  */
 
-import { readFileSync, writeFileSync, mkdirSync, existsSync, utimesSync } from 'node:fs';
-import { resolve, dirname } from 'node:path';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, statSync, utimesSync } from 'node:fs';
+import { resolve, dirname, isAbsolute } from 'node:path';
 import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
-import { redactSecrets } from '../redaction-patterns.js';
+import { cutAtWord, redactSecrets, SECRET_KEY } from '../redaction-patterns.js';
 import { resolveRecordContent } from '../record-content-gate.js';
-import {
-  CLAUDE_CODE_ENV_SIGNALS,
-  CLAUDE_CODE_PLATFORM_NAME,
-} from '../platforms/claude-code-adapter.js';
+import { CLAUDE_CODE_PLATFORM_NAME } from '../platforms/claude-code-adapter.js';
 import { hookEventFromArg } from '../hook-subcommands.js';
-import { breadcrumbRoot, breadcrumbWriter } from './session-breadcrumbs.js';
-import { appendToHookBuffer } from '../storage/hook-buffer.js';
+import { canonicalPlatformName, ENGINE_ENV_KEYS } from '../platforms/platform-names.js';
+import { UNATTRIBUTED_BREADCRUMB_WRITER } from '../platforms/types.js';
+import {
+  claimReport,
+  hookSelfReportLine,
+  isMcpErrorResult,
+  releaseReport,
+  SESSION_ID_RE,
+  type HookReportCall,
+} from './self-report.js';
+import { breadcrumbRoot, breadcrumbWriter, isClaudeCodeHook } from './session-breadcrumbs.js';
+import { appendToHookBuffer, LineWrittenError } from '../storage/hook-buffer.js';
 import { mcpPrToolAction } from '../metrics/mcp-pr-tools.js';
+import { classifyBash } from './bash-classifier.js';
+import { parsePrRepo } from '../metrics/pr-ref.js';
+import { mintToolUseId, takeMintedToolUseId } from './minted-tool-use-ids.js';
 
 // ---------------------------------------------------------------------------
 // Lightweight config (env vars only — no file reads)
 // ---------------------------------------------------------------------------
 
-const SESSION_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 const DEFAULT_STORAGE_DIR = resolve(homedir(), '.newrelic-preflight');
+
+function getStorageDir(): string {
+  return process.env.NEW_RELIC_AI_MCP_STORAGE_PATH ?? DEFAULT_STORAGE_DIR;
+}
 
 /**
  * Resolve the per-session buffer path. Validates sessionId against
@@ -49,14 +62,14 @@ function getBufferPath(sessionId?: string): string {
   if (process.env.NEW_RELIC_AI_MCP_BUFFER_PATH !== undefined) {
     return process.env.NEW_RELIC_AI_MCP_BUFFER_PATH;
   }
-  const storageDir = process.env.NEW_RELIC_AI_MCP_STORAGE_PATH ?? DEFAULT_STORAGE_DIR;
+  const storageDir = getStorageDir();
   const safeId =
     typeof sessionId === 'string' && SESSION_ID_RE.test(sessionId) ? sessionId : 'unknown';
   return resolve(storageDir, `buffer-${safeId}.jsonl`);
 }
 
 // Cache only the file-read result to avoid repeated disk I/O on the hot path
-// (<5ms budget per hook invocation) while keeping the env-var check dynamic
+// (~5ms budget per hook invocation) while keeping the env-var check dynamic
 // so runtime changes in tests (and future dynamic config) are respected.
 // This also eliminates the TOCTOU window between existsSync and readFileSync.
 const HIGH_SECURITY_FROM_FILE: boolean = (() => {
@@ -87,24 +100,52 @@ function getRecordContent(): boolean {
   );
 }
 
-function getMaxContentLength(): number {
+const DEFAULT_MAX_CONTENT_LENGTH = 10_240;
+const MIN_MAX_CONTENT_LENGTH = 256;
+const MAX_MAX_CONTENT_LENGTH = 1_048_576;
+
+// Clamps like envInt in src/config.ts. Not imported: config.ts pulls zod and the
+// config loader into the plugin bundle.
+export function getMaxContentLength(): number {
   const val = process.env.NEW_RELIC_AI_MCP_MAX_CONTENT_LENGTH;
-  if (val === undefined) return 10_240;
+  if (val === undefined) return DEFAULT_MAX_CONTENT_LENGTH;
   const parsed = parseInt(val, 10);
-  return Number.isNaN(parsed) ? 10_240 : parsed;
+  if (Number.isNaN(parsed)) return DEFAULT_MAX_CONTENT_LENGTH;
+  if (parsed < MIN_MAX_CONTENT_LENGTH) return MIN_MAX_CONTENT_LENGTH;
+  if (parsed > MAX_MAX_CONTENT_LENGTH) return MAX_MAX_CONTENT_LENGTH;
+  return parsed;
 }
+
+// These event names exist on only one platform, so the event itself names it.
+const HOOK_EVENT_PLATFORM: Readonly<Record<string, string>> = {
+  beforeshellexecution: 'cursor',
+  aftershellexecution: 'cursor',
+  beforemcpexecution: 'cursor',
+  aftermcpexecution: 'cursor',
+  beforereadfile: 'cursor',
+  afterfileedit: 'cursor',
+  pre_read_code: 'windsurf',
+  post_read_code: 'windsurf',
+  pre_write_code: 'windsurf',
+  post_write_code: 'windsurf',
+  pre_run_command: 'windsurf',
+  post_run_command: 'windsurf',
+  pre_mcp_tool_use: 'windsurf',
+  post_mcp_tool_use: 'windsurf',
+};
 
 /**
  * Ambient stamping is deliberately limited to Claude Code, the only platform
  * whose hook-process env signal is verified; other platforms stamp via
  * explicit MCP_CLIENT in their generated hook commands.
  */
-function detectStampPlatform(): string | undefined {
-  const explicit = process.env.MCP_CLIENT ?? process.env.NEW_RELIC_AI_PLATFORM;
-  if (explicit) return explicit;
-  return CLAUDE_CODE_ENV_SIGNALS.some((key) => process.env[key] !== undefined)
-    ? CLAUDE_CODE_PLATFORM_NAME
-    : undefined;
+function detectStampPlatform(sessionId: unknown): string | undefined {
+  for (const key of ENGINE_ENV_KEYS) {
+    const name = canonicalPlatformName(process.env[key]);
+    if (name !== undefined) return name;
+  }
+  if (isClaudeCodeHook(process.env, sessionId)) return CLAUDE_CODE_PLATFORM_NAME;
+  return (process.env.MCP_CLIENT ?? process.env.NEW_RELIC_AI_PLATFORM) || undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -113,13 +154,25 @@ function detectStampPlatform(): string | undefined {
 
 const MAX_REDACT_BYTES = 1_048_576; // 1 MB
 
+// The classifier backtracks quadratically on long single-line commands, so the
+// hook only classifies a command up to this length. A longer one carries no
+// flags and the processor classifies its stored text, as it did before.
+const MAX_CLASSIFY_CHARS = 16_384;
+
+function bashCommandInput(command: string): Record<string, unknown> {
+  if (command.length > MAX_CLASSIFY_CHARS) return { command: redact(command) };
+  const { isDestructive, isNetwork } = classifyBash(command);
+  return { command: redact(command), bashDestructive: isDestructive, bashNetwork: isNetwork };
+}
+
 function redact(value: string): string {
   // Truncate by byte count, not character count — 4-byte emoji chars would otherwise
   // allow up to 4 MB of content through the regex pass.
   let result = value;
   if (Buffer.byteLength(value, 'utf8') > MAX_REDACT_BYTES) {
     const buf = Buffer.from(value, 'utf8').subarray(0, MAX_REDACT_BYTES);
-    result = buf.toString('utf8').replace(/�$/, ''); // drop any partial surrogate at cut point
+    const kept = buf.toString('utf8').replace(/�$/, ''); // drop any partial surrogate at cut point
+    result = cutAtWord(value, kept.length);
   }
   return redactSecrets(result);
 }
@@ -143,9 +196,141 @@ function sizeOf(value: unknown): number {
   }
 }
 
+/**
+ * The size on disk of a file that a hook names without sending its content.
+ * One stat, never a read; a relative, missing, unreadable or non-regular path
+ * counts as 0.
+ */
+function fileSizeOf(path: unknown): number {
+  if (typeof path !== 'string' || !isAbsolute(path)) return 0;
+  try {
+    const stats = statSync(path, { throwIfNoEntry: false });
+    return stats?.isFile() ? stats.size : 0;
+  } catch {
+    return 0;
+  }
+}
+
+const TRUNCATED = '...[truncated]';
+
 function truncate(value: string, maxLen: number): string {
   if (value.length <= maxLen) return value;
-  return value.slice(0, maxLen) + '...[truncated]';
+  return value.slice(0, maxLen) + TRUNCATED;
+}
+
+// Redacts each string, keys included, before JSON encoding, so an escape the encoding adds
+// (\n, \u001b, \") cannot hide a secret from the pass, and before the cap, so the cut cannot shorten
+// a secret below its pattern. A string is stored as itself and any other value as its JSON. Strings
+// that start past the cap are replaced unread by the truncation marker; redaction can shorten what
+// comes before them, so the marker can land inside the cap. Each string costs at least its length
+// plus its two quotes. Values and keys each count toward their own cap, because serialization visits
+// each kind in order. Keys that redact to the same text are numbered so no entry is dropped.
+function recordedContent(value: unknown, maxLen: number): string {
+  const budget = () => {
+    let left = maxLen;
+    return {
+      left: () => left,
+      redact: (text: string): string => {
+        const kept = left > 0 ? redact(text) : TRUNCATED;
+        left -= text.length + 2;
+        return kept;
+      },
+    };
+  };
+  const values = budget();
+  const names = budget();
+  const content =
+    typeof value === 'string'
+      ? values.redact(value)
+      : JSON.stringify(value, (_key, v: unknown) => {
+          if (typeof v === 'string') return values.redact(v);
+          if (v === null || typeof v !== 'object') return v;
+          if (Array.isArray(v)) {
+            return isPair(v) ? [v[0], hideNamed(v[1])] : hideArgs(v, values.left());
+          }
+          const pair = Object.entries(v).some(([k, x]) => PAIR_NAME.test(k) && namesSecret(x));
+          const keys = new Set<string>();
+          return Object.fromEntries(
+            Object.entries(v).map(([k, x]) => {
+              const base = names.redact(k);
+              let key = base;
+              for (let n = 2; keys.has(key); n++) key = `${base} (${n})`;
+              keys.add(key);
+              const named = namesSecret(k) || (pair && PAIR_VALUE.test(k));
+              return [key, named ? hideNamed(x) : x];
+            }),
+          );
+        });
+  return truncate(content, maxLen);
+}
+
+const REDACTED = '[REDACTED]';
+const isScalar = (x: unknown): x is string | number =>
+  typeof x === 'string' || typeof x === 'number';
+
+// A value is named by a secret when its key names one, when it is the value of a name/value or
+// key/value pair whose name does, or when it is second in a two-element [name, value] array.
+const namesSecret = (x: unknown): boolean => typeof x === 'string' && SECRET_KEY.test(x);
+const PAIR_NAME = /^(?:name|key)$/i;
+const PAIR_VALUE = /^value$/i;
+// An array that starts with a flag is a command, which hideArgs reads.
+const isPair = (v: unknown[]): boolean =>
+  v.length === 2 && namesSecret(v[0]) && !String(v[0]).startsWith('-');
+
+const hideAll = (x: unknown): unknown => {
+  if (isScalar(x)) return REDACTED;
+  if (Array.isArray(x)) return x.map(hideAll);
+  if (x === null || typeof x !== 'object') return x;
+  return Object.fromEntries(Object.entries(x).map(([k, e]) => [k, hideAll(e)]));
+};
+
+// An object named by a secret is walked as usual, because a structured value such as an OAuth
+// token response holds fields that are not secret. An array hides every string and number in it.
+const hideNamed = (x: unknown): unknown =>
+  x !== null && typeof x === 'object' && !Array.isArray(x) ? x : hideAll(x);
+
+const SHELL_SPECIAL = /[\s"'\\$;|&()<>`#]/;
+
+const shellWord = (arg: string): string =>
+  arg !== '' && !SHELL_SPECIAL.test(arg) ? arg : `'${arg.replaceAll("'", `'\\''`)}'`;
+
+// Redacting every prefix of the command is quadratic, so past this many prefix characters the
+// remaining words are hidden unread.
+const MAX_ARG_PROBE_CHARS = 262_144;
+
+// A flag and its value can be separate strings, as in ["curl", "-u", "me:pw"].
+function hideArgs(value: unknown[], room: number): unknown[] {
+  const strings = value.flatMap((arg) => (isScalar(arg) ? [String(arg)] : []));
+  if (strings.length < value.length) return value;
+  // Strings that start past the cap are stored as the truncation marker, so they are not read.
+  let count = 0;
+  for (let left = room; count < strings.length && left > 0; count++) {
+    if (typeof value[count] === 'string') left -= strings[count].length + 2;
+  }
+  const args = strings.slice(0, count);
+  const words = args.map(shellWord);
+  const command = words.join(' ');
+  const hidden = redact(command);
+  if (hidden === command) return value;
+  const alone = args.map((arg) => shellWord(redact(arg)));
+  // A word is matched whole, so a value that ends like [REDACTED] is not taken for the marker.
+  let first = 0;
+  for (let at = 0; hidden.startsWith(`${alone[first]} `, at); first++) {
+    at += alone[first].length + 1;
+  }
+  let last = args.length - 1;
+  for (let at = hidden.length; last > first && hidden.endsWith(` ${alone[last]}`, at); last--) {
+    at -= alone[last].length + 1;
+  }
+  let [end, probed] = [-1, 0];
+  return value.map((arg, j) => {
+    if (j >= args.length) return arg;
+    end += 1 + words[j].length;
+    if (j === 0 || j < first || j > last) return arg;
+    probed += end;
+    if (probed > MAX_ARG_PROBE_CHARS) return REDACTED;
+    return redact(command.slice(0, end)).endsWith(` ${alone[j]}`) ? arg : REDACTED;
+  });
 }
 
 function countLines(text: string): number {
@@ -179,7 +364,7 @@ function hasStringText(block: unknown): block is { text: string } {
 //
 // Hot-path: every PreToolUse / PostToolUse hook runs this. The
 // existsSync + content-equality short-circuit makes the steady state a single
-// stat() and one read per breadcrumb — well under the <5ms budget.
+// stat() and one read per breadcrumb — well under the ~5ms budget.
 // ---------------------------------------------------------------------------
 
 /**
@@ -229,17 +414,53 @@ export function getLinuxAncestorPids(startPpid: number, maxDepth = 5): number[] 
   return pids;
 }
 
-let _breadcrumbWriteFailed = false;
+function touch(path: string): void {
+  const now = new Date();
+  try {
+    utimesSync(path, now, now);
+  } catch {}
+}
 
-function writePpidBreadcrumb(sessionId: string, root: string): void {
+/**
+ * Files `sessionId` at `dir/name`. An unchanged breadcrumb is only touched, not
+ * rewritten: resolveFromBreadcrumb() (session-resolver.ts) rejects a
+ * breadcrumb older than the reading process's own start time, so an
+ * actively-hooked session's breadcrumb must keep looking fresh across an MCP
+ * server restart (same ppid, same session_id, content unchanged) or that
+ * restart would permanently lose ppid-based resolution for the rest of the
+ * session. A breadcrumb from a session that's over stops getting touched, so
+ * it still goes stale and gets rejected as intended. The directory is created
+ * only when the write finds it missing.
+ */
+function writeOrTouch(dir: string, name: string, sessionId: string): void {
+  const path = resolve(dir, name);
+  let current: string | undefined;
+  try {
+    current = readFileSync(path, 'utf-8').trim();
+  } catch {}
+  if (current === sessionId) {
+    touch(path);
+    return;
+  }
+  try {
+    writeFileSync(path, sessionId, { mode: 0o600 });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(path, sessionId, { mode: 0o600 });
+  }
+}
+
+function breadcrumbRoots(root: string, legacyRoot?: string): string[] {
+  return legacyRoot === undefined ? [root] : [root, legacyRoot];
+}
+
+function writePpidBreadcrumb(sessionId: string, root: string, legacyRoot?: string): void {
   if (!SESSION_ID_RE.test(sessionId)) return;
   const ppid = process.ppid;
   if (typeof ppid !== 'number' || ppid <= 0) return;
 
   try {
-    const breadcrumbDir = resolve(root, 'session-by-ppid');
-    mkdirSync(breadcrumbDir, { recursive: true, mode: 0o700 });
-
     // Walk ancestor PIDs. On Linux this includes any intermediate shell
     // processes interposed by the hook runner. On macOS/Windows the array
     // has exactly one element (process.ppid) — identical to before.
@@ -248,90 +469,67 @@ function writePpidBreadcrumb(sessionId: string, root: string): void {
     // sessions sharing a common ancestor PID may overwrite each other there.
     const pids = getLinuxAncestorPids(ppid);
 
-    let wroteAny = false;
-    for (const pid of pids) {
-      const breadcrumbPath = resolve(breadcrumbDir, `${pid}.txt`);
-      // Short-circuit: no content rewrite needed if it already matches, but
-      // still touch mtime — resolveFromBreadcrumb() (session-resolver.ts)
-      // rejects a breadcrumb older than the reading process's own start
-      // time, so an actively-hooked session's breadcrumb must keep looking
-      // fresh across an MCP server restart (same ppid, same session_id,
-      // content genuinely unchanged) or that restart would permanently lose
-      // ppid-based resolution for the rest of the session. A breadcrumb from
-      // a session that's actually over stops getting touched here (nothing
-      // calls this with its old ppid+session_id again), so it still goes
-      // stale and gets rejected exactly as intended.
-      if (existsSync(breadcrumbPath)) {
-        try {
-          if (readFileSync(breadcrumbPath, 'utf-8').trim() === sessionId) {
-            const now = new Date();
-            try {
-              utimesSync(breadcrumbPath, now, now);
-            } catch {
-              // Best-effort — an unwritable mtime doesn't block the session.
-            }
-            wroteAny = true;
-            continue;
-          }
-        } catch {
-          // Fall through to rewrite if the read failed.
-        }
+    for (const dir of breadcrumbRoots(root, legacyRoot)) {
+      for (const pid of pids) {
+        writeOrTouch(resolve(dir, 'session-by-ppid'), `${pid}.txt`, sessionId);
       }
-      writeFileSync(breadcrumbPath, sessionId, { mode: 0o600 });
-      wroteAny = true;
     }
-
-    if (wroteAny) _breadcrumbWriteFailed = false;
   } catch (err) {
-    if (!_breadcrumbWriteFailed) {
-      process.stderr.write(
-        `[preflight-collector] Warning: cannot write PPID breadcrumb: ${String(err)}\n`,
-      );
-      _breadcrumbWriteFailed = true;
-    }
+    process.stderr.write(
+      `[preflight-collector] Warning: cannot write PPID breadcrumb: ${String(err)}\n`,
+    );
   }
 }
 
-let _cwdBreadcrumbWriteFailed = false;
+function writeSessionIdBreadcrumb(sessionId: string, root: string): void {
+  if (!SESSION_ID_RE.test(sessionId)) return;
+  try {
+    writeOrTouch(resolve(root, 'session-by-id'), `${sessionId}.txt`, sessionId);
+  } catch {}
+}
 
-function writeCwdBreadcrumb(sessionId: string, cwd: string | undefined, root: string): void {
+function writeCwdBreadcrumb(
+  sessionId: string,
+  cwd: string | undefined,
+  root: string,
+  legacyRoot?: string,
+): void {
   if (!SESSION_ID_RE.test(sessionId)) return;
   if (typeof cwd !== 'string' || cwd.length === 0) return;
 
+  // Same sanitization scheme as getTranscriptPath() above, so the MCP
+  // server's resolveFromCwd() can derive an identical filename from its
+  // own process.cwd() without any shared state beyond this convention.
+  // Colons are also stripped (unlike getTranscriptPath) — a Windows drive
+  // letter like "C:" left in the filename gets misinterpreted by
+  // path.resolve() on win32 as a drive-relative path component rather than
+  // a literal character, which can write/read outside this storage dir.
+  const sanitizedCwd = cwd.replace(/[\\/:]/g, '-');
+
   try {
-    const breadcrumbDir = resolve(root, 'session-by-cwd');
-    mkdirSync(breadcrumbDir, { recursive: true, mode: 0o700 });
-
-    // Same sanitization scheme as getTranscriptPath() above, so the MCP
-    // server's resolveFromCwd() can derive an identical filename from its
-    // own process.cwd() without any shared state beyond this convention.
-    // Colons are also stripped (unlike getTranscriptPath) — a Windows drive
-    // letter like "C:" left in the filename gets misinterpreted by
-    // path.resolve() on win32 as a drive-relative path component rather than
-    // a literal character, which can write/read outside this storage dir.
-    const sanitizedCwd = cwd.replace(/[\\/:]/g, '-');
-    const breadcrumbPath = resolve(breadcrumbDir, `${sanitizedCwd}.txt`);
-
-    if (existsSync(breadcrumbPath)) {
-      try {
-        if (readFileSync(breadcrumbPath, 'utf-8').trim() === sessionId) {
-          _cwdBreadcrumbWriteFailed = false;
-          return;
-        }
-      } catch {
-        // Fall through to rewrite if the read failed.
-      }
+    for (const dir of breadcrumbRoots(root, legacyRoot)) {
+      writeOrTouch(resolve(dir, 'session-by-cwd'), `${sanitizedCwd}.txt`, sessionId);
     }
-    writeFileSync(breadcrumbPath, sessionId, { mode: 0o600 });
-    _cwdBreadcrumbWriteFailed = false;
   } catch (err) {
-    if (!_cwdBreadcrumbWriteFailed) {
-      process.stderr.write(
-        `[preflight-collector] Warning: cannot write cwd breadcrumb: ${String(err)}\n`,
-      );
-      _cwdBreadcrumbWriteFailed = true;
-    }
+    process.stderr.write(
+      `[preflight-collector] Warning: cannot write cwd breadcrumb: ${String(err)}\n`,
+    );
   }
+}
+
+const UNKNOWN_ENGINE_MARKER = 'unknown-engine-warned';
+
+/** True unless this install was already warned about exactly these names. */
+function claimUnknownEngineWarning(storageDir: string, names: string): boolean {
+  const marker = resolve(storageDir, UNKNOWN_ENGINE_MARKER);
+  try {
+    if (readFileSync(marker, 'utf-8') === names) return false;
+  } catch {}
+  try {
+    mkdirSync(storageDir, { recursive: true, mode: 0o700 });
+    writeFileSync(marker, names, { mode: 0o600 });
+  } catch {}
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -431,7 +629,11 @@ interface HookInput {
   file_path?: string;
   content?: string;
   edits?: { old_string?: string; new_string?: string }[];
-  // Windsurf (https://docs.windsurf.com/windsurf/cascade/hooks) sends a
+  // afterShellExecution's full terminal output and afterMCPExecution's tool
+  // result, per https://cursor.com/docs/agent/hooks.
+  output?: string;
+  result_json?: string;
+  // Windsurf (https://docs.windsurf.com/de/windsurf/cascade/hooks) sends a
   // completely different envelope from every other platform: the event name
   // itself is `agent_action_name`, not `hook_event_name`, and all
   // event-specific data lives nested under `tool_info` rather than flat
@@ -534,7 +736,7 @@ function extractInputMeta(toolName: string, input: unknown): Record<string, unkn
       if (Array.isArray(obj.replacements)) meta.replacementsCount = obj.replacements.length;
       break;
     case 'run_in_terminal':
-      if (typeof obj.command === 'string') meta.command = redact(obj.command);
+      if (typeof obj.command === 'string') Object.assign(meta, bashCommandInput(obj.command));
       if (typeof obj.explanation === 'string') meta.description = redact(obj.explanation);
       if (typeof obj.isBackground === 'boolean') meta.run_in_background = obj.isBackground;
       break;
@@ -591,7 +793,7 @@ function extractInputMeta(toolName: string, input: unknown): Record<string, unkn
     // input shape as Bash.
     case 'Bash':
     case 'PowerShell':
-      if (typeof obj.command === 'string') meta.command = redact(obj.command);
+      if (typeof obj.command === 'string') Object.assign(meta, bashCommandInput(obj.command));
       if (typeof obj.description === 'string') meta.description = redact(obj.description);
       if (typeof obj.timeout === 'number') meta.timeout = obj.timeout;
       if (typeof obj.run_in_background === 'boolean')
@@ -640,25 +842,38 @@ function extractInputMeta(toolName: string, input: unknown): Record<string, unkn
 
 // `https://<host>/<owner>/<repo>/pull/<N>`: what `gh pr create` prints on
 // success and what an MCP create_pull_request result carries as html_url.
-const PR_URL_RE = /https?:\/\/[^\s"'/]+\/[^\s"'/]+\/[^\s"'/]+\/pull\/(\d{1,9})\b/g;
+const PR_URL_RE = /https?:\/\/([^\s"'/]+)\/([^\s"'/]+)\/([^\s"'/]+)\/pull\/(\d{1,9})\b/g;
 const GH_PR_CREATE_RE = /(?:^|[\s;&|(])gh\s+pr\s+create\b/;
 
-/** The PR number named by the PR URLs in a tool's output text, or undefined
- *  when they name none or several, since then the created one is unknown (a
- *  second create, or a `gh pr comment` URL on another PR). Only the digits
- *  leave this function; the output itself is never kept. */
-function findCreatedPrNumber(output: Record<string, unknown> | unknown[]): string | undefined {
+/** The PR named by the PR URLs in a tool's output text, as its number and
+ *  (when the host, owner and repo are plain names) its lowercased `owner/repo`
+ *  (`host/owner/repo` off github.com), or undefined when they name none or
+ *  several, since then the created one is unknown (a second create, or a `gh
+ *  pr comment` URL on another PR). The same owner, repo and number on two
+ *  hosts are two PRs. Only these leave this function; the output itself is
+ *  never kept. */
+function findCreatedPr(
+  output: Record<string, unknown> | unknown[],
+): { createdPrNumber: string; createdPrRepo?: string } | undefined {
   const texts: string[] = [];
   const blocks = Array.isArray(output) ? output : output.content;
   if (!Array.isArray(output) && typeof output.stdout === 'string') texts.push(output.stdout);
   if (Array.isArray(blocks)) {
     for (const block of blocks) if (hasStringText(block)) texts.push(block.text);
   }
-  const prNumbers = new Set<string>();
+  const prs = new Map<string, { createdPrNumber: string; createdPrRepo?: string }>();
   for (const text of texts) {
-    for (const match of text.matchAll(PR_URL_RE)) prNumbers.add(match[1]);
+    for (const [, hostPort, owner, repo, createdPrNumber] of text.matchAll(PR_URL_RE)) {
+      // gh names a host without its port.
+      const host = hostPort.replace(/:\d+$/, '');
+      const createdPrRepo = parsePrRepo(`${host}/${owner}/${repo}`);
+      prs.set(`${host}/${owner}/${repo}#${createdPrNumber}`.toLowerCase(), {
+        createdPrNumber,
+        ...(createdPrRepo !== undefined && { createdPrRepo }),
+      });
+    }
   }
-  return prNumbers.size === 1 ? [...prNumbers][0] : undefined;
+  return prs.size === 1 ? [...prs.values()][0] : undefined;
 }
 
 /**
@@ -674,8 +889,7 @@ function extractOutputMeta(
   const obj = output as Record<string, unknown>;
 
   if (mcpPrToolAction(toolName) === 'create') {
-    const createdPrNumber = findCreatedPrNumber(output as Record<string, unknown> | unknown[]);
-    return createdPrNumber === undefined ? undefined : { createdPrNumber };
+    return findCreatedPr(output as Record<string, unknown> | unknown[]);
   }
 
   if (toolName === 'Bash') {
@@ -691,8 +905,7 @@ function extractOutputMeta(
         ? (input as Record<string, unknown>).command
         : undefined;
     if (typeof command === 'string' && GH_PR_CREATE_RE.test(command)) {
-      const createdPrNumber = findCreatedPrNumber(obj);
-      if (createdPrNumber !== undefined) meta.createdPrNumber = createdPrNumber;
+      Object.assign(meta, findCreatedPr(obj));
     }
     if (Object.keys(meta).length > 0) return meta;
   }
@@ -746,7 +959,7 @@ function extractOutputMeta(
 
 /**
  * Windsurf nests all event-specific data under `tool_info` instead of flat
- * top-level fields (https://docs.windsurf.com/windsurf/cascade/hooks).
+ * top-level fields (https://docs.windsurf.com/de/windsurf/cascade/hooks).
  * Returns an empty object when tool_info is missing or malformed so callers
  * can destructure without null checks.
  */
@@ -755,6 +968,9 @@ function getWindsurfToolInfo(data: HookInput): Record<string, unknown> {
 }
 
 let stderrSinkInstalled = false;
+
+// Cursor fires no pre for these, so their post has no minted id to take.
+const POST_ONLY_EVENTS: ReadonlySet<string> = new Set(['beforereadfile', 'afterfileedit']);
 
 /**
  * @param cliEvent The hook command's first argument (`process.argv[2]`), if
@@ -774,7 +990,7 @@ function processHook(raw: string, cliEvent?: string): void {
   // conversation_id is its closest analog (one per chat, like a Claude Code
   // session). Claude Code and Kiro always send session_id, so this only
   // takes effect for Cursor events.
-  // Windsurf (https://docs.windsurf.com/windsurf/cascade/hooks) never sends
+  // Windsurf (https://docs.windsurf.com/de/windsurf/cascade/hooks) never sends
   // session_id either — trajectory_id is its closest analog, the same role
   // conversation_id plays for Cursor.
   // Antigravity (https://antigravity.google/docs/hooks) never sends
@@ -792,12 +1008,24 @@ function processHook(raw: string, cliEvent?: string): void {
   // ancestry-based session-resolution model, so extending this to
   // conversation_id would be a guess, not a fix.
   if (typeof data.session_id === 'string' && data.session_id.length > 0) {
-    const root = breadcrumbRoot(
-      process.env.NEW_RELIC_AI_MCP_STORAGE_PATH ?? DEFAULT_STORAGE_DIR,
-      breadcrumbWriter(detectStampPlatform()),
-    );
-    writePpidBreadcrumb(data.session_id, root);
-    writeCwdBreadcrumb(data.session_id, data.cwd, root);
+    const writer = breadcrumbWriter(process.env, data.session_id);
+    const storageDir = process.env.NEW_RELIC_AI_MCP_STORAGE_PATH ?? DEFAULT_STORAGE_DIR;
+    if (writer === UNATTRIBUTED_BREADCRUMB_WRITER) {
+      const unknownNames = ENGINE_ENV_KEYS.filter(
+        (key) => process.env[key] && canonicalPlatformName(process.env[key]) === undefined,
+      )
+        .map((key) => `${key}=${JSON.stringify(process.env[key])}`)
+        .join(', ');
+      if (unknownNames.length > 0 && claimUnknownEngineWarning(storageDir, unknownNames)) {
+        process.stderr.write(
+          `[preflight-collector] Warning: ${unknownNames} names no engine Preflight knows; filing the session breadcrumb as unattributed\n`,
+        );
+      }
+    }
+    const tagged = breadcrumbRoot(storageDir, writer);
+    writeSessionIdBreadcrumb(data.session_id, tagged);
+    writePpidBreadcrumb(data.session_id, tagged, storageDir);
+    writeCwdBreadcrumb(data.session_id, data.cwd, tagged, storageDir);
   }
 
   // Claude Code sends PascalCase hook names ('PreToolUse'); Kiro sends
@@ -806,7 +1034,7 @@ function processHook(raw: string, cliEvent?: string): void {
   // spellings here (this file intentionally has no platform-adapter import —
   // see the file's own "no heavy imports" design constraint).
   // Windsurf sends the event name as agent_action_name, not hook_event_name
-  // (https://docs.windsurf.com/windsurf/cascade/hooks) — already lowercase
+  // (https://docs.windsurf.com/de/windsurf/cascade/hooks) — already lowercase
   // with underscores (e.g. "pre_read_code"), but .toLowerCase() is harmless
   // and keeps this line uniform with every other platform's derivation.
   const eventName = (data.hook_event_name ?? data.agent_action_name)?.toLowerCase();
@@ -821,8 +1049,9 @@ function processHook(raw: string, cliEvent?: string): void {
   // valid JSON — every one of its own example hooks prints "{}" even for
   // pure side-effect hooks. No other platform reads this collector's
   // stdout, so this check is scoped to Gemini CLI only.
-  const isGeminiCli =
-    process.env.MCP_CLIENT === 'gemini-cli' || process.env.NEW_RELIC_AI_PLATFORM === 'gemini-cli';
+  const isGeminiCli = ENGINE_ENV_KEYS.some(
+    (key) => canonicalPlatformName(process.env[key]) === 'gemini-cli',
+  );
 
   // Antigravity (https://antigravity.google/docs/hooks#inputoutput-contract)
   // sends no field naming which event fired, and both PreToolUse and
@@ -850,9 +1079,15 @@ function processHook(raw: string, cliEvent?: string): void {
   // Both Antigravity branches spread this, so a pre and its post agree on
   // whether they carry a toolUseId: HookEventProcessor pairs a post by its
   // toolUseId whenever it has one, and a pre without one is keyed by a UUID.
-  const agyToolUseId = typeof data.stepIdx === 'number' ? { toolUseId: String(data.stepIdx) } : {};
+  // stepIdx counts within one conversation, so the id leads with the
+  // conversation to stay unique for an engine that drains several.
+  const agyToolUseId =
+    typeof data.stepIdx === 'number'
+      ? { toolUseId: sessionId ? `${sessionId}:${data.stepIdx}` : String(data.stepIdx) }
+      : {};
 
   let event: Record<string, unknown>;
+  let selfReportCall: HookReportCall | undefined;
 
   if (eventName === 'pretooluse') {
     event = {
@@ -868,9 +1103,7 @@ function processHook(raw: string, cliEvent?: string): void {
     if (inputMeta !== undefined) event.toolInput = inputMeta;
 
     if (recordContent && data.tool_input !== undefined) {
-      const content =
-        typeof data.tool_input === 'string' ? data.tool_input : JSON.stringify(data.tool_input);
-      event.inputContent = redact(truncate(content, maxContentLen));
+      event.inputContent = recordedContent(data.tool_input, maxContentLen);
     }
   } else if (eventName === 'posttooluse') {
     // Claude Code generally signals tool failure via a separate
@@ -891,10 +1124,12 @@ function processHook(raw: string, cliEvent?: string): void {
     // anti-pattern/task-completion metrics, not a behavior to special-case
     // away.
     // GitHub Copilot CLI sends the tool's result under `tool_result`, not
-    // `tool_response`, and signals outcome with `result_type: 'success' |
-    // 'failure'` rather than a `success` boolean (confirmed against the CLI's
-    // own runtime, which serializes `toolResult`/`resultType`/
-    // `text_result_for_llm` and fires a matching `postToolUseFailure` event).
+    // `tool_response`, with a `result_type` string rather than a `success`
+    // boolean. Its hooks reference fires postToolUse only after a tool
+    // succeeds and postToolUseFailure after it fails, so `result_type` is
+    // 'success' here unless another postToolUse hook rewrites the result to
+    // 'failure', in which case postToolUseFailure fires next
+    // (docs.github.com/en/copilot/reference/copilot-cli-reference/cli-hooks-reference#hook-events).
     // Without this alias every Copilot CLI tool call recorded outputSize 0,
     // no output metadata, and success: true unconditionally.
     const toolResponse = data.tool_response ?? data.tool_result;
@@ -935,9 +1170,7 @@ function processHook(raw: string, cliEvent?: string): void {
     if (outputMeta !== undefined) event.toolOutput = outputMeta;
 
     if (recordContent && toolResponse !== undefined) {
-      const content =
-        typeof toolResponse === 'string' ? toolResponse : JSON.stringify(toolResponse);
-      event.outputContent = redact(truncate(content, maxContentLen));
+      event.outputContent = recordedContent(toolResponse, maxContentLen);
     }
   } else if (eventName === 'posttoolusefailure') {
     event = {
@@ -992,9 +1225,7 @@ function processHook(raw: string, cliEvent?: string): void {
     if (inputMeta !== undefined) event.toolInput = inputMeta;
 
     if (recordContent && data.tool_input !== undefined) {
-      const content =
-        typeof data.tool_input === 'string' ? data.tool_input : JSON.stringify(data.tool_input);
-      event.inputContent = redact(truncate(content, maxContentLen));
+      event.inputContent = recordedContent(data.tool_input, maxContentLen);
     }
   } else if (eventName === 'aftertool') {
     // Gemini CLI has no tool_response.success boolean (unlike Kiro/Amazon Q) —
@@ -1023,11 +1254,7 @@ function processHook(raw: string, cliEvent?: string): void {
     if (outputMeta !== undefined) event.toolOutput = outputMeta;
 
     if (recordContent && data.tool_response !== undefined) {
-      const content =
-        typeof data.tool_response === 'string'
-          ? data.tool_response
-          : JSON.stringify(data.tool_response);
-      event.outputContent = redact(truncate(content, maxContentLen));
+      event.outputContent = recordedContent(data.tool_response, maxContentLen);
     }
   } else if (eventName === 'beforeshellexecution') {
     // Cursor's shell hooks carry no tool_name field — the event name itself
@@ -1040,7 +1267,7 @@ function processHook(raw: string, cliEvent?: string): void {
       timestamp,
       inputSize: sizeOf(command),
       inputHash: hashInput(command),
-      toolInput: { command: redact(command) },
+      toolInput: bashCommandInput(command),
     };
   } else if (eventName === 'aftershellexecution') {
     // Cursor doesn't document a distinct failure event for shell (unlike
@@ -1052,6 +1279,7 @@ function processHook(raw: string, cliEvent?: string): void {
       tool: 'Bash',
       timestamp,
       success: true,
+      outputSize: sizeOf(data.output),
     };
   } else if (eventName === 'beforemcpexecution') {
     // tool_name here is an arbitrary third-party MCP tool name, not one of
@@ -1067,15 +1295,22 @@ function processHook(raw: string, cliEvent?: string): void {
       inputHash: hashInput(data.tool_input),
     };
   } else if (eventName === 'aftermcpexecution') {
-    // Same identity tool-name treatment and success-by-default convention as
-    // aftershellexecution above — no source confirms this event's exact
-    // success/output fields.
+    // result_json is the "JSON string of the tool response"
+    // (https://cursor.com/docs/agent/hooks), an MCP tool result that carries isError.
     const mcpTool = data.tool_name ?? 'unknown';
     event = {
       mode: 'post' as const,
       tool: mcpTool,
       timestamp,
-      success: true,
+      success: !isMcpErrorResult(data.result_json),
+      outputSize: sizeOf(data.result_json),
+    };
+    // afterMCPExecution names the server from mcp.json (https://cursor.com/docs/agent/hooks).
+    selfReportCall = {
+      tool: mcpTool,
+      server: data.mcp_server_name,
+      args: data.tool_input,
+      result: data.result_json,
     };
   } else if (eventName === 'beforereadfile') {
     // Cursor has no "afterReadFile" event — beforeReadFile is the only file-read
@@ -1089,13 +1324,15 @@ function processHook(raw: string, cliEvent?: string): void {
       tool: 'Read',
       timestamp,
       success: true,
+      inputSize: sizeOf(data.file_path),
+      outputSize: sizeOf(data.content),
       ...(data.file_path !== undefined && { toolInput: { file_path: data.file_path } }),
     };
     // data.content carries the actual file contents — never write it to the
     // buffer unless recordContent is enabled, same as Claude Code's existing
     // tool_response/tool_input content handling.
     if (recordContent && data.content !== undefined) {
-      event.outputContent = redact(truncate(data.content, maxContentLen));
+      event.outputContent = recordedContent(data.content, maxContentLen);
     }
   } else if (eventName === 'afterfileedit') {
     // Cursor has no "beforeFileEdit" event — afterFileEdit is post-only,
@@ -1106,10 +1343,11 @@ function processHook(raw: string, cliEvent?: string): void {
       tool: 'Edit',
       timestamp,
       success: true,
+      inputSize: sizeOf(data.edits),
       ...(data.file_path !== undefined && { toolInput: { file_path: data.file_path } }),
     };
   } else if (eventName === 'pre_read_code') {
-    // Confirmed payload: https://docs.windsurf.com/windsurf/cascade/hooks#pre_read_code
+    // Confirmed payload: https://docs.windsurf.com/de/windsurf/cascade/hooks#pre_read_code
     const filePath = getWindsurfToolInfo(data).file_path;
     event = {
       mode: 'pre' as const,
@@ -1122,24 +1360,28 @@ function processHook(raw: string, cliEvent?: string): void {
   } else if (eventName === 'post_read_code') {
     // No source documents a failure signal for this event — success: true
     // unconditionally, same convention as Cursor's afterShellExecution.
+    // tool_info names the file but carries none of its content, so the read's
+    // output is sized from disk.
     const filePath = getWindsurfToolInfo(data).file_path;
     event = {
       mode: 'post' as const,
       tool: 'Read',
       timestamp,
       success: true,
+      outputSize: fileSizeOf(filePath),
       ...(typeof filePath === 'string' && { toolInput: { file_path: filePath } }),
     };
   } else if (eventName === 'pre_write_code') {
     // Maps to 'Edit' not 'Write' — tool_info carries an edits[] array of
     // {old_string, new_string}, the same shape as Claude Code's Edit tool,
     // not a full-file Write. Mirrors Cursor's afterFileEdit -> 'Edit'.
-    const filePath = getWindsurfToolInfo(data).file_path;
+    const toolInfo = getWindsurfToolInfo(data);
+    const filePath = toolInfo.file_path;
     event = {
       mode: 'pre' as const,
       tool: 'Edit',
       timestamp,
-      inputSize: sizeOf(filePath),
+      inputSize: sizeOf(toolInfo.edits),
       inputHash: hashInput(filePath),
       ...(typeof filePath === 'string' && { toolInput: { file_path: filePath } }),
     };
@@ -1153,7 +1395,7 @@ function processHook(raw: string, cliEvent?: string): void {
       ...(typeof filePath === 'string' && { toolInput: { file_path: filePath } }),
     };
   } else if (eventName === 'pre_run_command') {
-    // Confirmed payload: https://docs.windsurf.com/windsurf/cascade/hooks#pre_run_command
+    // Confirmed payload: https://docs.windsurf.com/de/windsurf/cascade/hooks#pre_run_command
     const commandLineRaw = getWindsurfToolInfo(data).command_line;
     const commandLine = typeof commandLineRaw === 'string' ? commandLineRaw : '';
     event = {
@@ -1162,7 +1404,7 @@ function processHook(raw: string, cliEvent?: string): void {
       timestamp,
       inputSize: sizeOf(commandLine),
       inputHash: hashInput(commandLine),
-      toolInput: { command: redact(commandLine) },
+      toolInput: bashCommandInput(commandLine),
     };
   } else if (eventName === 'post_run_command') {
     // No source documents an exit-code/output field for this event —
@@ -1189,11 +1431,22 @@ function processHook(raw: string, cliEvent?: string): void {
   } else if (eventName === 'post_mcp_tool_use') {
     const toolInfo = getWindsurfToolInfo(data);
     const mcpTool = typeof toolInfo.mcp_tool_name === 'string' ? toolInfo.mcp_tool_name : 'unknown';
+    // Windsurf's docs leave mcp_result's shape open
+    // (https://docs.windsurf.com/de/windsurf/cascade/hooks), so only an MCP
+    // tool result with isError reads as a failure.
     event = {
       mode: 'post' as const,
       tool: mcpTool,
       timestamp,
-      success: true,
+      success: !isMcpErrorResult(toolInfo.mcp_result),
+      outputSize: sizeOf(toolInfo.mcp_result),
+    };
+    // tool_info.mcp_server_name names the server (https://docs.windsurf.com/de/windsurf/cascade/hooks).
+    selfReportCall = {
+      tool: mcpTool,
+      server: toolInfo.mcp_server_name,
+      args: toolInfo.mcp_tool_arguments,
+      result: toolInfo.mcp_result,
     };
   } else if (isAntigravityPre) {
     // Antigravity PreToolUse — see isAntigravityPre above for how it is told
@@ -1216,7 +1469,7 @@ function processHook(raw: string, cliEvent?: string): void {
     if (inputMeta !== undefined) event.toolInput = inputMeta;
 
     if (recordContent && data.toolCall?.args !== undefined) {
-      event.inputContent = redact(truncate(JSON.stringify(data.toolCall.args), maxContentLen));
+      event.inputContent = recordedContent(data.toolCall.args, maxContentLen);
     }
   } else if (isAntigravityPost) {
     // Antigravity PostToolUse — carries the same `toolCall` as PreToolUse
@@ -1253,14 +1506,10 @@ function processHook(raw: string, cliEvent?: string): void {
     // (a safe closed enum), so both are gated behind recordContent.
     if (recordContent) {
       if (data.error_details !== undefined) {
-        const details =
-          typeof data.error_details === 'string'
-            ? data.error_details
-            : JSON.stringify(data.error_details);
-        event.errorDetails = redact(truncate(details, maxContentLen));
+        event.errorDetails = recordedContent(data.error_details, maxContentLen);
       }
       if (typeof data.last_assistant_message === 'string') {
-        event.lastAssistantMessage = redact(truncate(data.last_assistant_message, maxContentLen));
+        event.lastAssistantMessage = recordedContent(data.last_assistant_message, maxContentLen);
       }
     }
   } else if (eventName === 'sessionstart') {
@@ -1365,13 +1614,23 @@ function processHook(raw: string, cliEvent?: string): void {
   // only the light claude-code-adapter const, not the full registry) instead
   // of going through PlatformRegistry — registry-based detection adds
   // measurable overhead on this hot, pre+post-per-tool-call path.
-  const stampedPlatform = detectStampPlatform();
+  const stampedPlatform = HOOK_EVENT_PLATFORM[eventName ?? ''] ?? detectStampPlatform(sessionId);
   if (stampedPlatform) event.platform = stampedPlatform;
+  const selfReport =
+    selfReportCall &&
+    stampedPlatform &&
+    hookSelfReportLine(selfReportCall, sessionId, timestamp, stampedPlatform);
+  // The report line lands after this call's event, so an engine that owns the
+  // conversation would still estimate the call's output from its size on top
+  // of the report.
+  if (selfReport) delete event.outputSize;
   if (data.tool_use_id) event.toolUseId = data.tool_use_id;
   if (data.agent_id) event.agentId = data.agent_id;
   if (data.agent_type) event.agentType = data.agent_type;
 
+  const newReport = selfReport && claimReport(getStorageDir(), selfReport) ? selfReport : undefined;
   // Write to buffer — wrapped in try/catch for resilience.
+  let reportAttempted = false;
   try {
     const bufferPath = getBufferPath(sessionId);
     const bufferDir = dirname(bufferPath);
@@ -1379,10 +1638,30 @@ function processHook(raw: string, cliEvent?: string): void {
       mkdirSync(bufferDir, { recursive: true, mode: 0o700 });
     }
 
+    if (
+      event.toolUseId === undefined &&
+      (event.mode === 'pre' || event.mode === 'post') &&
+      !POST_ONLY_EVENTS.has(eventName ?? '')
+    ) {
+      const id =
+        event.mode === 'pre'
+          ? mintToolUseId(bufferPath, String(event.tool), timestamp)
+          : takeMintedToolUseId(bufferPath, String(event.tool), timestamp);
+      if (id !== undefined) event.toolUseId = id;
+    }
+
     const line = JSON.stringify(event) + '\n';
 
     appendToHookBuffer(bufferPath, line);
+    if (newReport) {
+      reportAttempted = true;
+      appendToHookBuffer(bufferPath, JSON.stringify(newReport) + '\n');
+    }
   } catch (err) {
+    // A report line a drain can read keeps its claim. Any other failure frees it for a retry.
+    if (newReport && !(reportAttempted && err instanceof LineWrittenError)) {
+      releaseReport(getStorageDir(), newReport);
+    }
     // A closed stderr (EPIPE) must not turn a dropped event into a failed hook.
     if (!stderrSinkInstalled) {
       stderrSinkInstalled = true;

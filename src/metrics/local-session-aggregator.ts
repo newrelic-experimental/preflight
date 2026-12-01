@@ -22,21 +22,27 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { localDateKey } from '../lib/date.js';
+import { randomUUID } from 'node:crypto';
+
+import type { TokenUsage } from '../core/index.js';
+
+import { SESSION_ID_RE } from '../hooks/self-report.js';
+import { isSyntheticSessionId } from '../hooks/synthetic-session-id.js';
 import { commitUrlFromRemote, repoNameFromRemote } from '../lib/git-remote.js';
 import { amendRecord, type ReplayTimelineEntry, type ToolCallRecord } from '../storage/types.js';
-import {
-  exactTotalsOf,
-  hasRecordedUsage,
-  type ExactTotalsSource,
-  type FullSessionSummary,
-} from '../storage/session-store.js';
-import { isAwaitingLatePost } from './session-tracker.js';
-import type { EstimatedModelUsage, UnpricedModelUsage } from './cost-tracker.js';
-import { CallUsageBook } from './call-usage.js';
+import { costFieldsOfLedger, hasRecordedUsage } from '../storage/session-store.js';
+import { UsageLedger, dayOf, tokenCount } from './usage-ledger.js';
+import type { PricingMark } from './usage-ledger.js';
 import type { ModelBreakdownEntry } from './model-usage-tracker.js';
+import { parsePrRepo } from './pr-ref.js';
 import { resolvePricingDetail } from './pricing-overlay.js';
-import { QualityProxyTracker } from './quality-proxy-tracker.js';
+import { readShell, type ShellReading } from './shell-lexer.js';
+import {
+  QualityProxyTracker,
+  ZERO_QUALITY_PROXY_COUNTS,
+  type QualityProxyRawCounts,
+} from './quality-proxy-tracker.js';
+import { TaskDetector } from './task-detector.js';
 import { ToolSelectionScorer, toToolSelectionSummary } from './tool-selection-scorer.js';
 
 /** Matches SessionTracker's own cap so session files stay bounded. */
@@ -64,33 +70,6 @@ export interface ModelBreakdownTally {
   thinking: number;
 }
 
-/**
- * What an existing `sessions/*.json` already says about a session's cost.
- * `FullSessionSummary` structurally satisfies this, so `SessionStore.loadSession`
- * can be passed as `persistedCostBaseline` unchanged.
- */
-export type PersistedCostBaseline = ExactTotalsSource &
-  Pick<FullSessionSummary, 'subagentCostUsd' | 'subagentCostByDayUsd' | 'firstActivityByDayMs'>;
-
-interface EmittedCost {
-  readonly costUsd: number;
-  readonly subagentCostUsd: number;
-  readonly costByDayUsd: ReadonlyMap<string, number>;
-  readonly subagentCostByDayUsd: ReadonlyMap<string, number>;
-}
-
-export interface LocalSessionAggregatorOptions {
-  /**
-   * Called at most once per session, on that session's first subagent
-   * (`agentId`-tagged) usage — not at rollup creation, because an unscoped
-   * process creates a rollup from a session's first drained hook event,
-   * before that session's engine has written anything to disk (see
-   * `recordTokenUsage`'s doc comment). Returning null means "nothing on
-   * disk yet"; the rollup then starts at 0 as before.
-   */
-  readonly persistedCostBaseline?: (sessionId: string) => PersistedCostBaseline | null;
-}
-
 export interface LocalSessionRollup {
   sessionId: string;
   startTime: number;
@@ -115,147 +94,21 @@ export interface LocalSessionRollup {
   records: ToolCallRecord[];
   /** Per-session quality tracker, so raw counts survive into the summary. */
   quality: QualityProxyTracker;
+  /** Per-session task boundaries, so a saved `taskCount` is this session's alone. */
+  tasks: TaskDetector;
   modelBreakdown: Map<string, ModelBreakdownTally>;
-  costUsd: number;
-  /** All-in cost by local-day key (`localDateKey(usage.timestamp)`); same key
-   *  space as `CostTracker.recordTokenUsage`, so a `--stdio`-written bucket
-   *  and a `--local`-written bucket for the same turn agree on the day. */
-  costByDayUsd: Map<string, number>;
-  firstActivityByDayMs: Map<string, number>;
-  /** Portion of costUsd from agentId-tagged (subagent) usage. */
-  subagentCostUsd: number;
-  /** Subagent-attributed portion of costByDayUsd, same key space. */
-  subagentCostByDayUsd: Map<string, number>;
-  /** Set once the persisted baseline has been folded in — see recordTokenUsage. */
-  costBaselineApplied: boolean;
   /**
-   * The cost quadruple as of the last `toSummaries()` call, i.e. what this
-   * aggregator has already offered to the session file. A later baseline fold
-   * subtracts it, because the file may be this aggregator's own checkpoint.
+   * Every API call this rollup saw, keyed by its id; the cost and token
+   * fields of `toSummaries()` are computed from it. The session file may
+   * hold calls another writer saw: `SessionStore.saveSession` merges the two
+   * ledgers as a union, so this rollup only has to carry its own.
    */
-  lastEmittedCost: EmittedCost | null;
-  tokensInput: number;
-  tokensOutput: number;
-  tokensCacheRead: number;
-  tokensCacheCreation: number;
-  cacheSavingsUsd: number;
+  ledger: UsageLedger;
+  selfReportCount: number;
+  /** Holds something no confirmed save has written yet. */
+  unsaved: boolean;
   models: Set<string>;
-  unpriced: CallUsageBook<UnpricedModelUsage>;
-  estimated: CallUsageBook<EstimatedModelUsage>;
   successCount: number;
-}
-
-/** A command with its heredoc bodies stripped (see `stripHeredocs`). */
-export interface StrippedHeredocs {
-  readonly text: string;
-  /** True when a heredoc never reached its terminator line, so every line
-   *  after its `<<` was dropped. Heredocs that agents write close, so this
-   *  usually means a `<<` that bash doesn't read as a heredoc was taken for
-   *  one, such as `$((1<<N))`, and the text left is not what bash ran. */
-  readonly unclosed: boolean;
-  /** True when reading quotes changes which lines are kept, as when a `<<`
-   *  sits in quoted text. Which lines bash ran then rests on a quote reading
-   *  the scan can get wrong (`$'it\'s'`), so `text` may not be what ran. */
-  readonly readingsDiffer: boolean;
-}
-
-// `<<` or `<<-` and its delimiter word, but not the `<<<` of a here-string.
-const HEREDOC_START_RE = /(?<!<)<<(?!<)(-?)\s*(?:'([^']+)'|"([^"]+)"|\\?([A-Za-z_][A-Za-z0-9_]*))/y;
-
-// Characters after which a `#` starts a comment, as in `splitShellChain`.
-const COMMENT_AFTER_RE = /[\s;&|(<>]/;
-
-/**
- * Strips heredoc bodies from a shell command so its *text* is not mistaken for
- * its *actions*. Agents routinely pipe scripts inline (`python3 - <<'PY' ...`),
- * and a body that merely mentions git words made the command classify as a real
- * `push`/`log` and made a `cd` inside the script hijack repo attribution.
- *
- * The line introducing the heredoc is kept — `git commit -F- <<'MSG'` is still
- * a commit.
- *
- * The first reading takes every `<<` for a heredoc, because a misread quote
- * (`$'it\'s'`) could otherwise hide a real one. When one of its heredocs never
- * closes, a second reading that knows quotes, `$( … )` and `#` comments
- * replaces it if that reading's quotes balance and all of its heredocs close,
- * so a `<<` in quoted text (`--body "see <<X"`) drops no lines. Both readings
- * always run, because a quoted `<<` that a real heredoc's terminator closes
- * leaves the first reading closed but missing lines; `readingsDiffer` reports
- * that.
- */
-export function stripHeredocs(command: string): StrippedHeredocs {
-  if (!command.includes('<<')) return { text: command, unclosed: false, readingsDiffer: false };
-  const blind = scanHeredocs(command, false);
-  const quoted = scanHeredocs(command, true);
-  const { text, unclosed } = blind.unclosed && quoted.balanced && !quoted.unclosed ? quoted : blind;
-  return { text, unclosed, readingsDiffer: blind.text !== quoted.text };
-}
-
-/** The text of `stripHeredocs`. */
-export function stripHeredocBodies(command: string): string {
-  return stripHeredocs(command).text;
-}
-
-/** `stripHeredocs`' scan. With `readQuotes` false, quotes, parentheses and
- *  `#` are plain text. `balanced` is false when a quote or group is left open. */
-function scanHeredocs(
-  command: string,
-  readQuotes: boolean,
-): { readonly text: string; readonly unclosed: boolean; readonly balanced: boolean } {
-  const kept: string[] = [];
-  const pending: { tag: string; stripTabs: boolean }[] = [];
-  // Open quotes and `(`/`$(` groups, innermost last, carried across lines.
-  const open: string[] = [];
-
-  for (const line of command.split('\n')) {
-    if (pending.length > 0) {
-      const current = pending[0];
-      // bash ends a heredoc only on a line that is exactly its delimiter;
-      // `<<-` strips leading tabs, not spaces. A trailing `\r` is a CRLF line end.
-      const candidate = (current.stripTabs ? line.replace(/^\t+/, '') : line).replace(/\r$/, '');
-      if (candidate === current.tag) pending.shift();
-      continue;
-    }
-
-    kept.push(line);
-    let wordStart = true;
-    for (let i = 0; i < line.length; i++) {
-      const ch = line[i];
-      const inner = open.at(-1);
-      if (inner === "'") {
-        if (ch === "'") open.pop();
-        continue;
-      }
-      if (readQuotes && ch === '\\') {
-        i++;
-        wordStart = false;
-        continue;
-      }
-      if (inner === '"') {
-        if (ch === '"') {
-          open.pop();
-        } else if (line.startsWith('$(', i)) {
-          open.push('(');
-          i++;
-        }
-        continue;
-      }
-      if (readQuotes) {
-        if (ch === '#' && wordStart) break;
-        if (ch === "'" || ch === '"' || ch === '(') open.push(ch);
-        else if (ch === ')' && inner === '(') open.pop();
-      }
-      wordStart = COMMENT_AFTER_RE.test(ch);
-      if (ch !== '<') continue;
-      HEREDOC_START_RE.lastIndex = i;
-      const match = HEREDOC_START_RE.exec(line);
-      if (!match) continue;
-      pending.push({ tag: match[2] ?? match[3] ?? match[4], stripTabs: match[1] === '-' });
-      i = HEREDOC_START_RE.lastIndex - 1;
-    }
-  }
-
-  return { text: kept.join('\n'), unclosed: pending.length > 0, balanced: open.length === 0 };
 }
 
 /**
@@ -265,10 +118,9 @@ function scanHeredocs(
  * driving repo instead of the one being changed.
  */
 export function gitCommandTargetDir(
-  rawCommand: string,
+  { text: command }: ShellReading,
   cwd: string | null | undefined,
 ): string | null {
-  const command = stripHeredocBodies(rawCommand);
   const dashC = /(?:^|[|&;]\s*)git\s+(?:-c\s+\S+\s+)*-C\s+(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(
     command,
   );
@@ -335,19 +187,14 @@ export class LocalSessionAggregator {
   private readonly sessions = new Map<string, LocalSessionRollup>();
   /** Repo dirs targeted by git commands but never entered as a cwd. */
   private readonly gitTargetDirs = new Set<string>();
-  private readonly persistedCostBaseline: LocalSessionAggregatorOptions['persistedCostBaseline'];
-
-  constructor(options: LocalSessionAggregatorOptions = {}) {
-    this.persistedCostBaseline = options.persistedCostBaseline;
-  }
+  /** Numbers the usages recorded without an id, which are never deduplicated. */
+  private anonymousUsageSeq = 0;
+  /** Unique per process, so the ids it gives usages without one never collide across restarts. */
+  private readonly instanceId = randomUUID().slice(0, 8);
 
   private static isReal(sessionId: string | null | undefined): sessionId is string {
-    if (typeof sessionId !== 'string' || sessionId.length === 0) return false;
-    return (
-      !sessionId.startsWith('local-') &&
-      !sessionId.startsWith('proxy-') &&
-      !sessionId.startsWith('pending-')
-    );
+    if (typeof sessionId !== 'string' || !SESSION_ID_RE.test(sessionId)) return false;
+    return sessionId !== 'unknown' && !isSyntheticSessionId(sessionId);
   }
 
   private ensure(sessionId: string, timestamp: number): LocalSessionRollup {
@@ -366,60 +213,51 @@ export class LocalSessionAggregator {
         timeline: [],
         records: [],
         quality: new QualityProxyTracker(),
+        tasks: new TaskDetector(),
         modelBreakdown: new Map(),
-        costUsd: 0,
-        costByDayUsd: new Map(),
-        firstActivityByDayMs: new Map(),
-        subagentCostUsd: 0,
-        subagentCostByDayUsd: new Map(),
-        costBaselineApplied: false,
-        lastEmittedCost: null,
-        tokensInput: 0,
-        tokensOutput: 0,
-        tokensCacheRead: 0,
-        tokensCacheCreation: 0,
-        cacheSavingsUsd: 0,
+        ledger: new UsageLedger(),
+        selfReportCount: 0,
+        unsaved: true,
         models: new Set(),
-        unpriced: new CallUsageBook(),
-        estimated: new CallUsageBook(),
         successCount: 0,
       };
       this.sessions.set(sessionId, rollup);
     }
+    rollup.unsaved = true;
     if (timestamp < rollup.startTime) rollup.startTime = timestamp;
     if (timestamp > rollup.endTime) rollup.endTime = timestamp;
     return rollup;
+  }
+
+  startTask(sessionId: string | null, timestamp: number): void {
+    if (sessionId) this.sessions.get(sessionId)?.tasks.startTaskIfNone(timestamp);
+  }
+
+  markTaskBoundary(sessionId: string | null, timestamp: number): void {
+    if (sessionId) this.sessions.get(sessionId)?.tasks.markBoundary(timestamp);
+  }
+
+  taskCountOf(sessionId: string): number | null {
+    const rollup = this.sessions.get(sessionId);
+    return rollup ? taskCountOf(rollup.tasks) : null;
+  }
+
+  qualityOf(sessionId: string): QualityProxyRawCounts {
+    return this.sessions.get(sessionId)?.quality.getRawCounts() ?? ZERO_QUALITY_PROXY_COUNTS;
   }
 
   recordsOf(sessionId: string): readonly ToolCallRecord[] {
     return this.sessions.get(sessionId)?.records ?? [];
   }
 
-  /**
-   * A rollup's summary for a session whose file has calls, without what another process may count:
-   * a timeout, whose post may land elsewhere, and a call another process marked counted.
-   */
-  withoutCallsOtherProcessesMayCount(
-    summary: Record<string, unknown>,
-    countedIds: ReadonlySet<string>,
-  ): Record<string, unknown> {
-    const rollup = this.sessions.get(String(summary.sessionId))!;
-    const isLeftOut = (r: ToolCallRecord): boolean =>
-      isAwaitingLatePost(r) || (r.toolUseId !== undefined && countedIds.has(r.toolUseId));
-    const leftOut = rollup.records.filter(isLeftOut);
-    const calls = rollup.toolCallCount - leftOut.length;
-    const successes = rollup.successCount - leftOut.filter((r) => r.success).length;
-    const tools = new Map(Object.entries(rollup.toolBreakdown));
-    for (const { toolName } of leftOut) tools.set(toolName, tools.get(toolName)! - 1);
-    const timeline = rollup.timeline.filter((_, i) => !isLeftOut(rollup.records[i]!));
-    return {
-      ...summary,
-      toolCallCount: calls,
-      toolBreakdown: Object.fromEntries([...tools].filter(([, count]) => count > 0)),
-      timeline: timeline.length > 0 ? timeline : undefined,
-      // A null rate keeps the file's own.
-      toolSuccessRate: calls > 0 ? successes / calls : null,
-    };
+  isUnsaved(sessionId: string): boolean {
+    return this.sessions.get(sessionId)?.unsaved === true;
+  }
+
+  /** Records that the store wrote this session's file with what the rollup holds now. */
+  markSaved(sessionId: string): void {
+    const rollup = this.sessions.get(sessionId);
+    if (rollup) rollup.unsaved = false;
   }
 
   amendToolCall(record: ToolCallRecord): void {
@@ -428,8 +266,9 @@ export class LocalSessionAggregator {
     const index = rollup.records.findIndex((r) => r.id === record.id);
     const previous = rollup.records[index];
     const entry = rollup.timeline[index];
-    if (previous?.success !== false || !entry) return;
-    if (record.success) rollup.successCount += 1;
+    if (!previous || !entry) return;
+    rollup.successCount += Number(record.success) - Number(previous.success !== false);
+    rollup.unsaved = true;
     rollup.records[index] = amendRecord(previous, record);
     const { errorType: _replaced, ...rest } = entry;
     rollup.timeline[index] = {
@@ -456,9 +295,11 @@ export class LocalSessionAggregator {
     platform?: string | null;
     agentId?: unknown;
     createdPrNumber?: unknown;
+    createdPrRepo?: unknown;
     mcpPrNumber?: unknown;
     mcpPrRepo?: unknown;
     runInBackground?: unknown;
+    toolUseId?: unknown;
   }): void {
     if (!LocalSessionAggregator.isReal(record.sessionId)) return;
     const timestamp = record.timestamp ?? Date.now();
@@ -479,7 +320,10 @@ export class LocalSessionAggregator {
     // cwd never names, so without this the repo would be invisible to commit
     // hydration — the whole point of driving other repos from one workspace.
     if (typeof record.command === 'string' && /(?:^|[|&;]\s*)(?:cd\s|git\s)/.test(record.command)) {
-      const target = gitCommandTargetDir(record.command, record.cwd as string | undefined);
+      const target = gitCommandTargetDir(
+        readShell(record.command),
+        record.cwd as string | undefined,
+      );
       if (target) this.gitTargetDirs.add(target);
     }
     // Matches TaskDetector's Read-vs-Write/Edit split (task-detector.ts) —
@@ -501,8 +345,10 @@ export class LocalSessionAggregator {
     // SessionTracker caps its own timeline so a long session can't grow the
     // session file without bound. Keeps the most recent entries.
     if (rollup.timeline.length >= MAX_TIMELINE_ENTRIES) rollup.timeline.shift();
+    const createdPrRepo = parsePrRepo(record.createdPrRepo);
     rollup.timeline.push({
       timestamp,
+      ...(typeof record.toolUseId === 'string' && { toolUseId: record.toolUseId }),
       toolName: tool,
       durationMs: record.durationMs ?? null,
       success: record.success !== false,
@@ -517,6 +363,7 @@ export class LocalSessionAggregator {
       ...(typeof record.createdPrNumber === 'string' && {
         createdPrNumber: record.createdPrNumber,
       }),
+      ...(createdPrRepo !== undefined && { createdPrRepo }),
       ...(typeof record.mcpPrNumber === 'string' && { mcpPrNumber: record.mcpPrNumber }),
       ...(typeof record.mcpPrRepo === 'string' && { mcpPrRepo: record.mcpPrRepo }),
       ...(record.runInBackground === true && { runInBackground: true }),
@@ -526,6 +373,7 @@ export class LocalSessionAggregator {
     // rehydrated panel shows exactly what the live one would have shown.
     const fullRecord = record as unknown as ToolCallRecord;
     rollup.quality.recordToolCall(fullRecord);
+    rollup.tasks.recordToolCall({ ...fullRecord, timestamp });
     if (rollup.records.length >= MAX_TIMELINE_ENTRIES) rollup.records.shift();
     rollup.records.push(fullRecord);
   }
@@ -549,125 +397,102 @@ export class LocalSessionAggregator {
        * trackers. Absent for parent-transcript token events.
        */
       agentId?: string;
+      /** The API call's id (see `TokenRecordContext.usageId`); a repeat adds nothing. */
+      usageId?: string;
+      /** A subagent turn's agent type and workflow run, as CostTracker records them. */
+      agentType?: string;
+      workflowRunId?: string;
+      /**
+       * Prices part of this usage, for when only the tail of a Copilot app
+       * range is new to this session. Without it the tail gets the whole
+       * usage's cost in proportion to its tokens.
+       */
+      priceTail?: (usage: TokenUsage) => { costUsd: number; cacheSavingsUsd: number };
+      platform?: string;
+      selfReported?: boolean;
     },
   ): void {
     if (!LocalSessionAggregator.isReal(sessionId)) return;
     const timestamp = usage.timestamp ?? Date.now();
     const rollup = this.ensure(sessionId, timestamp);
-    // Seed from disk on this session's first subagent-attributed usage, not at
-    // rollup creation: an unscoped process creates a rollup from a session's
-    // first drained hook event, which happens before that session's own
-    // engine has written anything to sessions/*.json — seeding at creation
-    // would read nothing and lose the engine's eventual total on restart
-    // under the max-based merge in mergeSummaries.
-    if (usage.agentId !== undefined && !rollup.costBaselineApplied) {
-      this.applyPersistedBaseline(sessionId, rollup);
-    }
-    const dayKey = localDateKey(timestamp);
-    const usd = usage.costUsd ?? 0;
-    rollup.costUsd += usd;
-    rollup.costByDayUsd.set(dayKey, (rollup.costByDayUsd.get(dayKey) ?? 0) + usd);
-    const firstForDay = rollup.firstActivityByDayMs.get(dayKey);
-    if (usd > 0 && (firstForDay === undefined || timestamp < firstForDay)) {
-      rollup.firstActivityByDayMs.set(dayKey, timestamp);
-    }
-    if (usage.agentId !== undefined) {
-      rollup.subagentCostUsd += usd;
-      rollup.subagentCostByDayUsd.set(dayKey, (rollup.subagentCostByDayUsd.get(dayKey) ?? 0) + usd);
-    }
-    rollup.tokensInput += usage.inputTokens ?? 0;
-    rollup.tokensOutput += usage.outputTokens ?? 0;
-    rollup.tokensCacheRead += usage.cacheReadTokens ?? 0;
-    rollup.tokensCacheCreation += usage.cacheCreationTokens ?? 0;
-    rollup.cacheSavingsUsd += usage.cacheSavingsUsd ?? 0;
-    if (usage.model) {
-      rollup.models.add(usage.model);
-      const entry = rollup.modelBreakdown.get(usage.model) ?? {
-        requestCount: 0,
-        input: 0,
-        output: 0,
-        cost: 0,
-        cacheRead: 0,
-        cacheCreation: 0,
-        thinking: 0,
-      };
-      entry.requestCount += 1;
-      entry.input += usage.inputTokens ?? 0;
-      entry.output += usage.outputTokens ?? 0;
-      entry.cost += usage.costUsd ?? 0;
-      entry.cacheRead += usage.cacheReadTokens ?? 0;
-      entry.cacheCreation += usage.cacheCreationTokens ?? 0;
-      entry.thinking += usage.thinkingTokens ?? 0;
-      rollup.modelBreakdown.set(usage.model, entry);
-
-      const tokens =
-        (usage.inputTokens ?? 0) +
-        (usage.outputTokens ?? 0) +
-        (usage.thinkingTokens ?? 0) +
-        (usage.cacheReadTokens ?? 0) +
-        (usage.cacheCreationTokens ?? 0);
-      if (tokens > 0) {
-        const resolution = resolvePricingDetail(usage.model);
-        if (resolution.kind === 'unpriced') {
-          rollup.unpriced.add(usage.model, dayKey, { calls: 1, tokens });
-        } else if (resolution.source === 'estimated') {
-          rollup.estimated.add(usage.model, dayKey, {
-            calls: 1,
-            tokens,
-            estimatedFrom: resolution.estimatedFrom,
-          });
-        }
+    if (rollup.platform === null && usage.platform) rollup.platform = usage.platform;
+    const model = usage.model ?? 'unknown';
+    let id = usage.usageId ?? `anon:aggregator:${this.instanceId}:${++this.anonymousUsageSeq}`;
+    let tokens: TokenUsage = {
+      inputTokens: usage.inputTokens ?? 0,
+      outputTokens: usage.outputTokens ?? 0,
+      thinkingTokens: usage.thinkingTokens ?? 0,
+      cacheReadTokens: usage.cacheReadTokens ?? 0,
+      cacheCreationTokens: usage.cacheCreationTokens ?? 0,
+      totalTokens: 0,
+    };
+    let costUsd = usage.costUsd ?? 0;
+    let cacheSavingsUsd = usage.cacheSavingsUsd ?? 0;
+    if (usage.usageId !== undefined) {
+      const claim = rollup.ledger.claim(usage.usageId, tokens);
+      if (!claim) return;
+      if (claim.id !== usage.usageId) {
+        // Only the tail of a Copilot app range is new: price that part.
+        const whole = tokenCount(tokens);
+        const share = whole > 0 ? tokenCount(claim.usage) / whole : 0;
+        const priced = usage.priceTail?.(claim.usage);
+        id = claim.id;
+        tokens = claim.usage;
+        costUsd = priced?.costUsd ?? costUsd * share;
+        cacheSavingsUsd = priced?.cacheSavingsUsd ?? cacheSavingsUsd * share;
       }
     }
-  }
-
-  /**
-   * Folds a session's on-disk cost quadruple into the rollup, additively,
-   * once. Additive (not assigned) because the rollup may already hold parent
-   * cost this process drained during the engine's pending-session window,
-   * which no other process saw — assigning would discard it. The whole
-   * quadruple (not just the subagent pair) is seeded so the persisted
-   * invariant `estimatedCostUsd >= subagentCostUsd` survives the fold; seeding
-   * only the subagent pair could leave a merged file whose subagent figure
-   * exceeds its all-in figure. Cost and day costs are seeded from the file's
-   * exact share: mergeSummaries adds the byte-estimate ledger back on top of
-   * the merged exact totals, so seeding the ledger too counts it twice. Never
-   * below the saved subagent figures, so a stale stored `exactTotals` cannot
-   * seed a total under them.
-   */
-  private applyPersistedBaseline(sessionId: string, rollup: LocalSessionRollup): void {
-    rollup.costBaselineApplied = true;
-    const baseline = this.persistedCostBaseline?.(sessionId) ?? null;
-    if (baseline === null) return;
-    const emitted = rollup.lastEmittedCost;
-    const exact = exactTotalsOf(baseline);
-    rollup.costUsd += excessOver(
-      Math.max(exact.costUsd, baseline.subagentCostUsd),
-      emitted?.costUsd,
-    );
-    rollup.subagentCostUsd += excessOver(baseline.subagentCostUsd, emitted?.subagentCostUsd);
-    const subagentByDay = baseline.subagentCostByDayUsd ?? {};
-    const seedDays = new Set([...Object.keys(exact.costByDayUsd), ...Object.keys(subagentByDay)]);
-    for (const day of seedDays) {
-      const usd = Math.max(exact.costByDayUsd[day] ?? 0, subagentByDay[day] ?? 0);
-      rollup.costByDayUsd.set(
-        day,
-        (rollup.costByDayUsd.get(day) ?? 0) + excessOver(usd, emitted?.costByDayUsd.get(day)),
-      );
+    let pricing: PricingMark | undefined;
+    if (usage.model && tokenCount(tokens) > 0) {
+      const resolution = resolvePricingDetail(usage.model);
+      if (resolution.kind === 'unpriced') pricing = { kind: 'unpriced' };
+      else if (resolution.source === 'estimated') {
+        pricing = { estimatedFrom: resolution.estimatedFrom };
+      }
     }
-    for (const [day, ms] of Object.entries(baseline.firstActivityByDayMs ?? {})) {
-      rollup.firstActivityByDayMs.set(
-        day,
-        Math.min(rollup.firstActivityByDayMs.get(day) ?? ms, ms),
-      );
-    }
-    for (const [day, usd] of Object.entries(baseline.subagentCostByDayUsd ?? {})) {
-      rollup.subagentCostByDayUsd.set(
-        day,
-        (rollup.subagentCostByDayUsd.get(day) ?? 0) +
-          excessOver(usd, emitted?.subagentCostByDayUsd.get(day)),
-      );
-    }
+    // The same late-arrival rule as CostTracker, so both writers' copies of
+    // a call agree on its day.
+    const day = dayOf(timestamp, Date.now());
+    const recorded = rollup.ledger.insert({
+      id,
+      provisional: false,
+      replaces: usage.agentId === undefined,
+      ts: timestamp,
+      day,
+      model,
+      inputTokens: tokens.inputTokens,
+      outputTokens: tokens.outputTokens,
+      thinkingTokens: tokens.thinkingTokens,
+      cacheReadTokens: tokens.cacheReadTokens,
+      cacheCreationTokens: tokens.cacheCreationTokens,
+      costUsd,
+      cacheSavingsUsd,
+      ...(usage.agentId !== undefined && { agentId: usage.agentId }),
+      ...(usage.agentId !== undefined &&
+        usage.agentType !== undefined && { agentType: usage.agentType }),
+      ...(usage.workflowRunId && day !== null && { workflowRunId: usage.workflowRunId }),
+      ...(pricing && { pricing }),
+    });
+    if (recorded && usage.selfReported) rollup.selfReportCount += 1;
+    if (!recorded || !usage.model) return;
+    rollup.models.add(usage.model);
+    const entry = rollup.modelBreakdown.get(usage.model) ?? {
+      requestCount: 0,
+      input: 0,
+      output: 0,
+      cost: 0,
+      cacheRead: 0,
+      cacheCreation: 0,
+      thinking: 0,
+    };
+    entry.requestCount += 1;
+    entry.input += tokens.inputTokens;
+    entry.output += tokens.outputTokens;
+    entry.cost += costUsd;
+    entry.cacheRead += tokens.cacheReadTokens;
+    entry.cacheCreation += tokens.cacheCreationTokens;
+    entry.thinking += tokens.thinkingTokens;
+    rollup.modelBreakdown.set(usage.model, entry);
   }
 
   /** Distinct working directories seen across all sessions. */
@@ -683,44 +508,37 @@ export class LocalSessionAggregator {
     return this.sessions.size;
   }
 
-  /**
-   * Session summaries ready for `SessionStore.saveSession()`. Only sessions
-   * with recorded usage (see `hasRecordedUsage`) are returned. A rollup with
-   * none is an idle process, and writing it would burn a file that the
-   * empty-summary guard then has to defend. A subagent-only rollup (dead
-   * parent, tail still being read) DOES qualify: it has real dollars even
-   * though its parent timeline and toolCallCount are both zero. So does a
-   * chat-only rollup, with no tool calls but real cost or tokens.
-   */
   toSummaries(context: {
     developer: string;
     platform?: string | null;
     outcome: string;
     repoResolver: RepoNameResolver;
     toolSelectionScorer: ToolSelectionScorer;
+    /**
+     * Re-runs the agent attribution join on each record before tool-selection
+     * scoring. By save time `SubagentWatcher` has tailed far more transcript
+     * than at hook intake, so more records resolve to their subagent.
+     */
+    backfillRecord?: (record: ToolCallRecord) => ToolCallRecord;
     savesSession?: (sessionId: string) => boolean;
   }): Array<Record<string, unknown>> {
     const out: Array<Record<string, unknown>> = [];
     for (const rollup of this.sessions.values()) {
       if (context.savesSession?.(rollup.sessionId) === false) continue;
+      const cost = costFieldsOfLedger(rollup.ledger, true);
       if (
         !hasRecordedUsage({
           toolCallCount: rollup.toolCallCount,
-          subagentCostUsd: rollup.subagentCostUsd,
+          subagentCostUsd: cost.subagentCostUsd,
           timeline: rollup.timeline,
-          estimatedCostUsd: rollup.costUsd,
-          tokensInput: rollup.tokensInput,
-          tokensOutput: rollup.tokensOutput,
+          estimatedCostUsd: cost.estimatedCostUsd,
+          tokensInput: cost.tokensInput,
+          tokensOutput: cost.tokensOutput,
+          selfReportCount: rollup.selfReportCount,
         })
       )
         continue;
       const models = [...rollup.models];
-      rollup.lastEmittedCost = {
-        costUsd: rollup.costUsd,
-        subagentCostUsd: rollup.subagentCostUsd,
-        costByDayUsd: new Map(rollup.costByDayUsd),
-        subagentCostByDayUsd: new Map(rollup.subagentCostByDayUsd),
-      };
       out.push({
         sessionId: rollup.sessionId,
         sessionName: null,
@@ -743,41 +561,60 @@ export class LocalSessionAggregator {
         qualityProxy: rollup.quality.getRawCounts(),
         toolSelectionMetrics:
           rollup.records.length > 0
-            ? toToolSelectionSummary(context.toolSelectionScorer.scoreSession(rollup.records))
+            ? toToolSelectionSummary(
+                context.toolSelectionScorer.scoreSession(
+                  context.backfillRecord
+                    ? rollup.records.map(context.backfillRecord)
+                    : rollup.records,
+                ),
+              )
             : null,
         linesAdded: 0,
         linesRemoved: 0,
-        bashCommandCount: 0,
+        bashCommandCount: rollup.toolBreakdown.Bash ?? 0,
         testRunCount: 0,
         testPassCount: 0,
         buildRunCount: 0,
         buildPassCount: 0,
-        estimatedCostUsd: rollup.costUsd > 0 ? rollup.costUsd : null,
-        subagentCostUsd: rollup.subagentCostUsd,
+        estimatedCostUsd:
+          cost.estimatedCostUsd !== null && cost.estimatedCostUsd > 0
+            ? cost.estimatedCostUsd
+            : null,
+        subagentCostUsd: cost.subagentCostUsd,
         // Emitted ONLY when non-empty. `undefined` is the documented "this
         // rollup has no per-day buckets, fall back to the timeline pro-rate"
         // signal the aggregate route keys on; writing `{}` would assert
         // "authoritatively $0 today" and silently zero a row that should have
         // pro-rated. Absent and empty are NOT the same value here.
-        ...(rollup.costByDayUsd.size > 0
-          ? { costByDayUsd: Object.fromEntries(rollup.costByDayUsd) }
-          : {}),
-        ...(rollup.firstActivityByDayMs.size > 0
-          ? { firstActivityByDayMs: Object.fromEntries(rollup.firstActivityByDayMs) }
-          : {}),
-        ...(rollup.subagentCostByDayUsd.size > 0
-          ? { subagentCostByDayUsd: Object.fromEntries(rollup.subagentCostByDayUsd) }
-          : {}),
-        ...callUsageFields(rollup),
-        tokensInput: rollup.tokensInput,
-        tokensOutput: rollup.tokensOutput,
-        tokensThinking: 0,
-        tokensCacheRead: rollup.tokensCacheRead,
-        tokensCacheCreation: rollup.tokensCacheCreation,
-        cacheSavingsUsd: rollup.cacheSavingsUsd,
+        ...(Object.keys(cost.costByDayUsd ?? {}).length > 0 && { costByDayUsd: cost.costByDayUsd }),
+        ...(Object.keys(cost.firstActivityByDayMs ?? {}).length > 0 && {
+          firstActivityByDayMs: cost.firstActivityByDayMs,
+        }),
+        ...(Object.keys(cost.costByWorkflowRunId).length > 0 && {
+          costByWorkflowRunId: cost.costByWorkflowRunId,
+        }),
+        ...(Object.keys(cost.subagentCostByDayUsd ?? {}).length > 0 && {
+          subagentCostByDayUsd: cost.subagentCostByDayUsd,
+        }),
+        ...(cost.unpricedByModel && {
+          unpricedByModel: cost.unpricedByModel,
+          unpricedByDay: cost.unpricedByDay,
+        }),
+        ...(cost.estimatedByModel && {
+          estimatedByModel: cost.estimatedByModel,
+          estimatedByDay: cost.estimatedByDay,
+        }),
+        tokensInput: cost.tokensInput,
+        tokensOutput: cost.tokensOutput,
+        tokensThinking: cost.tokensThinking,
+        ...(rollup.selfReportCount > 0 && { selfReportCount: rollup.selfReportCount }),
+        tokensCacheRead: cost.tokensCacheRead,
+        tokensCacheCreation: cost.tokensCacheCreation,
+        cacheSavingsUsd: cost.cacheSavingsUsd,
+        ...(cost.usageLedger && { usageLedger: cost.usageLedger }),
         efficiencyScore: null,
         antiPatterns: [],
-        taskCount: 0,
+        taskCount: taskCountOf(rollup.tasks),
         taskSuccessRate: null,
         toolSuccessRate:
           rollup.toolCallCount > 0 ? rollup.successCount / rollup.toolCallCount : null,
@@ -794,14 +631,8 @@ export class LocalSessionAggregator {
   }
 }
 
-/**
- * What `persisted` holds beyond `emitted`. A session file only ever grows
- * relative to what this aggregator last wrote (the store merges by max), so
- * the difference is what another writer added; with nothing emitted yet the
- * whole persisted figure is foreign.
- */
-function excessOver(persisted: number, emitted: number | undefined): number {
-  return Math.max(0, persisted - (emitted ?? 0));
+function taskCountOf(tasks: TaskDetector): number {
+  return tasks.getMetrics().totalTasksCompleted;
 }
 
 /**
@@ -953,27 +784,4 @@ function modelBreakdownOf(rollup: {
     };
   }
   return out;
-}
-
-/**
- * The call-usage fields of a session that has counts. A day map rides with its
- * counts even when empty: an absent one tells readers the summary predates day
- * buckets and to fall back to whole-session counts.
- */
-function callUsageFields(
-  rollup: LocalSessionRollup,
-): Pick<
-  FullSessionSummary,
-  'unpricedByModel' | 'estimatedByModel' | 'unpricedByDay' | 'estimatedByDay'
-> {
-  const unpricedByModel = rollup.unpriced.byModel();
-  const estimatedByModel = rollup.estimated.byModel();
-  return {
-    ...(Object.keys(unpricedByModel).length > 0
-      ? { unpricedByModel, unpricedByDay: rollup.unpriced.byDay() }
-      : {}),
-    ...(Object.keys(estimatedByModel).length > 0
-      ? { estimatedByModel, estimatedByDay: rollup.estimated.byDay() }
-      : {}),
-  };
 }

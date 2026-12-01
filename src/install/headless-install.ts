@@ -1,6 +1,6 @@
 import { dirname } from 'node:path';
 
-import { createLogger } from '../shared/index.js';
+import { createLogger } from '../core/index.js';
 import type { AuditRecord, AuditTrailManager } from '../security/audit-trail.js';
 import {
   areHooksInstalled,
@@ -24,7 +24,7 @@ export const HEADLESS_INSTALL_DISABLED_MESSAGE =
 
 /**
  * Installs the preflight hook entries (PreToolUse, PostToolUse,
- * PermissionRequest, PermissionDenied) into ~/.claude/settings.json (or
+ * PostToolUseFailure, PermissionRequest, PermissionDenied) into ~/.claude/settings.json (or
  * the project-level equivalent) without a TTY. Does NOT touch ~/.mcp.json —
  * Smithery handles MCP server registration separately.
  *

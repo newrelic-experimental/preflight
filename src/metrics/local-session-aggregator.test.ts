@@ -1,6 +1,6 @@
-import { describe, expect, it } from '@jest/globals';
-import { buildCostTrackerSeed } from './cost-tracker-seed.js';
+import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { estimatedFromOf } from '../__test-utils__/estimated-from.js';
+import { buildCostTrackerSeed } from './cost-tracker-seed.js';
 import {
   spawnSync as nodeSpawnSync,
   type SpawnSyncOptions,
@@ -11,13 +11,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { localDateKey } from '../lib/date.js';
-import { mergeSummaries, SessionStore, type FullSessionSummary } from '../storage/session-store.js';
+import { mergeSummaries, SessionStore } from '../storage/session-store.js';
+import type { FullSessionSummary } from '../storage/session-store.js';
 import {
   collectCommitsAcrossRepos,
   LocalSessionAggregator,
   RepoNameResolver,
-  stripHeredocs,
 } from './local-session-aggregator.js';
+import { backfillAgentId } from './agent-partition.js';
 import { ToolSelectionScorer } from './tool-selection-scorer.js';
 
 // git sets GIT_DIR/GIT_WORK_TREE for hook subprocesses, which override `-C
@@ -62,6 +63,10 @@ function summariesOf(agg: LocalSessionAggregator, outcome = 'in progress') {
 }
 
 describe('LocalSessionAggregator', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
   it('applies the outcome of a late post once, to the timeout record it replaces', () => {
     const agg = new LocalSessionAggregator();
     const timedOut = { id: 'r1', sessionId: REAL_ID, toolName: 'Agent', timestamp: 1000 };
@@ -77,6 +82,34 @@ describe('LocalSessionAggregator', () => {
     expect(summary?.timeline).toEqual([
       { timestamp: 1000, toolName: 'Agent', durationMs: 180_000, success: true },
     ]);
+  });
+
+  it('keeps two distinct calls that share a millisecond and a tool through a save and reload', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'timeline-collide-'));
+    try {
+      const agg = new LocalSessionAggregator();
+      for (const toolUseId of ['toolu_a', 'toolu_b']) {
+        const call = {
+          id: toolUseId,
+          toolUseId,
+          sessionId: REAL_ID,
+          toolName: 'Read',
+          timestamp: 1000,
+          durationMs: 5,
+          success: true,
+        };
+        agg.recordToolCall(call);
+      }
+      const [summary] = summariesOf(agg) as unknown as FullSessionSummary[];
+      expect(summary?.timeline).toHaveLength(2);
+
+      const store = new SessionStore({ storagePath: dir });
+      store.saveSession(summary!);
+      store.saveSession(summary!);
+      expect(store.loadSession(REAL_ID)?.timeline).toHaveLength(2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('amends the right timeline entry after older entries were evicted, and skips an evicted one', () => {
@@ -107,83 +140,6 @@ describe('LocalSessionAggregator', () => {
     expect(timeline[0]).toMatchObject({ timestamp: 2, durationMs: 222, success: true });
     expect(timeline[1]).toMatchObject({ timestamp: 3 });
   });
-  it('leaves out what another process may count, and nothing else', () => {
-    const agg = new LocalSessionAggregator();
-    const call = (toolName: string, rest: object): void =>
-      agg.recordToolCall({ sessionId: REAL_ID, toolName, ...rest });
-    call('Read', { toolUseId: 'paired', timestamp: 1, success: true });
-    call('Bash', { toolUseId: 'failed', timestamp: 2, success: false, errorType: 'tool_error' });
-    call('Grep', { toolUseId: 'timed-out', timestamp: 3, success: false, errorType: 'timeout' });
-    call('Grep', { toolUseId: 'rejected', timestamp: 4, success: false, errorType: 'rejected' });
-    call('Edit', { toolUseId: 'counted', timestamp: 5, success: true });
-
-    const kept = agg.withoutCallsOtherProcessesMayCount(summariesOf(agg)[0]!, new Set(['counted']));
-
-    expect(kept.toolCallCount).toBe(2);
-    expect(kept.toolBreakdown).toEqual({ Read: 1, Bash: 1 });
-    expect(kept.timeline).toMatchObject([{ toolName: 'Read' }, { toolName: 'Bash' }]);
-    expect(kept.toolSuccessRate).toBe(0.5);
-  });
-
-  it('keeps each timeline entry paired with its record at the cap, including after an amend', () => {
-    const agg = new LocalSessionAggregator();
-    const call = (id: string, timestamp: number, rest: object = {}) => ({
-      id,
-      sessionId: REAL_ID,
-      toolName: 'Read',
-      timestamp,
-      success: true,
-      ...rest,
-    });
-    agg.recordToolCall(
-      call('late', 1, {
-        toolUseId: 'late',
-        success: false,
-        errorType: 'timeout',
-        durationMs: null,
-      }),
-    );
-    agg.recordToolCall(
-      call('pending', 2, { toolUseId: 'pending', success: false, errorType: 'timeout' }),
-    );
-    for (let i = 3; i <= 10_001; i++) agg.recordToolCall(call(`f${i}`, i, { toolUseId: `t${i}` }));
-    agg.amendToolCall({ ...call('pending', 2), toolUseId: 'pending', durationMs: 9 });
-
-    const kept = agg.withoutCallsOtherProcessesMayCount(
-      summariesOf(agg)[0]!,
-      new Set(['t3', 't9999']),
-    ) as { timeline: Array<{ timestamp: number; durationMs: number | null }> };
-
-    const stamps = kept.timeline.map((e) => e.timestamp);
-    expect(stamps).toHaveLength(10_000 - 2);
-    expect(stamps[0]).toBe(2);
-    expect(kept.timeline[0]?.durationMs).toBe(9);
-    expect(stamps).not.toContain(3);
-    expect(stamps).not.toContain(9_999);
-    expect(stamps).toContain(10_000);
-    expect(stamps.at(-1)).toBe(10_001);
-  });
-
-  it("writes no success rate over a file's when it leaves out every call", () => {
-    const agg = new LocalSessionAggregator();
-    const timedOut = { success: false, errorType: 'timeout' };
-    agg.recordToolCall({ sessionId: REAL_ID, toolName: 'Read', ...timedOut });
-
-    const kept = agg.withoutCallsOtherProcessesMayCount(summariesOf(agg)[0]!, new Set());
-
-    expect(kept.toolSuccessRate).toBeNull();
-    expect(kept.timeline).toBeUndefined();
-  });
-
-  it('keeps a call with no tool use id when a counted id is empty', () => {
-    const agg = new LocalSessionAggregator();
-    agg.recordToolCall({ sessionId: REAL_ID, toolName: 'Read', timestamp: 1, success: true });
-
-    const kept = agg.withoutCallsOtherProcessesMayCount(summariesOf(agg)[0]!, new Set(['']));
-
-    expect(kept.toolCallCount).toBe(1);
-  });
-
   it('keeps a failing post as a failure, with the error type it carries', () => {
     const agg = new LocalSessionAggregator();
     const timedOut = { id: 'r1', sessionId: REAL_ID, toolName: 'Agent', timestamp: 1000 };
@@ -330,6 +286,35 @@ describe('LocalSessionAggregator', () => {
     expect(summary?.model).toBe('claude-opus-4.8');
   });
 
+  it('keeps id-less usages from two processes apart when their files merge', () => {
+    const record = (costUsd: number): FullSessionSummary => {
+      const agg = new LocalSessionAggregator();
+      agg.recordToolCall({ sessionId: REAL_ID, toolName: 'read_file', timestamp: 1 });
+      agg.recordTokenUsage(REAL_ID, { costUsd, model: 'claude-opus-4.8', inputTokens: 100 });
+      return summariesOf(agg)[0] as unknown as FullSessionSummary;
+    };
+    const merged = mergeSummaries(record(1), record(0.5));
+    expect(merged.estimatedCostUsd).toBeCloseTo(1.5);
+    expect(merged.tokensInput).toBe(200);
+  });
+
+  it("records a subagent turn's workflow run like CostTracker does", () => {
+    const agg = new LocalSessionAggregator();
+    agg.recordToolCall({ sessionId: REAL_ID, toolName: 'read_file', timestamp: Date.now() });
+    agg.recordTokenUsage(REAL_ID, {
+      costUsd: 0.5,
+      model: 'claude-opus-4.8',
+      inputTokens: 100,
+      timestamp: Date.now(),
+      agentId: 'agent-1',
+      agentType: 'Explore',
+      workflowRunId: 'run-1',
+      usageId: 'msg_sub',
+    });
+    const [summary] = summariesOf(agg);
+    expect(Object.keys(summary?.costByWorkflowRunId ?? {})).toEqual(['run-1']);
+  });
+
   it('counts unpriced-model calls on the session that made them', () => {
     const other = 'b0000000-0000-4000-8000-000000000000';
     const agg = new LocalSessionAggregator();
@@ -350,6 +335,8 @@ describe('LocalSessionAggregator', () => {
     const agg = new LocalSessionAggregator();
     const dayOne = new Date(2026, 10, 5, 12).getTime();
     const dayTwo = new Date(2026, 10, 6, 12).getTime();
+    // Within 48 hours of both, so neither is a late arrival.
+    jest.spyOn(Date, 'now').mockReturnValue(dayTwo + 60 * 60 * 1000);
     agg.recordToolCall({ sessionId: REAL_ID, toolName: 'read_file', timestamp: dayOne });
     agg.recordTokenUsage(REAL_ID, { model: 'claude-foo-9-9', inputTokens: 100, timestamp: dayOne });
     agg.recordTokenUsage(REAL_ID, { model: 'claude-foo-9-9', inputTokens: 30, timestamp: dayTwo });
@@ -365,6 +352,8 @@ describe('LocalSessionAggregator', () => {
     const agg = new LocalSessionAggregator();
     const dayOne = new Date(2026, 10, 5, 12).getTime();
     const dayTwo = new Date(2026, 10, 6, 12).getTime();
+    // Within 48 hours of both, so neither is a late arrival.
+    jest.spyOn(Date, 'now').mockReturnValue(dayTwo + 60 * 60 * 1000);
     const estimatedFrom = estimatedFromOf('claude-opus-5-9');
     agg.recordToolCall({ sessionId: REAL_ID, toolName: 'read_file', timestamp: dayOne });
     agg.recordTokenUsage(REAL_ID, {
@@ -605,6 +594,28 @@ describe('LocalSessionAggregator timeline persistence', () => {
     expect(timeline[0]?.createdPrNumber).toBe('42');
   });
 
+  it('persists the created PR repo lowercased, and drops a malformed one', () => {
+    const agg = new LocalSessionAggregator();
+    agg.recordToolCall({
+      sessionId: REAL_ID,
+      toolName: 'Bash',
+      timestamp: 100,
+      command: 'gh pr create --fill',
+      createdPrNumber: '42',
+      createdPrRepo: 'Acme/App',
+    });
+    agg.recordToolCall({
+      sessionId: REAL_ID,
+      toolName: 'Bash',
+      timestamp: 200,
+      command: 'gh pr create --fill',
+      createdPrNumber: '43',
+      createdPrRepo: 'not a repo',
+    });
+    const timeline = summariesOf(agg, 'in progress')[0]?.timeline as Array<Record<string, unknown>>;
+    expect(timeline.map((e) => e.createdPrRepo)).toEqual(['acme/app', undefined]);
+  });
+
   it('persists the PR target of a GitHub MCP PR call', () => {
     const agg = new LocalSessionAggregator();
     agg.recordToolCall({
@@ -717,6 +728,46 @@ describe('LocalSessionAggregator panel rehydration', () => {
     expect(toolSelection?.totalCalls).toBe(2);
   });
 
+  it('scores tool selection with each call attributed to its subagent by backfillRecord', () => {
+    const agg = new LocalSessionAggregator();
+    for (const [i, toolUseId] of ['toolu_a', 'toolu_b', 'toolu_c'].entries()) {
+      agg.recordToolCall({
+        id: `r${i}`,
+        sessionId: REAL_ID,
+        toolName: 'Read',
+        filePath: '/src/shared.ts',
+        toolUseId,
+        timestamp: 1000 + i * 1000,
+        success: true,
+      } as never);
+    }
+    const redundantReads = (
+      backfillRecord?: Parameters<LocalSessionAggregator['toSummaries']>[0]['backfillRecord'],
+    ) => {
+      const [summary] = agg.toSummaries({
+        developer: 'tester',
+        outcome: 'in progress',
+        repoResolver: new StubRepoResolver(),
+        toolSelectionScorer: new ToolSelectionScorer(),
+        ...(backfillRecord && { backfillRecord }),
+      });
+      const metrics = summary?.toolSelectionMetrics as {
+        totalCalls: number;
+        redundantReadCount: number;
+      };
+      expect(metrics.totalCalls).toBe(3);
+      return metrics.redundantReadCount;
+    };
+    const agentByToolUse = new Map([
+      ['toolu_a', 'agent-1'],
+      ['toolu_b', 'agent-2'],
+      ['toolu_c', 'agent-3'],
+    ]);
+
+    expect(redundantReads()).toBe(1);
+    expect(redundantReads((r) => backfillAgentId(r, agentByToolUse))).toBe(0);
+  });
+
   it('carries the cache savings of recorded token usage into the summary', () => {
     const agg = new LocalSessionAggregator();
     agg.recordToolCall({
@@ -783,6 +834,16 @@ describe('LocalSessionAggregator cross-repo git discovery', () => {
 });
 
 describe('LocalSessionAggregator subagent cost', () => {
+  // A usage older than 48 hours stays out of the day buckets, so the clock is
+  // pinned near the fixed dates below.
+  const NOW = Date.parse('2026-09-12T12:00:00Z');
+  beforeEach(() => {
+    jest.spyOn(Date, 'now').mockReturnValue(NOW);
+  });
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
   it('routes agentId-tagged usage into subagentCostUsd and subagentCostByDayUsd, while also counting it in costByDayUsd', () => {
     const agg = new LocalSessionAggregator();
     const ts = Date.parse('2026-09-11T12:00:00Z');
@@ -797,7 +858,7 @@ describe('LocalSessionAggregator subagent cost', () => {
 
   it('does not touch subagent fields for agentId-less (parent) usage', () => {
     const agg = new LocalSessionAggregator();
-    agg.recordTokenUsage(REAL_ID, { costUsd: 3, timestamp: 1000 });
+    agg.recordTokenUsage(REAL_ID, { costUsd: 3, timestamp: NOW - 1000 });
     // Parent-token-only usage has no tool calls, so it still doesn't emit —
     // add a tool call so the summary is inspectable.
     agg.recordToolCall({ sessionId: REAL_ID, toolName: 'read_file', timestamp: 1 });
@@ -805,7 +866,7 @@ describe('LocalSessionAggregator subagent cost', () => {
     const [summary] = summariesOf(agg);
     expect(summary?.subagentCostUsd).toBe(0);
     expect(summary?.subagentCostByDayUsd).toBeUndefined();
-    expect(summary?.costByDayUsd).toEqual({ [localDateKey(1000)]: 3 });
+    expect(summary?.costByDayUsd).toEqual({ [localDateKey(NOW - 1000)]: 3 });
   });
 
   it('emits a summary for a subagent-only rollup with zero tool calls', () => {
@@ -835,6 +896,31 @@ describe('LocalSessionAggregator subagent cost', () => {
       [localDateKey(day2)]: 4,
     });
     expect(summary?.subagentCostUsd).toBe(5);
+  });
+
+  it('counts subagent reasoning tokens in tokensThinking, as CostTracker does', () => {
+    const agg = new LocalSessionAggregator();
+    agg.recordTokenUsage(REAL_ID, {
+      costUsd: 1,
+      timestamp: 1000,
+      inputTokens: 10,
+      thinkingTokens: 40,
+      agentId: 'agent-1',
+      model: 'claude-sonnet-4-6',
+    });
+
+    // Both writers' copies of the call must agree for their ledgers to union.
+    const [summary] = summariesOf(agg);
+    expect(summary?.tokensThinking).toBe(40);
+  });
+
+  it('takes the platform of a token usage that arrives first, and keeps it afterwards', () => {
+    const agg = new LocalSessionAggregator();
+    agg.recordTokenUsage(REAL_ID, { costUsd: 1, inputTokens: 10, platform: 'cursor' });
+    agg.recordTokenUsage(REAL_ID, { costUsd: 1, inputTokens: 10, platform: 'windsurf' });
+
+    const [summary] = summariesOf(agg);
+    expect(summary?.platform).toBe('cursor');
   });
 
   it('omits costByDayUsd (undefined, not {}) for a rollup with only tool calls and no token usage', () => {
@@ -876,151 +962,171 @@ describe('LocalSessionAggregator subagent cost', () => {
   });
 });
 
-describe('LocalSessionAggregator restart seeding (persistedCostBaseline)', () => {
-  it('folds the persisted baseline in additively on the session’s first agentId usage', () => {
-    const agg = new LocalSessionAggregator({
-      persistedCostBaseline: () => ({
-        estimatedCostUsd: 10,
-        subagentCostUsd: 4,
-        costByDayUsd: { '2026-09-10': 10 },
-        subagentCostByDayUsd: { '2026-09-10': 4 },
-      }),
-    });
-    agg.recordTokenUsage(REAL_ID, {
-      costUsd: 1,
-      // Local noon, so the turn's local day key is the baseline's '2026-09-10'.
-      timestamp: new Date(2026, 8, 10, 12).getTime(),
-      agentId: 'agent-1',
-    });
-
-    const [summary] = summariesOf(agg);
-    // Additive: the persisted baseline (10 all-in / 4 subagent) plus this
-    // turn's own $1 (also subagent-tagged), not a replacement of either.
-    expect(summary?.estimatedCostUsd).toBe(11);
-    expect(summary?.subagentCostUsd).toBe(5);
-    expect(summary?.costByDayUsd).toEqual({ '2026-09-10': 11 });
-    expect(summary?.subagentCostByDayUsd).toEqual({ '2026-09-10': 5 });
-  });
-
-  it('applies the baseline only once, not on every subsequent agentId usage', () => {
-    let calls = 0;
-    const agg = new LocalSessionAggregator({
-      persistedCostBaseline: () => {
-        calls += 1;
-        return {
-          estimatedCostUsd: 10,
-          subagentCostUsd: 10,
-          costByDayUsd: {},
-          subagentCostByDayUsd: {},
-        };
-      },
-    });
-    agg.recordTokenUsage(REAL_ID, { costUsd: 1, timestamp: 1000, agentId: 'agent-1' });
-    agg.recordTokenUsage(REAL_ID, { costUsd: 1, timestamp: 2000, agentId: 'agent-1' });
-    agg.recordTokenUsage(REAL_ID, { costUsd: 1, timestamp: 3000, agentId: 'agent-2' });
-
-    expect(calls).toBe(1);
-    const [summary] = summariesOf(agg);
-    expect(summary?.subagentCostUsd).toBe(13);
-  });
-
-  it('does not seed on rollup creation — an earlier agentId-less (parent) turn must not trigger it', () => {
-    let calls = 0;
-    const agg = new LocalSessionAggregator({
-      persistedCostBaseline: () => {
-        calls += 1;
-        return null;
-      },
-    });
-    agg.recordTokenUsage(REAL_ID, { costUsd: 1, timestamp: 1000 });
-    expect(calls).toBe(0);
-
-    agg.recordTokenUsage(REAL_ID, { costUsd: 1, timestamp: 2000, agentId: 'agent-1' });
-    expect(calls).toBe(1);
-  });
-
-  it('leaves the rollup at its own accumulated total when persistedCostBaseline returns null', () => {
-    const agg = new LocalSessionAggregator({ persistedCostBaseline: () => null });
-    agg.recordTokenUsage(REAL_ID, { costUsd: 2, timestamp: 1000, agentId: 'agent-1' });
-
-    const [summary] = summariesOf(agg);
-    expect(summary?.estimatedCostUsd).toBe(2);
-    expect(summary?.subagentCostUsd).toBe(2);
-  });
-
-  it('never seeds when no persistedCostBaseline option was given', () => {
-    const agg = new LocalSessionAggregator();
-    agg.recordTokenUsage(REAL_ID, { costUsd: 2, timestamp: 1000, agentId: 'agent-1' });
-
-    const [summary] = summariesOf(agg);
-    expect(summary?.estimatedCostUsd).toBe(2);
-    expect(summary?.subagentCostUsd).toBe(2);
-  });
-});
-
-describe('LocalSessionAggregator baseline fold after its own checkpoint', () => {
+describe('LocalSessionAggregator usage ids and the session file', () => {
   const DAY = new Date(2026, 8, 10, 12).getTime();
+  const dirs: string[] = [];
 
-  it('does not re-add parent cost the aggregator already checkpointed', () => {
-    let file: ReturnType<typeof summariesOf>[number] | undefined;
-    const agg = new LocalSessionAggregator({
-      persistedCostBaseline: () =>
-        file === undefined
-          ? null
-          : {
-              estimatedCostUsd: file.estimatedCostUsd as number,
-              subagentCostUsd: file.subagentCostUsd as number,
-              costByDayUsd: file.costByDayUsd as Record<string, number>,
-              subagentCostByDayUsd: file.subagentCostByDayUsd as Record<string, number>,
-            },
-    });
-    agg.recordToolCall({ sessionId: REAL_ID, toolName: 'Read', timestamp: DAY, success: true });
-    agg.recordTokenUsage(REAL_ID, { costUsd: 5, timestamp: DAY });
-    [file] = summariesOf(agg);
-
-    agg.recordTokenUsage(REAL_ID, { costUsd: 1, timestamp: DAY + 1000, agentId: 'agent-1' });
-
-    const [summary] = summariesOf(agg);
-    expect(summary?.estimatedCostUsd).toBe(6);
-    expect(summary?.subagentCostUsd).toBe(1);
-    expect(summary?.costByDayUsd).toEqual({ '2026-09-10': 6 });
-    expect(summary?.subagentCostByDayUsd).toEqual({ '2026-09-10': 1 });
+  beforeEach(() => {
+    jest.spyOn(Date, 'now').mockReturnValue(DAY + 60 * 60 * 1000);
   });
 
-  it('still folds the part of the file another writer added beyond the checkpoint', () => {
-    let fileCost = 0;
-    const agg = new LocalSessionAggregator({
-      persistedCostBaseline: () => ({
-        estimatedCostUsd: fileCost,
-        subagentCostUsd: 0,
-        costByDayUsd: { '2026-09-10': fileCost },
-        subagentCostByDayUsd: {},
-      }),
-    });
-    agg.recordToolCall({ sessionId: REAL_ID, toolName: 'Read', timestamp: DAY, success: true });
-    agg.recordTokenUsage(REAL_ID, { costUsd: 5, timestamp: DAY });
-    summariesOf(agg);
-    fileCost = 8;
+  afterEach(() => {
+    jest.restoreAllMocks();
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
 
-    agg.recordTokenUsage(REAL_ID, { costUsd: 1, timestamp: DAY + 1000, agentId: 'agent-1' });
+  it('keeps a usage recorded more than 48 hours late out of the day buckets', () => {
+    const agg = new LocalSessionAggregator();
+    agg.recordTokenUsage(REAL_ID, { costUsd: 2, timestamp: DAY - 49 * 60 * 60 * 1000 });
+    const [summary] = summariesOf(agg);
+    expect(summary?.estimatedCostUsd).toBe(2);
+    expect(summary?.costByDayUsd).toBeUndefined();
+  });
+
+  function storeIn(): SessionStore {
+    const dir = mkdtempSync(join(tmpdir(), 'aggregator-ledger-'));
+    dirs.push(dir);
+    return new SessionStore({ storagePath: dir });
+  }
+
+  function save(store: SessionStore, agg: LocalSessionAggregator): void {
+    for (const s of summariesOf(agg)) store.saveSession(s as unknown as FullSessionSummary);
+  }
+
+  it('adds nothing for a usage id it already recorded', () => {
+    const agg = new LocalSessionAggregator();
+    agg.recordTokenUsage(REAL_ID, { costUsd: 2, timestamp: DAY, model: 'm', usageId: 'msg_1' });
+    agg.recordTokenUsage(REAL_ID, { costUsd: 2, timestamp: DAY, model: 'm', usageId: 'msg_1' });
 
     const [summary] = summariesOf(agg);
-    expect(summary?.estimatedCostUsd).toBe(9);
-    expect(summary?.costByDayUsd).toEqual({ '2026-09-10': 9 });
+    expect(summary?.estimatedCostUsd).toBe(2);
+    expect(
+      (summary?.modelBreakdown as Record<string, { requestCount: number }>).m?.requestCount,
+    ).toBe(1);
+  });
+
+  it('keeps another writer’s calls when it saves the session, and counts its own once', () => {
+    const store = storeIn();
+    const engine = new LocalSessionAggregator();
+    engine.recordTokenUsage(REAL_ID, { costUsd: 10, timestamp: DAY, usageId: 'msg_engine' });
+    save(store, engine);
+
+    const dashboard = new LocalSessionAggregator();
+    dashboard.recordTokenUsage(REAL_ID, {
+      costUsd: 1,
+      timestamp: DAY + 1000,
+      agentId: 'agent-1',
+      usageId: 'msg_sub',
+    });
+    save(store, dashboard);
+    save(store, dashboard);
+
+    const file = store.loadSession(REAL_ID);
+    expect(file?.estimatedCostUsd).toBe(11);
+    expect(file?.subagentCostUsd).toBe(1);
+    expect(file?.costByDayUsd).toEqual({ '2026-09-10': 11 });
+    expect(file?.subagentCostByDayUsd).toEqual({ '2026-09-10': 1 });
+  });
+
+  it('does not re-add a call another writer also saved', () => {
+    const store = storeIn();
+    const a = new LocalSessionAggregator();
+    const b = new LocalSessionAggregator();
+    a.recordTokenUsage(REAL_ID, { costUsd: 5, timestamp: DAY, usageId: 'msg_shared' });
+    b.recordTokenUsage(REAL_ID, { costUsd: 5, timestamp: DAY, usageId: 'msg_shared' });
+    b.recordTokenUsage(REAL_ID, { costUsd: 3, timestamp: DAY + 1000, usageId: 'msg_b' });
+    save(store, a);
+    save(store, b);
+
+    expect(store.loadSession(REAL_ID)?.estimatedCostUsd).toBe(8);
   });
 });
 
-describe('LocalSessionAggregator baseline fold from a file with a byte-estimate ledger', () => {
+describe('LocalSessionAggregator unsaved rollups', () => {
+  it.each([
+    [
+      'a tool call',
+      (agg: LocalSessionAggregator) =>
+        agg.recordToolCall({ sessionId: 'conv-a', toolName: 'Edit', timestamp: 2000 }),
+    ],
+    [
+      'a self-report',
+      (agg: LocalSessionAggregator) =>
+        agg.recordTokenUsage('conv-a', { timestamp: 2000, inputTokens: 10, selfReported: true }),
+    ],
+    [
+      'subagent usage',
+      (agg: LocalSessionAggregator) =>
+        agg.recordTokenUsage('conv-a', { timestamp: 2000, costUsd: 1, agentId: 'agent-1' }),
+    ],
+  ])('is unsaved from creation, clean once saved, and unsaved again after %s', (_label, change) => {
+    const agg = new LocalSessionAggregator();
+    agg.recordToolCall({ sessionId: 'conv-a', toolName: 'Read', timestamp: 1000 });
+    const states = [agg.isUnsaved('conv-a')];
+    agg.markSaved('conv-a');
+    states.push(agg.isUnsaved('conv-a'));
+    change(agg);
+    states.push(agg.isUnsaved('conv-a'));
+
+    expect(states).toEqual([true, false, true]);
+  });
+
+  it('summarizes a self-report that carries no tokens', () => {
+    const agg = new LocalSessionAggregator();
+    agg.recordTokenUsage(REAL_ID, { timestamp: 1000, selfReported: true });
+
+    expect(summariesOf(agg)).toMatchObject([{ sessionId: REAL_ID, selfReportCount: 1 }]);
+  });
+
+  it('is unsaved again after a late result amends a failed call', () => {
+    const agg = new LocalSessionAggregator();
+    const call = { sessionId: 'conv-a', id: 'call-1', toolName: 'Read', timestamp: 1000 };
+    agg.recordToolCall({ ...call, success: false });
+    agg.markSaved('conv-a');
+
+    agg.amendToolCall({ ...call, success: true, durationMs: 5 } as never);
+
+    expect(agg.isUnsaved('conv-a')).toBe(true);
+  });
+
+  it('summarizes a rollup that holds only a self-report', () => {
+    const agg = new LocalSessionAggregator();
+    agg.recordTokenUsage(REAL_ID, { timestamp: 1000, inputTokens: 10, selfReported: true });
+
+    expect(summariesOf(agg)).toMatchObject([{ sessionId: REAL_ID, selfReportCount: 1 }]);
+  });
+
+  it('never makes a rollup for an id that cannot name a session file', () => {
+    const agg = new LocalSessionAggregator();
+    for (const id of ['bad id!', 'unknown', 'conv-a'])
+      agg.recordToolCall({ sessionId: id, toolName: 'Read', timestamp: 1000 });
+
+    expect(summariesOf(agg).map((s) => s.sessionId)).toEqual(['conv-a']);
+  });
+});
+
+describe('LocalSessionAggregator saving into a pre-ledger file with byte estimates', () => {
   const DAY = new Date(2026, 8, 10, 12).getTime();
   const DAY_KEY = localDateKey(DAY);
+  /** After the file's last write, so it cannot already hold this usage. */
+  const LATER = DAY + 1_000;
 
+  beforeEach(() => {
+    jest.spyOn(Date, 'now').mockReturnValue(DAY + 60 * 60 * 1000);
+  });
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  /** A file a pre-ledger Preflight wrote: $1 exact plus $0.50 of byte estimates. */
   function makeSavedFileWithLedger(shape: 'legacy' | 'stored'): FullSessionSummary {
     const writer = new LocalSessionAggregator();
     writer.recordToolCall({ sessionId: REAL_ID, toolName: 'Read', timestamp: DAY, success: true });
     writer.recordTokenUsage(REAL_ID, { costUsd: 1, timestamp: DAY });
     const [exact] = summariesOf(writer) as unknown as FullSessionSummary[];
+    const { usageLedger: _ledger, ...preLedger } = exact!;
     const withLedger: FullSessionSummary = {
-      ...exact!,
+      ...preLedger,
       estimatedCostUsd: 1.5,
       costByDayUsd: { [DAY_KEY]: 1.5 },
       byteEstimates: {
@@ -1039,11 +1145,11 @@ describe('LocalSessionAggregator baseline fold from a file with a byte-estimate 
   }
 
   it.each(['legacy', 'stored'] as const)(
-    'saves the exact total, the subagent usage and the ledger once (%s file)',
+    'saves the exact total, the subagent usage and the estimates once (%s file)',
     (shape) => {
       const file = makeSavedFileWithLedger(shape);
-      const agg = new LocalSessionAggregator({ persistedCostBaseline: () => file });
-      agg.recordTokenUsage(REAL_ID, { costUsd: 0.25, timestamp: DAY, agentId: 'agent-1' });
+      const agg = new LocalSessionAggregator();
+      agg.recordTokenUsage(REAL_ID, { costUsd: 0.25, timestamp: LATER, agentId: 'agent-1' });
       const [incoming] = summariesOf(agg) as unknown as FullSessionSummary[];
       const merged = mergeSummaries(file, incoming!);
       expect(merged).toMatchObject({
@@ -1057,7 +1163,7 @@ describe('LocalSessionAggregator baseline fold from a file with a byte-estimate 
     },
   );
 
-  it('counts the ledger and the saved calls once when a restart folds into a saved file', () => {
+  it('counts the estimates and the saved calls once when a restart saves into the file', () => {
     const dir = mkdtempSync(join(tmpdir(), 'ledger-fold-'));
     try {
       const store = new SessionStore({ storagePath: dir });
@@ -1065,14 +1171,12 @@ describe('LocalSessionAggregator baseline fold from a file with a byte-estimate 
         ...makeSavedFileWithLedger('stored'),
         toolCallCount: 4,
       });
-      const agg = new LocalSessionAggregator({
-        persistedCostBaseline: (id) => store.loadSession(id),
-      });
-      agg.recordToolCall({ sessionId: REAL_ID, toolName: 'Read', timestamp: DAY, success: true });
-      agg.recordTokenUsage(REAL_ID, { costUsd: 0.25, timestamp: DAY, agentId: 'agent-1' });
+      const agg = new LocalSessionAggregator();
+      agg.recordToolCall({ sessionId: REAL_ID, toolName: 'Read', timestamp: LATER, success: true });
+      agg.recordTokenUsage(REAL_ID, { costUsd: 0.25, timestamp: LATER, agentId: 'agent-1' });
       const [rollup] = summariesOf(agg);
       const prior = store.loadSession(REAL_ID)!.toolCallCount;
-      const kept = agg.withoutCallsOtherProcessesMayCount(rollup!, new Set());
+      const kept = rollup!;
       store.saveSession({
         ...kept,
         toolCallCount: prior + Number(kept.toolCallCount),
@@ -1089,7 +1193,7 @@ describe('LocalSessionAggregator baseline fold from a file with a byte-estimate 
     }
   });
 
-  it('never seeds the total or a day under the saved subagent figures when exactTotals is stale-low', () => {
+  it('never saves the total or a day under the subagent figures when exactTotals is stale-low', () => {
     const file: FullSessionSummary = {
       ...makeSavedFileWithLedger('stored'),
       exactTotals: {
@@ -1101,96 +1205,29 @@ describe('LocalSessionAggregator baseline fold from a file with a byte-estimate 
       subagentCostUsd: 0.5,
       subagentCostByDayUsd: { [DAY_KEY]: 0.5 },
     };
-    const agg = new LocalSessionAggregator({ persistedCostBaseline: () => file });
-    agg.recordTokenUsage(REAL_ID, { costUsd: 0.25, timestamp: DAY, agentId: 'agent-1' });
+    const agg = new LocalSessionAggregator();
+    agg.recordTokenUsage(REAL_ID, { costUsd: 0.25, timestamp: LATER, agentId: 'agent-1' });
     const [incoming] = summariesOf(agg) as unknown as FullSessionSummary[];
-    expect(incoming!.estimatedCostUsd!).toBeGreaterThanOrEqual(incoming!.subagentCostUsd);
-    expect(incoming!.costByDayUsd![DAY_KEY]!).toBeGreaterThanOrEqual(
-      incoming!.subagentCostByDayUsd![DAY_KEY]!,
-    );
     const merged = mergeSummaries(file, incoming!);
     expect(merged.estimatedCostUsd!).toBeGreaterThanOrEqual(merged.subagentCostUsd);
+    expect(merged.costByDayUsd![DAY_KEY]!).toBeGreaterThanOrEqual(
+      merged.subagentCostByDayUsd![DAY_KEY]!,
+    );
     expect(merged.subagentCostUsd).toBe(0.75);
   });
 
-  it('seeds a saved subagent day that the exact per-day costs do not list', () => {
+  it('keeps a saved subagent day that the exact per-day costs do not list', () => {
     const otherDay = localDateKey(new Date(2026, 8, 9, 12).getTime());
     const file: FullSessionSummary = {
       ...makeSavedFileWithLedger('stored'),
       subagentCostUsd: 0.5,
       subagentCostByDayUsd: { [otherDay]: 0.5 },
     };
-    const agg = new LocalSessionAggregator({ persistedCostBaseline: () => file });
-    agg.recordTokenUsage(REAL_ID, { costUsd: 0.25, timestamp: DAY, agentId: 'agent-1' });
+    const agg = new LocalSessionAggregator();
+    agg.recordTokenUsage(REAL_ID, { costUsd: 0.25, timestamp: LATER, agentId: 'agent-1' });
     const [incoming] = summariesOf(agg) as unknown as FullSessionSummary[];
-    expect(incoming!.costByDayUsd![otherDay]).toBe(0.5);
+    expect(mergeSummaries(file, incoming!).costByDayUsd![otherDay]).toBe(0.5);
   });
-});
-
-describe('stripHeredocs', () => {
-  it.each([
-    ['a closed heredoc', "cat <<'EOF'\ngit push\nEOF\ngit log", "cat <<'EOF'\ngit log", false],
-    [
-      'a heredoc inside "$( … )"',
-      'git commit -m "$(cat <<\'EOF\'\nfix: git push\nEOF\n)" && git push',
-      'git commit -m "$(cat <<\'EOF\'\n)" && git push',
-      false,
-    ],
-    ['a <<- heredoc', 'cat <<-EOF\n\tgit push\n\tEOF\ngit log', 'cat <<-EOF\ngit log', false],
-    [
-      'a heredoc with CRLF line ends',
-      'cat <<EOF\r\ngit push\r\nEOF\r\ngit log',
-      'cat <<EOF\r\ngit log',
-      false,
-    ],
-    ['a here-string', 'grep -q x <<<"$(gh pr view 1)"\ngit push', null, false],
-    ['a double-quoted <<', 'gh pr comment 1 --body "see <<X"\ngit push', null, true],
-    ['a single-quoted <<', "echo 'a <<B'\ngit push", null, true],
-    ['a quoted "<<EOF"', 'echo "<<EOF"\ngit push', null, true],
-    ['a << in a comment with an apostrophe', "# don't <<X\ngit push", null, true],
-    ['a << before a number', 'echo $((1<<2))\ngit push', null, false],
-    [
-      'a quoted << before a real heredoc',
-      'echo "see <<X" && cat <<EOF\ngit push\nEOF\ngit log',
-      'echo "see <<X" && cat <<EOF\ngit log',
-      true,
-    ],
-    [
-      'a quoted <<EOF that a real heredoc closes',
-      'gh pr merge 1 --body "see <<EOF"\ngh pr comment 1 <<\'EOF\'\nDone.\nEOF',
-      'gh pr merge 1 --body "see <<EOF"',
-      true,
-    ],
-  ])('reads %s and reports no unclosed heredoc', (_label, command, text, readingsDiffer) => {
-    expect(stripHeredocs(command)).toEqual({
-      text: text ?? command,
-      unclosed: false,
-      readingsDiffer,
-    });
-  });
-
-  it.each([
-    ['a heredoc whose terminator never comes', 'cat <<EOF\ngit log\n', 'cat <<EOF', false],
-    ['an unquoted << in arithmetic', 'echo $((1<<N))\ngit push', 'echo $((1<<N))', false],
-    ['a quoted << whose quote never closes', 'echo "see <<X\ngit push', 'echo "see <<X', true],
-    [
-      'a <<- terminator indented with spaces',
-      'cat <<-EOF\n  git push\n  EOF\ngit log',
-      'cat <<-EOF',
-      false,
-    ],
-    [
-      'a terminator with a trailing space',
-      'cat <<EOF\ngit push\nEOF \ngit log',
-      'cat <<EOF',
-      false,
-    ],
-  ])(
-    'drops the lines after %s and reports it unclosed',
-    (_label, command, text, readingsDiffer) => {
-      expect(stripHeredocs(command)).toEqual({ text, unclosed: true, readingsDiffer });
-    },
-  );
 });
 
 describe('LocalSessionAggregator first spend of a day against a saved file', () => {
@@ -1221,7 +1258,8 @@ describe('LocalSessionAggregator first spend of a day against a saved file', () 
   it('saves no first spend for a day a legacy file already spent on', () => {
     const file = savedFile({ estimatedCostUsd: 2, costByDayUsd: { [DAY_KEY]: 2 } });
     const merged = mergeSummaries(file, restartedSummary());
-    expect(merged.costByDayUsd?.[DAY_KEY]).toBe(3);
+    // The restart's $3 call came after the file's last write, so it adds.
+    expect(merged.costByDayUsd?.[DAY_KEY]).toBe(5);
     expect(merged.firstActivityByDayMs?.[DAY_KEY]).toBeUndefined();
     expect(buildCostTrackerSeed(merged).dayFirstActivityMs).toBeUndefined();
   });
@@ -1252,7 +1290,7 @@ describe('LocalSessionAggregator first spend of a day against a saved file', () 
         costByDayUsd: { [localDateKey(yesterday)]: 10, [DAY_KEY]: 10 },
         firstActivityByDayMs: saved,
       });
-      const agg = new LocalSessionAggregator({ persistedCostBaseline: () => file });
+      const agg = new LocalSessionAggregator();
       agg.recordTokenUsage(REAL_ID, { costUsd: 1, timestamp: yesterday - 3_600_000 });
       agg.recordTokenUsage(REAL_ID, { costUsd: usd, timestamp: RESTART, agentId: 'sub' });
       const [incoming] = summariesOf(agg) as unknown as FullSessionSummary[];
@@ -1273,10 +1311,12 @@ describe('LocalSessionAggregator first spend of a day against a saved file', () 
         costByDayUsd: { [localDateKey(yesterday)]: 10, [DAY_KEY]: 10 },
         firstActivityByDayMs: saved,
       });
-      const agg = new LocalSessionAggregator({ persistedCostBaseline: () => file });
+      const agg = new LocalSessionAggregator();
       agg.recordTokenUsage(REAL_ID, { costUsd: usd, timestamp: RESTART, agentId: 'sub' });
       const [incoming] = summariesOf(agg) as unknown as FullSessionSummary[];
-      expect(mergeSummaries(file, incoming!).firstActivityByDayMs).toEqual(saved);
+      // A $0 usage alone gives the restart nothing to save, so the file stands.
+      const merged = incoming ? mergeSummaries(file, incoming) : file;
+      expect(merged.firstActivityByDayMs).toEqual(saved);
     },
   );
 });
@@ -1312,5 +1352,129 @@ describe('saved timeline past the cap', () => {
     expect(stamps).toHaveLength(10_000);
     expect(stamps[0]).toBe(26);
     expect(stamps.at(-1)).toBe(10_025);
+  });
+});
+
+const closedTask = (agg: LocalSessionAggregator, sessionId: string, at: number): void => {
+  agg.recordToolCall({ sessionId, toolName: 'Read', timestamp: at });
+  agg.recordToolCall({ sessionId, toolName: 'AskUserQuestion', timestamp: at + 1 });
+};
+
+describe('saved taskCount', () => {
+  const OTHER_ID = '5b0f3c1e-92d4-4f7a-8a63-0d2c7e9b1a55';
+  const taskCountsById = (agg: LocalSessionAggregator): Record<string, unknown> =>
+    Object.fromEntries(summariesOf(agg).map((s) => [String(s.sessionId), s.taskCount]));
+
+  it('counts the tasks a session closed', () => {
+    const agg = new LocalSessionAggregator();
+    closedTask(agg, REAL_ID, 1000);
+    closedTask(agg, REAL_ID, 2000);
+
+    expect(taskCountsById(agg)).toEqual({ [REAL_ID]: 2 });
+  });
+
+  it('keeps two concurrent sessions from sharing a count', () => {
+    const agg = new LocalSessionAggregator();
+    closedTask(agg, REAL_ID, 1000);
+    closedTask(agg, OTHER_ID, 1100);
+    closedTask(agg, REAL_ID, 2000);
+
+    expect(taskCountsById(agg)).toEqual({ [REAL_ID]: 2, [OTHER_ID]: 1 });
+  });
+
+  it('closes a session task on its own Stop and leaves another session open', () => {
+    const agg = new LocalSessionAggregator();
+    agg.recordToolCall({ sessionId: REAL_ID, toolName: 'Read', timestamp: 1000 });
+    agg.recordToolCall({ sessionId: OTHER_ID, toolName: 'Read', timestamp: 1000 });
+    agg.markTaskBoundary(REAL_ID, 1500);
+    agg.recordToolCall({ sessionId: REAL_ID, toolName: 'Read', timestamp: 2000 });
+    agg.recordToolCall({ sessionId: OTHER_ID, toolName: 'Read', timestamp: 2000 });
+    agg.markTaskBoundary(REAL_ID, 2500);
+
+    expect(taskCountsById(agg)).toEqual({ [REAL_ID]: 2, [OTHER_ID]: 0 });
+  });
+
+  it('does not count a prompt that made no tool call', () => {
+    const agg = new LocalSessionAggregator();
+    agg.recordToolCall({ sessionId: REAL_ID, toolName: 'Read', timestamp: 1000 });
+    agg.markTaskBoundary(REAL_ID, 1500);
+    agg.startTask(REAL_ID, 2000);
+    agg.markTaskBoundary(REAL_ID, 2500);
+
+    expect(taskCountsById(agg)).toEqual({ [REAL_ID]: 1 });
+  });
+
+  it('counts a task only once it closes', () => {
+    const agg = new LocalSessionAggregator();
+    agg.recordToolCall({ sessionId: REAL_ID, toolName: 'Read', timestamp: 1000 });
+    agg.startTask(REAL_ID, 1500);
+    expect(taskCountsById(agg)).toEqual({ [REAL_ID]: 0 });
+
+    agg.markTaskBoundary(REAL_ID, 1700);
+    expect(taskCountsById(agg)).toEqual({ [REAL_ID]: 1 });
+  });
+});
+
+describe('saved share', () => {
+  it('saves a Bash call another writer also drained as one command', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agg-bash-'));
+    try {
+      const store = new SessionStore({ storagePath: dir });
+      const bash = { sessionId: REAL_ID, toolName: 'Bash', toolUseId: 'toolu_b', timestamp: 1000 };
+      for (const drainer of [new LocalSessionAggregator(), new LocalSessionAggregator()]) {
+        drainer.recordToolCall(bash);
+        store.writer('aggregator').save({
+          summary: summariesOf(drainer)[0] as unknown as FullSessionSummary,
+          retracted: false,
+        });
+      }
+
+      expect(store.loadSession(REAL_ID)).toMatchObject({ toolCallCount: 1, bashCommandCount: 1 });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("saves only what it drained, and the session adds it to an earlier writer's file", () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agg-share-'));
+    try {
+      const store = new SessionStore({ storagePath: dir });
+      const noon = new Date(2026, 8, 10, 12).getTime();
+      const day = localDateKey(noon);
+      // A usage recorded more than 48 hours late joins no day bucket.
+      jest.spyOn(Date, 'now').mockReturnValue(noon + 60 * 60 * 1000);
+      const earlier = new LocalSessionAggregator();
+      closedTask(earlier, REAL_ID, noon - 5000);
+      earlier.recordTokenUsage(REAL_ID, { costUsd: 10, timestamp: noon - 4000, agentId: 'a' });
+      const save = (agg: LocalSessionAggregator) =>
+        store.writer('aggregator').save({
+          summary: summariesOf(agg)[0] as unknown as FullSessionSummary,
+          retracted: false,
+        });
+      save(earlier);
+
+      const restarted = new LocalSessionAggregator();
+      restarted.recordTokenUsage(REAL_ID, { costUsd: 1, timestamp: noon, agentId: 'a' });
+      restarted.recordTokenUsage(REAL_ID, { costUsd: 2, timestamp: noon + 1 });
+      closedTask(restarted, REAL_ID, noon + 2);
+
+      expect(summariesOf(restarted)[0]).toMatchObject({
+        estimatedCostUsd: 3,
+        subagentCostUsd: 1,
+        costByDayUsd: { [day]: 3 },
+        taskCount: 1,
+      });
+      save(restarted);
+      expect(store.loadSession(REAL_ID)).toMatchObject({
+        estimatedCostUsd: 13,
+        subagentCostUsd: 11,
+        costByDayUsd: { [day]: 13 },
+        firstActivityByDayMs: { [day]: noon - 4000 },
+        taskCount: 2,
+      });
+    } finally {
+      jest.restoreAllMocks();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

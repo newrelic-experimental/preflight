@@ -7,12 +7,13 @@ import {
   GitEfficiencyTracker,
   parseDefaultBranchFromSymbolicRef,
 } from './git-efficiency-tracker.js';
-import { gitCommandTargetDir, stripHeredocBodies } from './local-session-aggregator.js';
+import { gitCommandTargetDir } from './local-session-aggregator.js';
+import { readShell } from './shell-lexer.js';
 import { HookEventProcessor } from '../hooks/event-processor.js';
 import { ClaudeCodeAdapter } from '../platforms/claude-code-adapter.js';
 import { LocalStore } from '../storage/local-store.js';
 import type { HookEvent, ToolCallRecord, ReplayTimelineEntry } from '../storage/types.js';
-import { MetricAggregator } from '../shared/index.js';
+import { MetricAggregator } from '../core/index.js';
 
 const stderrSpy = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
 afterAll(() => stderrSpy.mockRestore());
@@ -1287,6 +1288,14 @@ describe('GitEfficiencyTracker', () => {
       expect(mergeEvent?.prNumber).toBe('42');
     });
 
+    it('does not count a `gh pr merge` quoted in a commit message when a `(` sits inside a later word', () => {
+      tracker.recordToolCall(
+        makeRecord({ command: 'git commit -m "note; gh pr merge 9" && echo ${x//(/}' }),
+      );
+
+      expect(tracker.getMetrics().prMetrics.merged).toBe(0);
+    });
+
     it('tracks gh pr edit/ready as prsUpdated', () => {
       tracker.recordToolCall(makeRecord({ command: 'gh pr edit 7 --add-label ready' }));
       tracker.recordToolCall(makeRecord({ command: 'gh pr ready 7' }));
@@ -1459,6 +1468,65 @@ describe('GitEfficiencyTracker', () => {
 
       const metrics = tracker.getMetrics();
       expect(metrics.prMetrics.created).toBe(0);
+    });
+
+    const activityOf = (t: GitEfficiencyTracker): string[] =>
+      t.getMetrics().prMetrics.prActivity.map((e) => `${e.action} ${e.prNumber}`);
+
+    it('lists a close, reopen or merge only when it happened', () => {
+      const steps: [string, Partial<ToolCallRecord>][] = [
+        ['gh pr close 5', { success: false }],
+        ['gh pr merge 6', { success: false }],
+        ['gh pr reopen 4', { success: false }],
+        ['gh pr close 7 | tail', {}],
+        ['gh pr merge 10', { runInBackground: true }],
+        ['gh pr merge 11 --auto', {}],
+        ["gh pr close 12 && cat <<'EOF'\nnever closed", {}],
+        ['gh pr close 8', {}],
+        ['gh pr reopen 8', {}],
+        ['gh pr merge 9 --squash', {}],
+      ];
+      for (const [command, extra] of steps)
+        tracker.recordToolCall(makeRecord({ command, ...extra }));
+
+      expect(activityOf(tracker)).toEqual(['close 8', 'reopen 8', 'merge 9']);
+      expect(tracker.getMetrics().prMetrics.merged).toBe(1);
+    });
+
+    it('still counts a create piped into tail', () => {
+      tracker.recordToolCall(makeRecord({ command: 'gh pr create --fill | tail -1' }));
+
+      expect(activityOf(tracker)).toEqual(['create null']);
+      expect(tracker.getMetrics().prMetrics.created).toBe(1);
+    });
+
+    it('still lists a failed checks or view, which read the PR', () => {
+      tracker.recordToolCall(makeRecord({ command: 'gh pr checks 3', success: false }));
+      tracker.recordToolCall(makeRecord({ command: 'gh pr view 3 | head', success: false }));
+
+      expect(activityOf(tracker)).toEqual(['checks 3', 'view 3']);
+    });
+
+    it('does not list a background close replayed from a saved session', () => {
+      tracker.replayTimeline([
+        {
+          timestamp: 1000,
+          toolName: 'Bash',
+          durationMs: null,
+          success: true,
+          command: 'gh pr close 5',
+          runInBackground: true,
+        },
+        {
+          timestamp: 2000,
+          toolName: 'Bash',
+          durationMs: null,
+          success: true,
+          command: 'gh pr close 6',
+        },
+      ]);
+
+      expect(activityOf(tracker)).toEqual(['close 6']);
     });
   });
 
@@ -2238,46 +2306,59 @@ describe('GitEfficiencyTracker', () => {
       expect(sumOf('ai.git.pr_created')).toBe(1);
       expect(sumOf('ai.git.pr_merged')).toBe(1);
     });
+
+    it('counts in ai.git.pr_merged only the merges that happened', () => {
+      tracker.recordToolCall(makeRecord({ command: 'gh pr merge 6', success: false }));
+      tracker.recordToolCall(makeRecord({ command: 'gh pr merge 7 | tail' }));
+      tracker.recordToolCall(makeRecord({ command: 'gh pr merge 8 --auto' }));
+      tracker.recordToolCall(makeRecord({ command: 'gh pr merge 9' }));
+
+      const aggregator = new MetricAggregator();
+      tracker.emitMetrics(aggregator);
+      const merged = aggregator.harvest(60_000).find((m) => m.name === 'ai.git.pr_merged');
+
+      expect((merged?.value as { sum: number } | undefined)?.sum).toBe(1);
+    });
   });
 });
 
 describe('gitCommandTargetDir()', () => {
   it('falls back to the tool call cwd for a plain git command', () => {
-    expect(gitCommandTargetDir('git status --short', '/home/u/aic')).toBe('/home/u/aic');
+    expect(gitCommandTargetDir(readShell('git status --short'), '/home/u/aic')).toBe('/home/u/aic');
   });
 
   it('prefers the -C target over cwd, so work driven from one repo at another is attributed correctly', () => {
-    expect(gitCommandTargetDir('git -C /home/u/other log --oneline -1', '/home/u/aic')).toBe(
-      '/home/u/other',
-    );
+    expect(
+      gitCommandTargetDir(readShell('git -C /home/u/other log --oneline -1'), '/home/u/aic'),
+    ).toBe('/home/u/other');
   });
 
   it('handles a quoted -C path containing spaces', () => {
-    expect(gitCommandTargetDir('git -C "/home/u/my repo" status', '/home/u/aic')).toBe(
+    expect(gitCommandTargetDir(readShell('git -C "/home/u/my repo" status'), '/home/u/aic')).toBe(
       '/home/u/my repo',
     );
   });
 
   it('resolves the target of a cd && git chain', () => {
-    expect(gitCommandTargetDir('cd /home/u/worktree && git commit -m x', '/home/u/aic')).toBe(
-      '/home/u/worktree',
-    );
+    expect(
+      gitCommandTargetDir(readShell('cd /home/u/worktree && git commit -m x'), '/home/u/aic'),
+    ).toBe('/home/u/worktree');
   });
 
   it('ignores -C belonging to a different command', () => {
-    expect(gitCommandTargetDir('tar -C /tmp -xf a.tar && git status', '/home/u/aic')).toBe(
-      '/home/u/aic',
-    );
+    expect(
+      gitCommandTargetDir(readShell('tar -C /tmp -xf a.tar && git status'), '/home/u/aic'),
+    ).toBe('/home/u/aic');
   });
 
   it('returns null when there is no target and no cwd', () => {
-    expect(gitCommandTargetDir('git status', undefined)).toBeNull();
+    expect(gitCommandTargetDir(readShell('git status'), undefined)).toBeNull();
   });
 
   it('skips -c config flags preceding -C', () => {
-    expect(gitCommandTargetDir('git -c core.pager=cat -C /home/u/repo log', '/home/u/aic')).toBe(
-      '/home/u/repo',
-    );
+    expect(
+      gitCommandTargetDir(readShell('git -c core.pager=cat -C /home/u/repo log'), '/home/u/aic'),
+    ).toBe('/home/u/repo');
   });
 });
 
@@ -2320,27 +2401,6 @@ describe('GitEfficiencyTracker repo attribution', () => {
     );
     const [event] = tracker.getMetrics().gitCommandTimeline;
     expect(event?.command).not.toContain('ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA');
-  });
-});
-
-describe('stripHeredocBodies()', () => {
-  it('drops an inline script body but keeps the introducing line', () => {
-    const out = stripHeredocBodies("python3 - <<'PY'\ngit push --force\nPY\necho done");
-    expect(out).toBe("python3 - <<'PY'\necho done");
-  });
-
-  it('keeps the body of an unterminated heredoc from leaking a terminator match', () => {
-    const out = stripHeredocBodies('cat <<EOF\ngit log\n');
-    expect(out).toBe('cat <<EOF');
-  });
-
-  it('honours <<- tab-stripped terminators', () => {
-    const out = stripHeredocBodies('cat <<-EOF\n\tgit push\n\tEOF\ngit status');
-    expect(out).toBe('cat <<-EOF\ngit status');
-  });
-
-  it('leaves commands without a heredoc untouched', () => {
-    expect(stripHeredocBodies('git push origin main')).toBe('git push origin main');
   });
 });
 

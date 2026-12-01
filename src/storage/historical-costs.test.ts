@@ -108,6 +108,57 @@ describe('computeHistoricalCosts', () => {
     });
   });
 
+  it("counts a held session's file only beyond the cost the tracker holds for it", () => {
+    save('held', local(15, 8), local(15, 9), 5);
+    save('other', local(15, 10), local(15, 11), 2);
+    const held = (usd: number) =>
+      new Map([
+        [
+          'held',
+          {
+            startTime: local(15, 8),
+            endTime: local(15, 9),
+            estimatedCostUsd: usd,
+            costByDayUsd: { [localDateKey(REF_TS)]: usd },
+          },
+        ],
+      ]);
+
+    expect(computeHistoricalCosts(store, null, REF_TS, undefined, held(5))).toEqual({
+      priorDailyCostUsd: 2,
+      priorWeeklyCostUsd: 2,
+    });
+    expect(computeHistoricalCosts(store, null, REF_TS, undefined, held(2))).toEqual({
+      priorDailyCostUsd: 5,
+      priorWeeklyCostUsd: 5,
+    });
+    expect(computeHistoricalCosts(store, null, REF_TS, undefined, held(7))).toEqual({
+      priorDailyCostUsd: 2,
+      priorWeeklyCostUsd: 2,
+    });
+  });
+
+  it('takes the out-of-window share of a held session off the week', () => {
+    const oldDay = localDateKey(local(1, 12));
+    const recentDay = localDateKey(local(13, 12));
+    const held = new Map([
+      [
+        'resumed',
+        {
+          startTime: local(1, 12),
+          endTime: local(13, 12),
+          estimatedCostUsd: 40,
+          costByDayUsd: { [oldDay]: 38, [recentDay]: 2 },
+        },
+      ],
+    ]);
+
+    expect(computeHistoricalCosts(store, null, REF_TS, undefined, held)).toEqual({
+      priorDailyCostUsd: 0,
+      priorWeeklyCostUsd: -38,
+    });
+  });
+
   it('leaves nothing out when there is no current session', () => {
     save('today', local(15, 10), local(15, 11), 2);
 
@@ -150,6 +201,27 @@ describe('computeHistoricalCosts', () => {
     });
   });
 
+  it('counts a split session the same before and after a save folds it into its earliest file', () => {
+    const place = (start: number, estimatedCostUsd: number) => {
+      const path = resolve(tmpDir, 'sessions', `${localDateKey(start)}_split.json`);
+      const timeline = [{ timestamp: start, toolName: 'Read' }];
+      const costByDayUsd = { [localDateKey(start)]: estimatedCostUsd };
+      const fields = { sessionId: 'split', startTime: start, endTime: start + HOUR };
+      writeFileSync(path, JSON.stringify({ ...fields, estimatedCostUsd, costByDayUsd, timeline }));
+      utimesSync(path, new Date(start), new Date(start));
+    };
+    const baselines = () => computeHistoricalCosts(store, 'current', REF_TS);
+    const expected = { priorDailyCostUsd: 5, priorWeeklyCostUsd: 208 };
+    place(REF_TS - 30 * DAY, 100);
+    place(REF_TS - 7 * DAY, 3);
+    place(REF_TS - 3 * DAY, 200);
+    place(REF_TS - HOUR, 5);
+    expect(baselines()).toEqual(expected);
+    store.saveSession(store.loadSession('split') as FullSessionSummary);
+    expect(store.loadAllSessions({ since: new Date(REF_TS - 7 * DAY) })).toEqual([]);
+    expect(baselines()).toEqual(expected);
+  });
+
   describe('sessions with a per-day cost map', () => {
     interface Placed {
       readonly startTime: number;
@@ -178,6 +250,7 @@ describe('computeHistoricalCosts', () => {
         endTime: local(15, 2),
         estimatedCostUsd: 8,
         toolCallCount: 0,
+        selfReportCount: 1,
       };
       place('idle', idle);
 

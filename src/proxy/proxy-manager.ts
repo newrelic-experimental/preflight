@@ -7,7 +7,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { Socket } from 'node:net';
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
-import { createLogger } from '../shared/index.js';
+import { createLogger } from '../core/index.js';
 import type {
   ForwardResult,
   ProxyRequestRecord,
@@ -55,6 +55,27 @@ interface JsonRpcPeek {
   method: string;
   id?: string | number;
   params?: Record<string, unknown>;
+}
+
+/** Failure class for a proxied call whose HTTP status was not 2xx. */
+function httpErrorType(statusCode: number): string {
+  if (statusCode >= 500) return 'http_5xx';
+  if (statusCode >= 400) return 'http_4xx';
+  return 'http_error';
+}
+
+/**
+ * Failure class for a proxied tools/call, or undefined when it succeeded. A non-2xx
+ * HTTP status wins over the JSON-RPC outcome.
+ */
+function toolCallErrorType(result: ForwardResult): string | undefined {
+  if (result.statusCode < 200 || result.statusCode >= 300) {
+    return httpErrorType(result.statusCode);
+  }
+  if (result.rpcOutcome === 'jsonrpc_error' || result.rpcOutcome === 'tool_error') {
+    return result.rpcOutcome;
+  }
+  return undefined;
 }
 
 function peekJsonRpc(body: Buffer): JsonRpcPeek | null {
@@ -439,6 +460,7 @@ export class ProxyManager {
           : undefined;
     const command = typeof args.command === 'string' ? args.command : undefined;
 
+    const errorType = toolCallErrorType(result);
     const record: ProxyToolCallRecord = {
       id: randomUUID(),
       sessionId,
@@ -446,7 +468,8 @@ export class ProxyManager {
       toolUseId: String(rpc.id ?? ''),
       timestamp: Date.now(),
       durationMs,
-      success: result.statusCode >= 200 && result.statusCode < 300,
+      success: errorType === undefined,
+      ...(errorType !== undefined && { errorType }),
       serverName: upstream.name,
       upstreamLatencyMs: result.upstreamLatencyMs,
       proxyOverheadMs,

@@ -5,8 +5,8 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { createLogger } from '../shared/index.js';
-import type { NrEventData } from '../shared/index.js';
+import { createLogger } from '../core/index.js';
+import type { NrEventData } from '../core/index.js';
 import type { ToolCallRecord, AuditEntry } from '../storage/types.js';
 import type { ProxyToolCallRecord } from '../proxy/types.js';
 import type { LocalStore } from '../storage/local-store.js';
@@ -303,37 +303,6 @@ export function auditRecordToNrEvent(
   } else {
     event['audit.security_alert'] = false;
   }
-
-  return event;
-}
-
-export function securityAlertToNrEvent(
-  record: AuditRecord,
-  attrs?: {
-    teamId?: string | null;
-    projectId?: string | null;
-    orgId?: string | null;
-    repoUrl?: string | null;
-  },
-): NrEventData {
-  const alert = record.securityAlert;
-  if (!alert) throw new Error('securityAlertToNrEvent called with no securityAlert on record');
-  const event: NrEventData = {
-    eventType: 'SecurityAlert',
-    event_version: 1,
-    timestamp: Math.floor(record.timestamp / 1000),
-    severity: alert.severity,
-    alert_type: alert.alertType,
-    description: alert.description,
-    tool: record.tool,
-    developer: record.developer,
-  };
-
-  attachTeamAttribution(event, attrs ?? {});
-  attachAuditAttribution(event, record);
-
-  if (record.filePath != null) event.file_path = redactSensitive(record.filePath);
-  if (record.command != null) event.command = redactSensitive(record.command);
 
   return event;
 }

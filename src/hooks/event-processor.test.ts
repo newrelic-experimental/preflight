@@ -5,8 +5,12 @@ import { tmpdir } from 'node:os';
 import { MAX_AGENT_TYPE_LENGTH } from '../lib/agent-id.js';
 import { appendToHookBuffer } from '../storage/hook-buffer.js';
 import { LocalStore } from '../storage/local-store.js';
-import { HookEventProcessor } from './event-processor.js';
+import { DEFAULT_MAX_PENDING, HookEventProcessor } from './event-processor.js';
+import { LocalSessionAggregator, RepoNameResolver } from '../metrics/local-session-aggregator.js';
+import { SessionTracker } from '../metrics/session-tracker.js';
 import { SkillActivationTracker } from '../metrics/skill-activation-tracker.js';
+import { DEFAULT_IDLE_TIMEOUT_MS } from '../metrics/task-detector.js';
+import { ToolSelectionScorer } from '../metrics/tool-selection-scorer.js';
 import { AntigravityAdapter } from '../platforms/antigravity-adapter.js';
 import { CLAUDE_CODE_ENV_SIGNALS } from '../platforms/claude-code-adapter.js';
 import {
@@ -267,6 +271,22 @@ describe('HookEventProcessor', () => {
       expect(record.agentType).toBe('Explore');
     });
 
+    it('drops a malformed or oversized agentId and falls back to the post event', () => {
+      const processor = new HookEventProcessor({ store, onRecord });
+
+      processor.processEvents([
+        makePreEvent({ agentId: 'x'.repeat(500) }),
+        makePostEvent({ agentId: 'agent-def456' }),
+      ]);
+      processor.processEvents([
+        makePreEvent({ toolUseId: 'toolu_2', agentId: 'agent\nforged' }),
+        makePostEvent({ toolUseId: 'toolu_2' }),
+      ]);
+
+      expect(records[0]!.agentId).toBe('agent-def456');
+      expect(records[1]!.agentId).toBeUndefined();
+    });
+
     it('falls back to the post event transcriptPath/permissionMode when the pre event has none', () => {
       const processor = new HookEventProcessor({ store, onRecord });
 
@@ -406,6 +426,263 @@ describe('HookEventProcessor', () => {
     });
   });
 
+  describe('two completions for one call', () => {
+    const failedPost = makePostEvent({
+      tool: 'Bash',
+      toolUseId: 'toolu_002',
+      timestamp: 1150,
+      success: false,
+      outputSize: 64,
+    });
+    const succeededPost = { ...failedPost, success: true };
+    const failure = makeFailureEvent({ timestamp: 1200 });
+    const pre = makePreEvent({ tool: 'Bash', toolUseId: 'toolu_002', timestamp: 1000 });
+
+    let amends: ToolCallRecord[];
+    function finalRecords(events: HookEvent[]): ToolCallRecord[] {
+      amends = [];
+      const processor = new HookEventProcessor({
+        store,
+        onRecord,
+        onRecordAmend: (record) => amends.push(record),
+      });
+      processor.processEvents(events);
+      return records.map((r) =>
+        amends.filter((a) => a.id === r.id).reduce((prev, a) => amendRecord(prev, a), r),
+      );
+    }
+
+    it.each([
+      ['a failed post, then a failure event', [pre, failedPost, failure]],
+      ['a failure event, then a failed post', [pre, failure, failedPost]],
+      ['a succeeded post, then a failure event', [pre, succeededPost, failure]],
+      ['a failure event, then a succeeded post', [pre, failure, succeededPost]],
+      ['a failed post, then a failure event, with no pre', [failedPost, failure]],
+    ])('records %s once, failed, with the error text', (_label, events) => {
+      expect(finalRecords(events)).toMatchObject([
+        {
+          toolUseId: 'toolu_002',
+          success: false,
+          error: 'Command exited with non-zero status code 1',
+          outputSizeBytes: 64,
+          durationMs: events[0] === pre ? (events[1] as PostHookEvent).timestamp - 1000 : null,
+        },
+      ]);
+    });
+
+    it("takes the later report's tool output where the first had none", () => {
+      const withExitCode = { ...failedPost, toolOutput: { exitCode: 1 } };
+      expect(finalRecords([pre, failure, withExitCode])).toMatchObject([{ exitCode: 1 }]);
+    });
+
+    it("keeps the first report's value where both reports carry one", () => {
+      const larger = { ...failedPost, outputSize: 128 };
+      expect(finalRecords([pre, failedPost, larger, failure])).toMatchObject([
+        { outputSizeBytes: 64 },
+      ]);
+    });
+
+    it('amends once when the same report repeats', () => {
+      finalRecords([pre, failedPost, failure, failure]);
+      expect(amends).toHaveLength(1);
+    });
+
+    it.each([
+      ['a post', succeededPost],
+      ['a failure event', failure],
+    ])('records a pre and %s as one record, unamended', (_label, completion) => {
+      const onRecordAmend = jest.fn();
+      const processor = new HookEventProcessor({ store, onRecord, onRecordAmend });
+      processor.processEvents([pre, completion]);
+
+      expect(records).toMatchObject([{ success: completion.success }]);
+      expect(onRecordAmend).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['with', [makePreEvent({ sessionId: 'sess-b' }), makePostEvent({ sessionId: 'sess-b' })]],
+      ['without', [makePostEvent({ sessionId: 'sess-b' })]],
+    ])('records a call %s a pre in another session that reuses the id', (_label, other) => {
+      const call = [makePreEvent({ sessionId: 'sess-a' }), makePostEvent({ sessionId: 'sess-a' })];
+      finalRecords([...call, ...other]);
+
+      expect(records.map((r) => r.sessionId)).toEqual(['sess-a', 'sess-b']);
+      expect(amends).toEqual([]);
+    });
+
+    it('records a new call when a pre reuses the id of a completed one', () => {
+      finalRecords([pre, failedPost, pre, failure]);
+
+      expect(records).toMatchObject([{ success: false }, { success: false, error: failure.error }]);
+      expect(amends).toEqual([]);
+    });
+
+    it('keeps at most maxPendingEvents completed calls to amend', () => {
+      const amends: ToolCallRecord[] = [];
+      const processor = new HookEventProcessor({
+        store,
+        onRecord,
+        maxPendingEvents: 1,
+        onRecordAmend: (record) => amends.push(record),
+      });
+      processor.processEvents([failedPost, makePostEvent({ toolUseId: 'toolu_other' }), failure]);
+
+      expect(records).toHaveLength(3);
+      expect(amends).toEqual([]);
+    });
+  });
+
+  describe('session stats for two completions of one call', () => {
+    class NoRepoResolver extends RepoNameResolver {
+      override resolve(): null {
+        return null;
+      }
+    }
+
+    const sessionId = 'a143754c-f742-40b7-bf1a-7dc01ad1932f';
+    const pre = makePreEvent({ tool: 'Bash', toolUseId: 'toolu_002', sessionId });
+    const succeeded = makePostEvent({ tool: 'Bash', toolUseId: 'toolu_002', sessionId });
+    const failure = makeFailureEvent({ sessionId, isInterrupt: true });
+    const failedOnce = {
+      toolCallCount: 1,
+      toolErrorCount: 1,
+      toolErrorsByType: { interrupted: 1 },
+      toolSuccessRate: 0,
+      toolSuccessRateByTool: { Bash: 0 },
+      toolDurationMsByTool: { Bash: { count: 1 } },
+      toolCallTimeline: [{ success: false }],
+    };
+    const counted: ToolCallRecord = {
+      id: 'rec-002',
+      sessionId,
+      toolName: 'Bash',
+      toolUseId: 'toolu_002',
+      timestamp: 1000,
+      durationMs: 50,
+      success: true,
+    };
+
+    function summaryOf(aggregator: LocalSessionAggregator) {
+      return aggregator.toSummaries({
+        developer: 'tester',
+        outcome: 'in progress',
+        repoResolver: new NoRepoResolver(),
+        toolSelectionScorer: new ToolSelectionScorer(),
+      })[0];
+    }
+
+    function statsAfter(events: HookEvent[]) {
+      const tracker = new SessionTracker(sessionId, DEFAULT_MAX_PENDING);
+      const aggregator = new LocalSessionAggregator();
+      const processor = new HookEventProcessor({
+        store,
+        onRecord: (record) => {
+          tracker.recordToolCall(record);
+          aggregator.recordToolCall(record);
+        },
+        onRecordAmend: (record) => {
+          tracker.amendToolCall(record);
+          aggregator.amendToolCall(record);
+        },
+      });
+      processor.processEvents(events);
+      return { metrics: tracker.getMetrics(), summary: summaryOf(aggregator) };
+    }
+
+    it.each([
+      ['a succeeded post, then a failure event', [pre, succeeded, failure]],
+      ['a failure event, then a succeeded post', [pre, failure, succeeded]],
+      ['a succeeded post, then the same failure event twice', [pre, succeeded, failure, failure]],
+    ])('counts %s as one failed call', (_label, events) => {
+      const { metrics, summary } = statsAfter(events);
+
+      expect(metrics).toMatchObject(failedOnce);
+      expect(summary).toMatchObject({
+        toolCallCount: 1,
+        toolSuccessRate: 0,
+        timeline: [{ toolUseId: 'toolu_002', success: false, errorType: 'interrupted' }],
+      });
+    });
+
+    it('fails a counted success that a failure amends, once', () => {
+      const tracker = new SessionTracker(sessionId, 10);
+      const call = { ...counted, exitCode: 0 };
+      tracker.recordToolCall(call);
+      const failed = { ...call, success: false, errorType: 'interrupted', error: 'exit 1' };
+      tracker.amendToolCall(failed);
+      tracker.amendToolCall(failed);
+
+      expect(tracker.getMetrics()).toMatchObject({
+        ...failedOnce,
+        bashExitCodes: { '0': 1 },
+        toolDurationMsByTool: { Bash: { count: 1, sum: 50 } },
+      });
+    });
+
+    it('fails a timed-out call that a late post completed and a failure then amends', () => {
+      const tracker = new SessionTracker(sessionId, 10);
+      tracker.recordToolCall({
+        ...counted,
+        durationMs: null,
+        success: false,
+        errorType: 'timeout',
+      });
+      tracker.amendToolCall(counted);
+      tracker.amendToolCall({ ...counted, success: false, errorType: 'interrupted' });
+
+      expect(tracker.getMetrics()).toMatchObject(failedOnce);
+    });
+
+    it('fails a call a seed also counted when a failure amends it', () => {
+      const tracker = new SessionTracker(sessionId, 10);
+      const timedOut = { ...counted, id: 'rec-003', toolUseId: 'toolu_003' };
+      tracker.seedFromPersisted({
+        sessionId,
+        toolCallCount: 2,
+        bashCommandCount: 2,
+        toolNameByUseId: new Map([
+          ['toolu_002', 'Bash'],
+          ['toolu_003', 'Bash'],
+        ]),
+      });
+      tracker.recordToolCall(counted);
+      tracker.recordToolCall({
+        ...timedOut,
+        durationMs: null,
+        success: false,
+        errorType: 'timeout',
+      });
+      tracker.amendToolCall({ ...counted, success: false });
+      tracker.amendToolCall(timedOut);
+      tracker.amendToolCall({ ...timedOut, success: false });
+
+      expect(tracker.getOwnCallCounts()).toMatchObject({ toolCallCount: 2, toolSuccessRate: 0 });
+    });
+
+    it("ignores a failure for a guessed session's call once the guess is corrected", () => {
+      const tracker = new SessionTracker(sessionId, 10);
+      tracker.recordToolCall(counted);
+      tracker.adoptSessionId('b254865d-0853-41c8-ac2b-8ed12be2a040', [], true);
+      tracker.amendToolCall({ ...counted, success: false });
+
+      expect(tracker.getMetrics()).toMatchObject({ toolCallCount: 0, toolErrorCount: 0 });
+    });
+
+    it('saves a counted success that a failure amends as one failed call, once', () => {
+      const aggregator = new LocalSessionAggregator();
+      aggregator.recordToolCall(counted);
+      const failed = { ...counted, success: false, errorType: 'interrupted', error: 'exit 1' };
+      aggregator.amendToolCall(failed);
+      aggregator.amendToolCall(failed);
+
+      expect(summaryOf(aggregator)).toMatchObject({
+        toolCallCount: 1,
+        toolSuccessRate: 0,
+        timeline: [{ success: false, errorType: 'interrupted' }],
+      });
+    });
+  });
+
   describe('processEvents() — orphaned post (no matching pre)', () => {
     it('creates a record with durationMs: null that keeps the post event cwd', () => {
       const processor = new HookEventProcessor({ store, onRecord });
@@ -422,6 +699,7 @@ describe('HookEventProcessor', () => {
       expect(records).toHaveLength(1);
       const record = records[0]!;
       expect(record.toolUseId).toBe('toolu_orphan');
+      expect(record.timestamp).toBe(2000);
       expect(record.durationMs).toBeNull();
       expect(record.success).toBe(true);
       expect(record.outputSizeBytes).toBe(512);
@@ -445,7 +723,7 @@ describe('HookEventProcessor', () => {
       expect(record.agentType).toBe('general-purpose');
     });
 
-    it('still reports durationMs from nativeDurationMs even with no matching pre-event', () => {
+    it('reports durationMs from nativeDurationMs and starts the call that long before the post', () => {
       const processor = new HookEventProcessor({ store, onRecord });
 
       processor.processEvents([
@@ -458,6 +736,7 @@ describe('HookEventProcessor', () => {
 
       const record = records[0]!;
       expect(record.durationMs).toBe(75);
+      expect(record.timestamp).toBe(1925);
     });
   });
 
@@ -1755,6 +2034,82 @@ describe('HookEventProcessor', () => {
       expect(tokenEvents[0].platform).toBe(expected);
     });
 
+    const selfReport = {
+      mode: 'self_report',
+      tool: 'nr_observe_report_tokens',
+      timestamp: Date.now(),
+      sessionId: 'conv-1',
+      reportId: 'r-12345678',
+      model: 'claude-sonnet-4-6',
+      inputTokens: 10,
+      outputTokens: 20,
+      thinkingTokens: 30,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0,
+      platform: 'cursor',
+    } as const;
+
+    it('hands a self-report to onSelfReport once and never to onTokenEvent', () => {
+      const onTokenEvent = jest.fn();
+      const onSelfReport = jest.fn();
+      const processor = new HookEventProcessor({ store, onRecord, onTokenEvent, onSelfReport });
+      const reusedId = { ...selfReport, inputTokens: 11 };
+
+      processor.processEvents([selfReport, selfReport, reusedId]);
+
+      expect(onTokenEvent).not.toHaveBeenCalled();
+      expect(onSelfReport.mock.calls).toEqual([[selfReport], [reusedId]]);
+    });
+
+    it('drops a self-report with a bad model, keeps a plausible timestamp and dates the rest at drain time', () => {
+      const now = 1_800_000_000_000;
+      const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(now);
+      const minute = 60_000;
+      const day = 24 * 60 * minute;
+      const onSelfReport = jest.fn<(e: { reportId: string; timestamp: number }) => void>();
+      const processor = new HookEventProcessor({ store, onRecord, onSelfReport });
+      const at = (reportId: string, timestamp: unknown, model: string = selfReport.model) => ({
+        ...selfReport,
+        reportId,
+        model,
+        timestamp: timestamp as number,
+      });
+
+      try {
+        processor.processEvents([
+          at('r-bad-model', now, 'bad model!'),
+          at('r-old-kept', now - 29 * day),
+          at('r-too-old1', now - 31 * day),
+          at('r-ahead-ok', now + 4 * minute),
+          at('r-too-late', now + 6 * minute),
+          at('r-not-num1', 'soon'),
+        ]);
+      } finally {
+        nowSpy.mockRestore();
+      }
+
+      const timestamps = onSelfReport.mock.calls.map(([e]) => [e.reportId, e.timestamp]);
+      expect(timestamps).toEqual([
+        ['r-old-kept', now - 29 * day],
+        ['r-too-old1', now],
+        ['r-ahead-ok', now + 4 * minute],
+        ['r-too-late', now],
+        ['r-not-num1', now],
+      ]);
+    });
+
+    it('hands a self-report on once even when its callback threw partway, with counts clamped', () => {
+      const onSelfReport = jest.fn().mockImplementationOnce(() => {
+        throw new Error('disk full');
+      });
+      const processor = new HookEventProcessor({ store, onRecord, onSelfReport });
+      const oversized = { ...selfReport, inputTokens: 1e12 };
+
+      processor.processEvents([oversized, oversized]);
+
+      expect(onSelfReport.mock.calls).toEqual([[{ ...oversized, inputTokens: 10_000_000 }]]);
+    });
+
     it('does not error when onTokenEvent is not provided', () => {
       const processor = new HookEventProcessor({
         store,
@@ -1927,6 +2282,93 @@ describe('HookEventProcessor', () => {
       ]);
       expect(records.filter((r) => r.sessionId === 'sess-a')).toHaveLength(1);
       expect(records.filter((r) => r.sessionId === 'sess-b')).toHaveLength(1);
+    });
+  });
+
+  describe('admitRecord and replayRecord', () => {
+    const agentCall = (toolUseId: string, sessionId: string): HookEvent[] => [
+      makePreEvent({ tool: 'Agent', toolUseId, sessionId }),
+      makePostEvent({ tool: 'Agent', toolUseId, sessionId }),
+    ];
+
+    it('keeps a record admitRecord refuses from onRecord and onWorkflowAgent', () => {
+      const workflowRecords: ToolCallRecord[] = [];
+      const processor = new HookEventProcessor({
+        store,
+        onRecord,
+        onWorkflowAgent: (record) => workflowRecords.push(record),
+        admitRecord: (record) => (record.sessionId === 'sess-own' ? record : null),
+      });
+
+      processor.processEvents([
+        ...agentCall('tu_other', 'sess-other'),
+        ...agentCall('tu_own', 'sess-own'),
+      ]);
+
+      expect(records.map((r) => r.toolUseId)).toEqual(['tu_own']);
+      expect(workflowRecords.map((r) => r.toolUseId)).toEqual(['tu_own']);
+    });
+
+    it('hands on the record admitRecord returns', () => {
+      const processor = new HookEventProcessor({
+        store,
+        onRecord,
+        admitRecord: (record) => ({ ...record, agentType: 'reviewer' }),
+      });
+
+      processor.processEvents(agentCall('tu_1', 'sess-own'));
+
+      expect(records[0]!.agentType).toBe('reviewer');
+    });
+
+    it('replays a record to onRecord and onWorkflowAgent without asking admitRecord again', () => {
+      const workflowRecords: ToolCallRecord[] = [];
+      const admitted: ToolCallRecord[] = [];
+      const processor = new HookEventProcessor({
+        store,
+        onRecord,
+        onWorkflowAgent: (record) => workflowRecords.push(record),
+        admitRecord: (record) => {
+          admitted.push(record);
+          return null;
+        },
+      });
+      processor.processEvents(agentCall('tu_held', 'sess-own'));
+
+      processor.replayRecord(admitted[0]!);
+
+      expect(admitted).toHaveLength(1);
+      expect(records.map((r) => r.toolUseId)).toEqual(['tu_held']);
+      expect(workflowRecords.map((r) => r.toolUseId)).toEqual(['tu_held']);
+    });
+
+    it('keeps the late post of a timed-out call admitRecord refused from onWorkflowAgent', () => {
+      const workflowRecords: ToolCallRecord[] = [];
+      const onRecordAmend = jest.fn();
+      const processor = new HookEventProcessor({
+        store,
+        onRecord,
+        onRecordAmend,
+        drainAllSessions: true,
+        onWorkflowAgent: (record) => workflowRecords.push(record),
+        admitRecord: (record) => (record.sessionId === 'sess-001' ? record : null),
+      });
+      processor.processEvents([
+        makePreEvent({ tool: 'Agent', toolUseId: 'tu_other', sessionId: 'sess-other' }),
+        makePreEvent({ tool: 'Agent', toolUseId: 'tu_own', sessionId: 'sess-001' }),
+      ]);
+      processor.stop();
+
+      processor.processEvents([
+        makePostEvent({ tool: 'Agent', toolUseId: 'tu_other', sessionId: 'sess-other' }),
+        makePostEvent({ tool: 'Agent', toolUseId: 'tu_own', sessionId: 'sess-001' }),
+      ]);
+
+      expect(onRecordAmend).toHaveBeenCalledTimes(2);
+      expect(workflowRecords.map((r) => [r.toolUseId, r.errorType ?? null])).toEqual([
+        ['tu_own', 'timeout'],
+        ['tu_own', null],
+      ]);
     });
   });
 
@@ -2798,6 +3240,114 @@ describe('HookEventProcessor', () => {
         { tool: 'Read', skill: 'simplify' },
         { tool: 'Bash', skill: undefined },
       ]);
+    });
+
+    describe('idle gap between tool calls', () => {
+      const t0 = 1700000000000;
+      type Stamp = { tool: string; skill: string | undefined };
+
+      function stampsFor(gapMs: number, opts: { promptFirst?: boolean; promptAfter?: boolean }) {
+        const tracker = new SkillActivationTracker();
+        const stamped: Stamp[] = [];
+        const processor = new HookEventProcessor({
+          store,
+          onRecord: (record) => {
+            stamped.push({ tool: record.toolName, skill: tracker.recordToolCall(record)?.name });
+          },
+          onPreToolUse: (e) => tracker.recordToolStart(e.sessionId, e.toolUseId!, e.timestamp),
+          onUserPromptSubmit: (f) => tracker.recordPrompt(f.sessionId, f.slashCommand ?? null),
+        });
+        const prompt = (timestamp: number): UserPromptSubmitHookEvent =>
+          ({
+            mode: 'user_prompt_submit',
+            tool: 'user_prompt_submit',
+            timestamp,
+            sessionId: 's1',
+          }) as UserPromptSubmitHookEvent;
+        const pair = (tool: string, id: string, at: number, extra?: Partial<PreHookEvent>) => [
+          makePreEvent({ tool, toolUseId: id, sessionId: 's1', timestamp: at, ...extra }),
+          makePostEvent({ tool, toolUseId: id, sessionId: 's1', timestamp: at + 50 }),
+        ];
+        processor.processEvents([
+          ...(opts.promptFirst ? [prompt(t0 - 500)] : []),
+          ...pair('Skill', 'k1', t0, { toolInput: { skill: 'review' } }),
+          ...pair('Read', 'r1', t0 + 1000),
+          ...(opts.promptAfter ? [prompt(t0 + 1000 + gapMs - 500)] : []),
+          ...pair('Bash', 'b1', t0 + 1000 + gapMs),
+        ]);
+        return stamped;
+      }
+
+      describe('in a session that has sent no prompt', () => {
+        it('closes the skill run once the session has been idle past the task idle timeout', () => {
+          expect(stampsFor(DEFAULT_IDLE_TIMEOUT_MS + 1000, {})).toEqual([
+            { tool: 'Skill', skill: 'review' },
+            { tool: 'Read', skill: 'review' },
+            { tool: 'Bash', skill: undefined },
+          ]);
+        });
+
+        it('keeps the run open across a gap under the idle timeout', () => {
+          expect(stampsFor(DEFAULT_IDLE_TIMEOUT_MS - 5000, {}).map((s) => s.skill)).toEqual([
+            'review',
+            'review',
+            'review',
+          ]);
+        });
+      });
+
+      describe('in a session that has sent a prompt', () => {
+        it.each([
+          ['just past the idle timeout', DEFAULT_IDLE_TIMEOUT_MS + 1000],
+          ['ten minutes', 10 * 60_000],
+        ])('keeps the run open across a gap of %s', (_label, gapMs) => {
+          expect(stampsFor(gapMs, { promptFirst: true }).map((s) => s.skill)).toEqual([
+            'review',
+            'review',
+            'review',
+          ]);
+        });
+
+        it('still closes the run on the next prompt', () => {
+          expect(stampsFor(5000, { promptFirst: true, promptAfter: true })).toEqual([
+            { tool: 'Skill', skill: 'review' },
+            { tool: 'Read', skill: 'review' },
+            { tool: 'Bash', skill: undefined },
+          ]);
+        });
+      });
+    });
+
+    it('reports each pre as it is processed, so a call keeps the run open when it started', () => {
+      const tracker = new SkillActivationTracker();
+      const stamped: Array<string | undefined> = [];
+      const processor = new HookEventProcessor({
+        store,
+        onRecord: (record) => stamped.push(tracker.recordToolCall(record)?.name),
+        onPreToolUse: (e) => tracker.recordToolStart(e.sessionId, e.toolUseId!, e.timestamp),
+        onUserPromptSubmit: (f) => tracker.recordPrompt(f.sessionId, f.slashCommand ?? null),
+      });
+
+      processor.processEvents([
+        {
+          mode: 'user_prompt_submit',
+          tool: 'user_prompt_submit',
+          timestamp: 1,
+          sessionId: 's1',
+          slashCommand: 'review',
+        } as UserPromptSubmitHookEvent,
+        makePreEvent({ tool: 'Bash', toolUseId: 'b1', sessionId: 's1' }),
+        {
+          mode: 'user_prompt_submit',
+          tool: 'user_prompt_submit',
+          timestamp: 2,
+          sessionId: 's1',
+          slashCommand: 'simplify',
+        } as UserPromptSubmitHookEvent,
+        makePostEvent({ tool: 'Bash', toolUseId: 'b1', sessionId: 's1' }),
+      ]);
+
+      expect(stamped).toEqual(['review']);
     });
 
     it('omits slashCommand from onUserPromptSubmit frame when absent', () => {

@@ -7,17 +7,17 @@ import { ActivityStore } from './git-activity-store.js';
 import {
   cdSegmentTarget,
   classifyGitSegments,
-  ghPrMergeTogglesAuto,
-  ghSegmentOverridesRepo,
+  ghPrStepHappened,
+  ghPrUrlRepo,
+  PR_STATE_AFTER,
   processGhCommand,
   segmentAssignsGhRepo,
-  segmentSuccessFollowsCommand,
-  splitShellChain,
   type GitEvent,
 } from './git-event-classifier.js';
 import { UNATTRIBUTED_WORKSPACE_KEY, WorktreeIdentityResolver } from './git-workspace-identity.js';
-import { stripHeredocs } from './local-session-aggregator.js';
 import { mcpPrEvent } from './mcp-pr-tools.js';
+import { ghSegmentNamesRepo, ghSegmentRepo, prRefOf, type PrRef } from './pr-ref.js';
+import { readShell } from './shell-lexer.js';
 import type { PrEvent } from './git-efficiency-tracker.js';
 
 /** `sessionId` used for commit records hydrated from `git log` rather than
@@ -43,7 +43,13 @@ export type GitActivityRecord = KeyedRecord & {
     | { readonly kind: 'git'; readonly gitEvent: GitEvent }
     | { readonly kind: 'edit'; readonly filePath: string }
     | { readonly kind: 'verify'; readonly verify: 'build' | 'test' }
-    | { readonly kind: 'pr'; readonly prEvent: PrEvent }
+    | {
+        readonly kind: 'pr';
+        readonly prEvent: PrEvent;
+        /** The PR as `owner/repo#N`, whatever clone the call ran in. Null
+         *  when the repo or number isn't known for certain. */
+        readonly prRef: PrRef | null;
+      }
   );
 
 export class GitActivityRecorder {
@@ -108,10 +114,19 @@ export class GitActivityRecorder {
         mcpPr.prNumber !== null && this.namesOtherRepo(record.mcpPrRepo, cwd)
           ? { ...mcpPr, prNumber: null }
           : mcpPr;
+      // The URL a create returns names its host. A call's own owner and repo
+      // don't, so they take the host of the cwd remote that has them.
+      const callRepo =
+        mcpPr.action === 'create' && record.createdPrRepo !== undefined
+          ? record.createdPrRepo
+          : typeof record.mcpPrRepo === 'string'
+            ? this.identityResolver.qualifyRepoName(record.mcpPrRepo, cwd)
+            : undefined;
       this.ingestActivity({
         sessionId: record.sessionId ?? 'unknown',
         kind: 'pr',
         prEvent,
+        prRef: prRefOf(callRepo, mcpPr.prNumber),
         timestamp: record.timestamp,
         recordId: this.makeRecordId(record, 'pr-mcp'),
         workspaceKey: this.resolveWorkspaceKey(cwd),
@@ -122,11 +137,8 @@ export class GitActivityRecorder {
     if (!rawCommand) return;
     // Classify on the command *minus* any inline script bodies: a heredoc
     // that merely mentions git/gh words is not a git or PR operation.
-    const heredocs = stripHeredocs(rawCommand);
-    const command = heredocs.text;
-    const heredocsUncertain = heredocs.unclosed || heredocs.readingsDiffer;
-    const chain = splitShellChain(command);
-    const { segments } = chain;
+    const reading = readShell(rawCommand);
+    const { segments } = reading;
 
     // Track GitHub CLI PR commands. Each segment is checked on its own — a
     // `gh` invocation can be chained before or after a `git` command, or
@@ -137,46 +149,39 @@ export class GitActivityRecorder {
     for (let i = 0; i < segments.length; i++) {
       const segment = segments[i].trim();
       const parsed = ghEvents[i];
-      if (!parsed) continue;
-      // A failed `gh pr create` made no PR and a failed `gh pr merge` merged
-      // nothing, so neither counts; nor does a merge that only toggles
-      // auto-merge, or one whose outcome the command's exit status doesn't
-      // show (`gh pr merge 5 | tail`, or a Bash call run in the background,
-      // which reports success as soon as it starts). A heredoc that never
-      // closed hid the rest of the command, and a `<<` whose reading depends
-      // on quotes may have, so what follows the merge is unknown. Every other
-      // verb stays real even on failure: `gh pr checks` exits non-zero when
-      // checks are failing, and that's still a genuine checks view.
-      const changesPr = parsed.action === 'create' || parsed.action === 'merge';
-      if (changesPr && record.success === false) continue;
-      if (
-        parsed.action === 'merge' &&
-        (record.runInBackground === true ||
-          heredocsUncertain ||
-          ghPrMergeTogglesAuto(segment) ||
-          !segmentSuccessFollowsCommand(chain, i))
-      ) {
-        continue;
-      }
+      if (!parsed || !ghPrStepHappened(parsed, reading, i, record)) continue;
+      const state = PR_STATE_AFTER[parsed.action];
       // The activity is keyed to the cwd's repo, so a number that may belong
       // to another repo is dropped. `gh pr create` takes no number; the one
       // it opened comes from its output.
       const captured =
         parsed.action === 'create' && soleCreate ? record.createdPrNumber : undefined;
       const number = parsed.prNumber ?? captured ?? null;
-      const prEvent = {
-        ...parsed,
-        prNumber:
-          number === null ||
-          ghSegmentOverridesRepo(segment) ||
-          segments.slice(0, i).some((earlier) => this.mayLeaveCwdRepo(earlier.trim(), cwd))
-            ? null
-            : number,
-      };
+      const urlRepo = ghPrUrlRepo(segment);
+      const inCwdRepo =
+        number !== null &&
+        !(urlRepo !== null && this.namesOtherRepo(urlRepo, cwd)) &&
+        !ghSegmentNamesRepo(segment) &&
+        !segments.slice(0, i).some((earlier) => this.mayLeaveCwdRepo(earlier.trim(), cwd));
+      const prEvent = { ...parsed, prNumber: inCwdRepo ? number : null };
       this.ingestActivity({
         sessionId: record.sessionId ?? 'unknown',
         kind: 'pr',
         prEvent,
+        // A create's URL names its repo outright; a merge, close or reopen's
+        // repo is the one its PR URL or the segment names, else the one gh
+        // picks in the cwd's repo.
+        prRef:
+          parsed.action === 'create'
+            ? prRefOf(record.createdPrRepo, number)
+            : state !== undefined
+              ? prRefOf(
+                  urlRepo ??
+                    ghSegmentRepo(segment) ??
+                    (inCwdRepo ? this.identityResolver.ghBaseRepoName(cwd) : null),
+                  number,
+                )
+              : null,
         timestamp: record.timestamp,
         // Indexed so a compound command chaining two `gh pr` calls (rare,
         // but possible) doesn't collide on the same recordId.
@@ -188,7 +193,7 @@ export class GitActivityRecorder {
     const resolveRepo = (dir: string | null): string | null =>
       this.identityResolver.resolve(dir)?.repoName ?? null;
 
-    classifyGitSegments(command, record, resolveRepo).forEach(({ event }, i) => {
+    classifyGitSegments(reading, record, resolveRepo).forEach(({ event }, i) => {
       this.ingestActivity({
         sessionId: record.sessionId ?? 'unknown',
         kind: 'git',

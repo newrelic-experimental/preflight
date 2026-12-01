@@ -49,7 +49,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 
-import { createLogger } from '../shared/index.js';
+import { createLogger } from '../core/index.js';
 import { AGENT_ID_RE, normalizeAgentType } from '../lib/agent-id.js';
 import { claudeProjectsDir } from '../lib/claude-config-dir.js';
 import { BilledTurnLedger } from './billed-turn-ledger.js';
@@ -105,6 +105,15 @@ export const MAX_META_SIDECAR_BYTES = 16 * 1024;
 export const MAX_ON_DEMAND_FILES = 32;
 /** Most transcript bytes one `readLiveTails()` call reads in total; the poll reads the rest. */
 export const MAX_ON_DEMAND_BYTES = 1024 * 1024;
+/**
+ * How long a transcript that ends on an unanswered user line (a tool result the
+ * model owes a reply to) may sit unmodified before `readLiveTails()` stops
+ * stating it. A model reply does not take this long, so the subagent was killed
+ * or abandoned. The poll still reads it if it grows.
+ */
+export const STALLED_REPLY_MS = 15 * 60 * 1000;
+/** Bytes read from the end of a transcript at first sight, to learn how it ended. */
+const TAIL_PROBE_BYTES = 64 * 1024;
 const HEALTH_INTERVAL_MS = 60_000;
 const SCHEMA_FINGERPRINT_REEMIT_MS = 60 * 60 * 1000; // 1h
 const COST_SELF_CHECK_MS = 60 * 60 * 1000; // 1h
@@ -146,6 +155,14 @@ export interface SubagentTokenEvent {
    * sidecar. Omitted when the sidecar is absent or has no usable `agentType`.
    */
   readonly agentType?: string;
+  /** The spawning `Agent` call's toolUseId, from the same sidecar. Omitted when absent. */
+  readonly spawnToolUseId?: string;
+}
+
+/** The fields taken from an `agent-<id>.meta.json` sidecar. */
+interface SubagentSidecar {
+  readonly agentType?: string;
+  readonly spawnToolUseId?: string;
 }
 
 /**
@@ -202,6 +219,21 @@ interface SubagentWatcherBaseOptions {
    * sees every line. Errors are caught and recorded.
    */
   readonly onTurnRead?: (turn: SubagentTokenEvent) => void;
+}
+
+/**
+ * How a transcript's last line left it. `final`: an assistant answer that ended
+ * its turn with no tool call. `reply-owed`: a user line (a tool result) the
+ * model has yet to answer. `open`: anything else, such as a tool call running.
+ */
+type TailKind = 'final' | 'reply-owed' | 'open';
+
+function lastNonEmpty(lines: readonly string[]): string | undefined {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    if (line !== undefined && line !== '') return line;
+  }
+  return undefined;
 }
 
 type CostSelfCheck = () => { trackedUsd: number; groundTruthUsd: number };
@@ -334,16 +366,25 @@ export class SubagentWatcher {
   // Evicted alongside
   // partialByPath in evictStalePartials() — see that method's comment.
   private readonly decoderByPath = new Map<string, StringDecoder>();
-  // Transcript path -> agentType read from its `.meta.json` sidecar. Only
+  // Transcript path -> fields read from its `.meta.json` sidecar. Only
   // successful reads are cached (a sidecar that is missing now may appear
   // later); bounded by the live file set via evictStalePartials().
-  private readonly agentTypeByPath = new Map<string, string>();
+  private readonly sidecarByPath = new Map<string, SubagentSidecar>();
   // Transcript path -> bytes consumed so far, mirroring the persisted cursor so
   // readLiveTails() can compare a stat against it without reading the cursor
   // file. Absent until a read has committed, and dropped when a read fails, so
   // an unreadable file is left to the poll instead of being retried on every
   // hook record. Bounded by the live file set via evictStalePartials().
   private readonly consumedBytesByPath = new Map<string, number>();
+  // How each transcript's last line left it, once a read reached its end, so
+  // readLiveTails() can leave the settled ones unstated. A later read of a new
+  // last line replaces the entry, for a subagent continued after it returned.
+  // Absent means unknown, which readLiveTails() treats as open. Bounded by the
+  // live file set via evictStalePartials().
+  private readonly tailKindByPath = new Map<string, TailKind>();
+  // Where the stat budget resumes among the open candidates past the newest
+  // half, so a crowd of them cannot starve one for good.
+  private openRotation = 0;
   // The transcripts readLiveTails() stats: any it found since the last poll,
   // then every one that poll discovered, most recently modified first. No
   // mtime window applies, since a subagent's transcript stays unmodified for
@@ -469,13 +510,18 @@ export class SubagentWatcher {
    * A session whose subagents directory the last poll did not list, and that
    * has no tracked transcript, costs no syscall. Otherwise this lists the
    * session's `subagents/` directory once for transcripts spawned since the
-   * poll, then stats the tracked transcripts of `sessionId` (of every session
-   * when undefined), at most MAX_ON_DEMAND_FILES stats in all, and reads only
-   * from one that has grown past what was already consumed, up to
-   * MAX_ON_DEMAND_BYTES in total. Not found before the next poll: a session's
-   * first subagent, whose transcript creates that directory, and a workflow's
-   * subagents, whose transcripts sit in per-run directories below it. Never
-   * throws.
+   * poll, then stats the unsettled tracked transcripts of `sessionId` (of every
+   * session when undefined), at most MAX_ON_DEMAND_FILES stats in all, and reads
+   * only from one that has grown past what was already consumed, up to
+   * MAX_ON_DEMAND_BYTES in total. Settled: a final answer, or a tool result left
+   * unanswered for STALLED_REPLY_MS. A final transcript modified within
+   * STALLED_REPLY_MS takes the stats the open ones leave over, so a subagent
+   * woken after its final answer is read at once. One idle longer, and a stalled
+   * one, is noticed growing again only by the poll. When more transcripts remain
+   * than the stat budget, the newest half is always stat-ed and the rest take
+   * turns. Not found before the next poll: a session's first subagent, whose
+   * transcript creates that directory, and a workflow's subagents, whose
+   * transcripts sit in per-run directories below it. Never throws.
    */
   readLiveTails(sessionId?: string): number {
     if (this.stopped) return 0;
@@ -495,11 +541,10 @@ export class SubagentWatcher {
         turns += read.turns;
         byteBudget -= read.bytes;
       }
-      for (let i = spawned.files.length; i < this.trackedFiles.length; i++) {
+      for (const i of this.pickOpenCandidates(sessionId, spawned.files.length, statsLeft)) {
         if (statsLeft <= 0 || byteBudget <= 0) break;
         const tracked = this.trackedFiles[i];
         if (tracked === undefined) break;
-        if (sessionId !== undefined && tracked.parentSessionId !== sessionId) continue;
         const consumed = this.consumedBytesByPath.get(tracked.path);
         if (consumed === undefined) continue;
         statsLeft -= 1;
@@ -520,6 +565,48 @@ export class SubagentWatcher {
       this.recordError(err);
     }
     return turns;
+  }
+
+  /**
+   * Indexes into `trackedFiles`, from `from`, of the transcripts worth a stat:
+   * of `sessionId` (every session when undefined), read once, and either not
+   * settled or final within STALLED_REPLY_MS.
+   * Within `budget` all of them. Beyond it the newest half, then a window of the
+   * rest that moves on with each call.
+   */
+  private pickOpenCandidates(
+    sessionId: string | undefined,
+    from: number,
+    budget: number,
+  ): readonly number[] {
+    const now = Date.now();
+    const open: number[] = [];
+    const settled: number[] = [];
+    for (let i = from; i < this.trackedFiles.length; i++) {
+      const tracked = this.trackedFiles[i];
+      if (tracked === undefined) break;
+      if (sessionId !== undefined && tracked.parentSessionId !== sessionId) continue;
+      if (!this.consumedBytesByPath.has(tracked.path)) continue;
+      const kind = this.tailKindByPath.get(tracked.path);
+      if (kind === 'final') {
+        if (now - tracked.stat.mtimeMs <= STALLED_REPLY_MS) settled.push(i);
+        continue;
+      }
+      if (kind === 'reply-owed' && now - tracked.stat.mtimeMs > STALLED_REPLY_MS) continue;
+      open.push(i);
+    }
+    if (open.length <= budget) return [...open, ...settled.slice(0, budget - open.length)];
+    const newest = Math.ceil(budget / 2);
+    const rest = open.slice(newest);
+    const window = budget - newest;
+    const start = this.openRotation % rest.length;
+    this.openRotation = (start + window) % rest.length;
+    const rotated: number[] = [];
+    for (let k = 0; k < window; k++) {
+      const index = rest[(start + k) % rest.length];
+      if (index !== undefined) rotated.push(index);
+    }
+    return [...open.slice(0, newest), ...rotated];
   }
 
   /**
@@ -880,6 +967,7 @@ export class SubagentWatcher {
     if (switchedFile) this.partialByPath.delete(file.path);
 
     if (startCursor.bytePos >= st.size) {
+      if (!this.consumedBytesByPath.has(file.path)) this.probeTail(file.path, st.size);
       this.consumedBytesByPath.set(file.path, startCursor.bytePos);
       return nothingRead;
     }
@@ -964,7 +1052,7 @@ export class SubagentWatcher {
 
     // Health counters and schema-drift events wait until the read is committed,
     // so a read that is redone counts once.
-    const agentType = lines.length > 0 ? this.readAgentType(file.path) : undefined;
+    const sidecar = lines.length > 0 ? this.readSidecar(file.path) : {};
     const turns: Array<ParsedAssistantTurn & { readonly event: SubagentTokenEvent }> = [];
     let linesRead = 0;
     for (const line of lines) {
@@ -995,7 +1083,7 @@ export class SubagentWatcher {
         stopReason: parsed.stopReason,
         schemaFingerprint: parsed.usageKeysFingerprint,
         toolUseIds: parsed.toolUseIds,
-        ...(agentType !== undefined ? { agentType } : {}),
+        ...sidecar,
       };
       turns.push({ ...parsed, event });
     }
@@ -1035,6 +1123,11 @@ export class SubagentWatcher {
     // Keep the in-memory mirror in sync; when the partial is empty, drop the
     // key entirely so a fully-consumed file leaves no residual entry in the map.
     this.consumedBytesByPath.set(file.path, nextBytePos);
+    const lastLine = lastNonEmpty(lines);
+    if (lastLine !== undefined) {
+      if (nextBytePos >= st.size) this.tailKindByPath.set(file.path, this.tailKind(lastLine));
+      else this.tailKindByPath.delete(file.path);
+    }
     if (newPartial.length > 0) {
       this.partialByPath.set(file.path, newPartial);
     } else {
@@ -1079,8 +1172,9 @@ export class SubagentWatcher {
     if (
       this.partialByPath.size === 0 &&
       this.decoderByPath.size === 0 &&
-      this.agentTypeByPath.size === 0 &&
-      this.consumedBytesByPath.size === 0
+      this.sidecarByPath.size === 0 &&
+      this.consumedBytesByPath.size === 0 &&
+      this.tailKindByPath.size === 0
     ) {
       return;
     }
@@ -1092,27 +1186,31 @@ export class SubagentWatcher {
     for (const path of this.decoderByPath.keys()) {
       if (!live.has(path)) this.decoderByPath.delete(path);
     }
-    for (const path of this.agentTypeByPath.keys()) {
-      if (!live.has(path)) this.agentTypeByPath.delete(path);
+    for (const path of this.sidecarByPath.keys()) {
+      if (!live.has(path)) this.sidecarByPath.delete(path);
     }
     for (const path of this.consumedBytesByPath.keys()) {
       if (!live.has(path)) this.consumedBytesByPath.delete(path);
     }
+    for (const path of this.tailKindByPath.keys()) {
+      if (!live.has(path)) this.tailKindByPath.delete(path);
+    }
   }
 
   /**
-   * Reads `agentType` from the transcript's `agent-<id>.meta.json` sidecar.
+   * Reads `agentType` and the spawning call's `toolUseId` from the transcript's
+   * `agent-<id>.meta.json` sidecar.
    * Claude Code writes that sidecar when it spawns the subagent (its birth
    * time matches the transcript's first line in observed 2.1.284 data), so the
    * type is available while the subagent runs, well before the parent's
-   * `Agent` PostToolUse. Only `agentType` is taken; the sidecar's other fields
+   * `Agent` PostToolUse. Only those two are taken; the sidecar's other fields
    * (`description`, `name`, ...) are never read into events.
    */
-  private readAgentType(transcriptPath: string): string | undefined {
-    const cached = this.agentTypeByPath.get(transcriptPath);
+  private readSidecar(transcriptPath: string): SubagentSidecar {
+    const cached = this.sidecarByPath.get(transcriptPath);
     if (cached !== undefined) return cached;
     const metaPath = transcriptPath.replace(/\.jsonl$/, '.meta.json');
-    let agentType: string | undefined;
+    let sidecar: SubagentSidecar = {};
     let fd: number | undefined;
     try {
       fd = openSync(metaPath, 'r');
@@ -1120,13 +1218,19 @@ export class SubagentWatcher {
       // exactly at it, without trusting a stat that could race a writer.
       const buf = Buffer.alloc(MAX_META_SIDECAR_BYTES + 1);
       const bytesRead = readSync(fd, buf, 0, buf.length, 0);
-      if (bytesRead > MAX_META_SIDECAR_BYTES) return undefined;
+      if (bytesRead > MAX_META_SIDECAR_BYTES) return {};
       const parsed: unknown = JSON.parse(buf.toString('utf-8', 0, bytesRead));
       if (parsed !== null && typeof parsed === 'object') {
-        agentType = normalizeAgentType((parsed as { agentType?: unknown }).agentType);
+        const { agentType, toolUseId } = parsed as { agentType?: unknown; toolUseId?: unknown };
+        const type = normalizeAgentType(agentType);
+        sidecar = {
+          ...(type !== undefined && { agentType: type }),
+          ...(typeof toolUseId === 'string' &&
+            toolUseId.length > 0 && { spawnToolUseId: toolUseId }),
+        };
       }
     } catch {
-      return undefined; // absent (older Claude Code or not yet written) or malformed
+      return {}; // absent (older Claude Code or not yet written) or malformed
     } finally {
       if (fd !== undefined) {
         try {
@@ -1136,8 +1240,60 @@ export class SubagentWatcher {
         }
       }
     }
-    if (agentType !== undefined) this.agentTypeByPath.set(transcriptPath, agentType);
-    return agentType;
+    if (Object.keys(sidecar).length > 0) this.sidecarByPath.set(transcriptPath, sidecar);
+    return sidecar;
+  }
+
+  /** How a transcript whose last complete line is `line` stands. */
+  private tailKind(line: string): TailKind {
+    const { parsed } = this.tryParseLine(line);
+    if (parsed !== null) {
+      return parsed.stopReason === 'end_turn' && parsed.toolUseIds.length === 0 ? 'final' : 'open';
+    }
+    try {
+      const entry: unknown = JSON.parse(line);
+      if (
+        typeof entry === 'object' &&
+        entry !== null &&
+        (entry as { type?: unknown }).type === 'user'
+      ) {
+        return 'reply-owed';
+      }
+    } catch {
+      /* not JSON, so not a reply owed */
+    }
+    return 'open';
+  }
+
+  /**
+   * Learns how a transcript the cursor already sits at the end of (after a
+   * restart, or one the poll first meets fully read) ended, from its last
+   * TAIL_PROBE_BYTES. A last line longer than that leaves it unknown.
+   */
+  private probeTail(path: string, size: number): void {
+    if (size <= 0) return;
+    let fd: number | null = null;
+    try {
+      fd = openSync(path, 'r');
+      const length = Math.min(size, TAIL_PROBE_BYTES);
+      const buf = Buffer.allocUnsafe(length);
+      const read = readSync(fd, buf, 0, length, size - length);
+      const lines = buf.subarray(0, read).toString('utf-8').split('\n');
+      if (length < size) lines.shift();
+      lines.pop();
+      const lastLine = lastNonEmpty(lines);
+      if (lastLine !== undefined) this.tailKindByPath.set(path, this.tailKind(lastLine));
+    } catch (err) {
+      this.recordError(err);
+    } finally {
+      if (fd !== null) {
+        try {
+          closeSync(fd);
+        } catch {
+          /* ignore */
+        }
+      }
+    }
   }
 
   /** Parse a JSONL line; `parsed` is non-null only for a valid assistant turn with usage. */

@@ -53,13 +53,13 @@ start, same as the npm install.
 
 Local mode (no New Relic account needed, dashboard at `localhost:7777`) is
 the default when the plugin's MCP server sees no license key. To send
-telemetry to New Relic, set three environment variables:
+telemetry to New Relic, set these environment variables (the account ID is optional):
 
 | Variable                | Value                                                   |
 | ----------------------- | ------------------------------------------------------- |
 | `NR_AI_MODE`            | `cloud` (or `both` to keep the local dashboard as well) |
 | `NEW_RELIC_LICENSE_KEY` | Your New Relic ingest license key                       |
-| `NEW_RELIC_ACCOUNT_ID`  | Your numeric New Relic account ID (1 to 12 digits)      |
+| `NEW_RELIC_ACCOUNT_ID`  | Optional. Your numeric account ID (1 to 12 digits)      |
 
 `NR_AI_MODE` is required. A license key with no explicit mode fails at
 startup, because telemetry export is opt-in, and the plugin's tools do not
@@ -109,7 +109,7 @@ simply pointing it at this repo's own `dist/`:
 1. `dist/` is gitignored — nothing is pre-built/committed, and (per above)
    marketplace installs don't run `tsc` for you even if it were needed.
 2. [`src/hooks/collector-script.ts`](../src/hooks/collector-script.ts) has a
-   `<5ms execution budget` design constraint — it runs on every single tool
+   `~5ms in-process execution budget` design constraint — it runs on every single tool
    call, so routing it through `npx` per invocation (as the MCP server does)
    would add unacceptable latency to every tool use for the whole session.
 
@@ -150,6 +150,56 @@ ship.
 > `.mcp.json` pin along with `package.json`'s version
 > (`npm run version-packages`), so don't bump either by hand. See
 > [Changesets](../CONTRIBUTING.md#changesets).
+
+## Hook events in a live plugin install
+
+The plugin registers the same hook events as the npm install, through
+`plugin/hooks/hooks.json`. The collector tests run the collector without
+starting Claude Code. The table below records a live check, so a difference
+between how Claude Code names or fires an event for a plugin and for settings
+is not hidden behind passing tests.
+
+Checked on Claude Code 2.1.311. Each run loaded a copy of `plugin/` with
+`claude --plugin-dir`, with `collector-script.js` replaced by a stub that logs
+its subcommand and the payload's `hook_event_name`. The stub keeps the
+plugin's calls apart from any hooks already in your settings, which would
+otherwise write a second record for the same call.
+
+| Event                | Subcommand            | Fires for a plugin | Trigger                                      |
+| -------------------- | --------------------- | ------------------ | -------------------------------------------- |
+| `SessionStart`       | `session-start`       | yes                | starting a session                           |
+| `UserPromptSubmit`   | `user-prompt-submit`  | yes                | sending a prompt                             |
+| `PreToolUse`         | `pre-tool`            | yes                | any tool call                                |
+| `PostToolUse`        | `post-tool`           | yes                | a tool call that succeeds                    |
+| `PostToolUseFailure` | `post-tool-failure`   | yes                | `Read` of a missing file                     |
+| `Stop`               | `stop`                | yes                | the end of a turn                            |
+| `StopFailure`        | `stop-failure`        | yes                | `--model` set to a model that does not exist |
+| `InstructionsLoaded` | `instructions-loaded` | yes                | a `CLAUDE.md` in the working directory       |
+| `PermissionRequest`  | `permission-request`  | yes                | `Bash` call needing approval, default mode   |
+| `PostModelSwitch`    | `model-switch`        | yes                | `/model` in an interactive session           |
+| `PermissionDenied`   | `permission-denied`   | yes                | auto mode `hard_deny` rule, see below        |
+
+The check shows that Claude Code runs the manifest's command for each event
+with the matching subcommand. It does not show what the real collector
+records, which the per-subcommand collector tests cover.
+
+`PermissionDenied` fires only when the auto mode classifier denies a tool
+call, not for a `permissions.deny` rule, a rejected dialog or a blocking
+`PreToolUse` hook. To trigger it on purpose, add a `hard_deny` rule that
+matches a harmless command and ask for that command. The command never runs.
+From a throwaway directory, with the stub collector in place:
+
+```bash
+claude -p "Run this Bash command: echo PD_PROBE" \
+  --permission-mode auto \
+  --settings '{"autoMode":{"hard_deny":["$defaults","Any Bash command that echoes the string PD_PROBE"]}}' \
+  --plugin-dir <copy of plugin/> \
+  --strict-mcp-config --mcp-config '{"mcpServers":{}}' < /dev/null
+```
+
+`"$defaults"` keeps the built-in hard blocks in force for the run. The
+classifier judges the rule, so a run is not guaranteed to be denied. This
+command was denied, and the event logged, on two of two runs on 2.1.311.
 
 ## Pinning the version for managed deployments
 

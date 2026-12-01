@@ -1,6 +1,7 @@
 import {
   QualityProxyTracker,
   combineQualityProxyRawCounts,
+  subtractQualityProxyRawCounts,
   ZERO_QUALITY_PROXY_COUNTS,
 } from './quality-proxy-tracker.js';
 import type { ToolCallRecord } from '../storage/types.js';
@@ -392,5 +393,49 @@ describe('combineQualityProxyRawCounts', () => {
     expect(combined.totalSignals).toBe(metrics.totalSignals);
     expect(combined.diffApplyRate).toBe(metrics.diffApplyRate);
     expect(combined.testPassRate).toBe(metrics.testPassRate);
+  });
+});
+
+describe('subtractQualityProxyRawCounts', () => {
+  it('takes a share out of a total, leaving no count below zero', () => {
+    const total = {
+      ...ZERO_QUALITY_PROXY_COUNTS,
+      totalSignals: 3,
+      testPassCount: 2,
+      diffFailCount: 1,
+    };
+    const share = {
+      ...ZERO_QUALITY_PROXY_COUNTS,
+      totalSignals: 1,
+      testPassCount: 1,
+      backtrackCount: 1,
+    };
+
+    expect(subtractQualityProxyRawCounts(total, share)).toEqual({
+      ...ZERO_QUALITY_PROXY_COUNTS,
+      totalSignals: 2,
+      testPassCount: 1,
+      diffFailCount: 1,
+    });
+  });
+});
+
+describe('QualityProxyTracker own counts', () => {
+  it('adds a seed to every raw count and leaves it out of the own counts', () => {
+    const tracker = new QualityProxyTracker();
+    const seed = {
+      totalSignals: 21,
+      diffApplyCleanCount: 1,
+      diffFailCount: 2,
+      testPassCount: 3,
+      testFailCount: 4,
+      backtrackCount: 5,
+      selfCorrectionCount: 6,
+    };
+
+    tracker.seedFromPersisted(seed);
+
+    expect(tracker.getRawCounts()).toEqual(seed);
+    expect(tracker.getOwnRawCounts()).toEqual(ZERO_QUALITY_PROXY_COUNTS);
   });
 });

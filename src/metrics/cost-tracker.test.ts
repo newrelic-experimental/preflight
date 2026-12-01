@@ -5,7 +5,10 @@ import { estimatedFromOf } from '../__test-utils__/estimated-from.js';
 import type { TokenRecordContext, CostTrackerSeed } from './cost-tracker.js';
 import { localDateKey, localStartOfDay } from '../lib/date.js';
 import { SessionTracker } from './session-tracker.js';
-import { MetricAggregator } from '../shared/index.js';
+import { buildCostTrackerSeed } from './cost-tracker-seed.js';
+import { buildSessionSummary, type FullSessionSummary } from '../storage/session-store.js';
+import { MetricAggregator } from '../core/index.js';
+import { decodeUsageLedger } from './usage-ledger.js';
 import type { ToolCallRecord } from '../storage/types.js';
 
 let stderrSpy: ReturnType<typeof jest.spyOn>;
@@ -22,12 +25,13 @@ afterEach(() => {
 // Test helpers
 // ---------------------------------------------------------------------------
 
+let nextToolUseId = 0;
 function makeRecord(overrides?: Partial<ToolCallRecord>): ToolCallRecord {
   return {
     id: 'rec-001',
     sessionId: 'sess-001',
     toolName: 'Read',
-    toolUseId: 'toolu_001',
+    toolUseId: `toolu_${++nextToolUseId}`,
     timestamp: Date.now(),
     durationMs: 50,
     success: true,
@@ -655,6 +659,12 @@ describe('CostTracker', () => {
   });
 
   describe('estimatedByModel', () => {
+    it('does not count a family-priced call that carries no tokens', () => {
+      const tracker = new CostTracker();
+      tracker.recordTokenUsage(makeUsage(), 'claude-opus-5-9');
+      expect(tracker.getMetrics().estimatedByModel).toEqual({});
+    });
+
     it('counts a family-priced model, still adds its cost, and keeps it out of unpriced', () => {
       const tracker = new CostTracker();
       const usage = makeUsage({ inputTokens: 100, outputTokens: 50, totalTokens: 150 });
@@ -687,8 +697,13 @@ describe('CostTracker', () => {
           },
         }),
       );
+      // The live call's stand-in comes from the current pricing table, so it wins.
       expect(tracker.getMetrics().estimatedByModel).toEqual({
-        'claude-opus-5-9': { calls: 4, tokens: 410, estimatedFrom: 'claude-opus-5' },
+        'claude-opus-5-9': {
+          calls: 4,
+          tokens: 410,
+          estimatedFrom: estimatedFromOf('claude-opus-5-9'),
+        },
       });
       tracker.reset('s');
       expect(tracker.getMetrics().estimatedByModel).toEqual({});
@@ -1272,6 +1287,17 @@ describe('subagent token support', () => {
     expect(tracker.getMetrics().reportCount).toBe(1);
   });
 
+  it('late arrival (>48h): keeps the turn out of its workflow run', () => {
+    const tracker = new CostTracker();
+    tracker.recordTokenUsage(
+      makeUsage({ inputTokens: 10_000, outputTokens: 2_000, totalTokens: 12_000 }),
+      'claude-sonnet-4',
+      { timestampMs: Date.now() - 49 * 60 * 60 * 1000, workflowRunId: 'wf-late', agentId: 'a1' },
+    );
+    expect(tracker.hasCostForWorkflowRun('wf-late')).toBe(false);
+    expect(tracker.getTokensForWorkflowRun('wf-late')).toBe(0);
+  });
+
   it('late arrival (>48h): totalCacheSavingsUsd still accumulates like every other session total', () => {
     const tracker = new CostTracker();
     const oldTs = Date.now() - 49 * 60 * 60 * 1000; // 49h ago
@@ -1320,6 +1346,27 @@ describe('subagent token support', () => {
     const metrics = tracker.getMetrics();
     expect(metrics.parentCostUsd).toBeGreaterThan(0);
     expect(metrics.subagentCostUsd).toBe(0);
+  });
+
+  it('subagentByAgentType carries per-category dollars priced per call, across models', () => {
+    const tracker = new CostTracker();
+    tracker.recordTokenUsage(
+      makeUsage({ inputTokens: 10_000, cacheReadTokens: 100_000, totalTokens: 10_000 }),
+      'claude-haiku-4-5',
+      { agentId: 'agent-1', agentType: 'Explore' },
+    );
+    tracker.recordTokenUsage(
+      makeUsage({ inputTokens: 10_000, cacheReadTokens: 100_000, totalTokens: 10_000 }),
+      'claude-opus-4-5',
+      { agentId: 'agent-2', agentType: 'Explore' },
+    );
+
+    const usd = tracker.getMetrics().subagentByAgentType['Explore']!.breakdownUsd!;
+
+    expect(usd.inputUsd).toBeCloseTo(0.06, 10);
+    expect(usd.cacheReadUsd).toBeCloseTo(0.06, 10);
+    expect(usd.outputUsd).toBe(0);
+    expect(usd.cacheCreationUsd).toBe(0);
   });
 
   it('ctx.agentId + ctx.agentType set → cost/tokens/count accumulate in subagentByAgentType[agentType]', () => {
@@ -1550,6 +1597,77 @@ describe('subagent token support', () => {
     expect(runDays![expectedDayKey]).toBeGreaterThan(0);
   });
 
+  it("getTokensForWorkflowRun() sums each subagent's latest turn, matching the run rollup basis", () => {
+    const tracker = new CostTracker();
+    const turn = (agentId: string, runId: string, usage: ReturnType<typeof makeUsage>) =>
+      tracker.recordTokenUsage(usage, 'claude-sonnet-4', { workflowRunId: runId, agentId });
+    turn(
+      'a1',
+      'wf_a',
+      makeUsage({
+        inputTokens: 2,
+        outputTokens: 53,
+        cacheCreationTokens: 29_925,
+        totalTokens: 29_980,
+      }),
+    );
+    turn(
+      'a1',
+      'wf_a',
+      makeUsage({
+        inputTokens: 2,
+        outputTokens: 37,
+        cacheReadTokens: 35_852,
+        cacheCreationTokens: 4_045,
+        totalTokens: 39_936,
+      }),
+    );
+    turn(
+      'a2',
+      'wf_a',
+      makeUsage({
+        inputTokens: 2,
+        outputTokens: 102,
+        cacheCreationTokens: 35_850,
+        totalTokens: 35_954,
+      }),
+    );
+    turn(
+      'a2',
+      'wf_a',
+      makeUsage({
+        inputTokens: 2,
+        outputTokens: 11,
+        cacheReadTokens: 35_850,
+        cacheCreationTokens: 4_074,
+        totalTokens: 39_937,
+      }),
+    );
+    turn('b1', 'wf_b', makeUsage({ inputTokens: 70, outputTokens: 30, totalTokens: 100 }));
+
+    expect(tracker.getTokensForWorkflowRun('wf_a')).toBe(79_873);
+    expect(tracker.getTokensForWorkflowRun('wf_b')).toBe(100);
+    expect(tracker.getTokensForWorkflowRun('wf_unknown')).toBe(0);
+  });
+
+  it('getTokensForWorkflowRun() reports 0 for a run restored from a checkpoint, even after live turns', () => {
+    const tracker = new CostTracker();
+    tracker.seedFromPersisted(
+      makeSeed({
+        totalCostUsd: 1,
+        dayCostUsd: 1,
+        costByWorkflowRunId: { wf_resumed: { '2026-08-14': 1 } },
+      }),
+    );
+    tracker.recordTokenUsage(
+      makeUsage({ inputTokens: 1_000, outputTokens: 500, totalTokens: 1_500 }),
+      'claude-sonnet-4',
+      { workflowRunId: 'wf_resumed' },
+    );
+
+    expect(tracker.getTokensForWorkflowRun('wf_resumed')).toBe(0);
+  });
+
   it('getSubagentMetrics() returns correct subagent/parent split and share percentage', () => {
     const tracker = new CostTracker();
 
@@ -1599,6 +1717,15 @@ function makeSeed(overrides?: Partial<CostTrackerSeed>): CostTrackerSeed {
 }
 
 describe('seedFromPersisted()', () => {
+  it('marks today changed only when the seed books spend on it', () => {
+    const tracker = new CostTracker();
+    tracker.seedFromPersisted(makeSeed({ totalCostUsd: 4, parentCostUsd: 4, dayCostUsd: 0 }));
+    expect(tracker.getLastMutationMsForDay(localDateKey())).toBeNull();
+
+    tracker.seedFromPersisted(makeSeed({ totalCostUsd: 1, parentCostUsd: 1, dayCostUsd: 1 }));
+    expect(tracker.getLastMutationMsForDay(localDateKey())).not.toBeNull();
+  });
+
   it('restores a fresh tracker from a persisted checkpoint at realistic multi-day scale', () => {
     const tracker = new CostTracker();
 
@@ -1625,6 +1752,44 @@ describe('seedFromPersisted()', () => {
     expect(metrics.totalCacheCreationTokens).toBe(3_409_635);
     expect(metrics.costByModel['claude-sonnet-5']).toBeCloseTo(56.02, 4);
     expect(tracker.getCostForDay(localDateKey())).toBeCloseTo(56.02, 4);
+  });
+
+  it('books seeded estimates on their own days once, and an exact report takes them off', () => {
+    const tracker = new CostTracker();
+    const today = localDateKey();
+    const yesterday = localDateKey(Date.now() - 24 * 60 * 60 * 1000);
+    tracker.seedFromPersisted(
+      makeSeed({
+        totalCostUsd: 5,
+        parentCostUsd: 5,
+        dayCostUsd: 3,
+        byteEstimates: {
+          costUsd: 2,
+          inputTokens: 0,
+          outputTokens: 0,
+          costByModel: {},
+          costByDayUsd: { [today]: 1, [yesterday]: 1 },
+        },
+      }),
+    );
+    expect(tracker.getCostForDay(today)).toBeCloseTo(3, 9);
+    expect(tracker.getCostForDay(yesterday)).toBeCloseTo(1, 9);
+
+    tracker.recordTokenUsage(
+      {
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreationTokens: 0,
+        thinkingTokens: 0,
+        totalTokens: 0,
+      },
+      'claude-sonnet-5',
+      { replacesEstimates: true },
+    );
+    expect(tracker.getMetrics().sessionTotalCostUsd).toBeCloseTo(3, 9);
+    expect(tracker.getCostForDay(today)).toBeCloseTo(2, 9);
+    expect(tracker.getCostForDay(yesterday)).toBe(0);
   });
 
   it('seeds unpricedByModel additively on top of live counts', () => {
@@ -1828,6 +1993,20 @@ describe('byte-estimate ledger', () => {
     expect(m.totalOutputTokens).toBe(500);
     expect(m.costByModel[MODEL]).toBeCloseTo(exact.totalUsd, 9);
     expect(Object.values(m.costByDayUsd).reduce((a, b) => a + b, 0)).toBeCloseTo(exact.totalUsd, 9);
+  });
+
+  it('retires an estimate the drain records after the turn that replaces it', () => {
+    const tracker = new CostTracker();
+    const toolCallMs = Date.now() - 60_000;
+    // The tool call drained late: its estimate is recorded now, but the turn
+    // that read its result happened right after the call.
+    tracker.recordEstimatedTokens(4_000, 2_000, MODEL, toolCallMs);
+    const exact = tracker.recordTokenUsage(real, MODEL, {
+      ...REPLAY,
+      timestampMs: toolCallMs + 1_000,
+    });
+
+    expect(tracker.getMetrics().sessionTotalCostUsd).toBeCloseTo(exact.totalUsd, 9);
   });
 
   it('keeps the estimate when no real report ever arrives', () => {
@@ -2121,5 +2300,197 @@ describe('call counts by day', () => {
     expect(tracker.getMetrics().unpricedByDay).toEqual({
       '2026-11-06': { [UNPRICED]: { calls: 3, tokens: 30 } },
     });
+  });
+});
+
+describe('getOwnMetrics()', () => {
+  const MODEL = 'claude-sonnet-4';
+  const turn = makeUsage({ inputTokens: 2_000, outputTokens: 400, totalTokens: 2_400 });
+  const REPLAY = { replacesEstimates: true };
+
+  const savedSessionOf = (tracker: CostTracker): FullSessionSummary =>
+    buildSessionSummary({
+      sessionTracker: new SessionTracker('sess-own'),
+      costTracker: tracker,
+      developer: 'dev',
+    });
+
+  it('leaves a restored session out of the restarted process own cost', () => {
+    const before = new CostTracker();
+    before.recordTokenUsage(makeUsage({ inputTokens: 1_000, cacheReadTokens: 9_000 }), MODEL);
+    before.recordEstimatedTokens(8_000, 2_000, MODEL);
+    const saved = savedSessionOf(before);
+
+    const after = new CostTracker();
+    after.seedFromPersisted(buildCostTrackerSeed(saved));
+    const ownTurn = after.recordTokenUsage(turn, MODEL);
+
+    const own = after.getOwnMetrics();
+    expect(own.sessionTotalCostUsd).toBeCloseTo(ownTurn.totalUsd, 12);
+    expect(own.totalInputTokens).toBe(2_000);
+    expect(own.totalOutputTokens).toBe(400);
+    expect(own.costByModel).toEqual({ [MODEL]: ownTurn.totalUsd });
+    expect(own.costByDayUsd).toEqual({ [localDateKey()]: ownTurn.totalUsd });
+    expect(own.reportCount).toBe(1);
+    expect(own.estimationCount).toBe(0);
+    expect(own.byteEstimates).toBeUndefined();
+    expect(own.cacheHitRate).toBeNull();
+    expect(after.getMetrics().sessionTotalCostUsd).toBeCloseTo(
+      (saved.estimatedCostUsd ?? 0) + ownTurn.totalUsd,
+      12,
+    );
+  });
+
+  it('reports no cost of its own before the process records anything', () => {
+    const before = new CostTracker();
+    before.recordTokenUsage(turn, MODEL, { workflowRunId: 'wf-1' });
+    const after = new CostTracker();
+    after.seedFromPersisted(buildCostTrackerSeed(savedSessionOf(before)));
+
+    const own = after.getOwnMetrics();
+    expect(own.sessionTotalCostUsd).toBeNull();
+    expect(own.totalInputTokens).toBe(0);
+    expect(own.costByModel).toEqual({});
+    expect(own.costByDayUsd).toEqual({});
+    expect(own.costByWorkflowRunId).toEqual({});
+    expect(after.getMetrics().sessionTotalCostUsd).toBeGreaterThan(0);
+  });
+
+  it('keeps only its own estimates in its own ledger until a replay takes them out', () => {
+    const before = new CostTracker();
+    before.recordEstimatedTokens(40_000, 8_000, MODEL);
+    const after = new CostTracker();
+    after.seedFromPersisted(buildCostTrackerSeed(savedSessionOf(before)));
+    const estimate = after.recordEstimatedTokens(4_000, 2_000, MODEL);
+
+    expect(after.getOwnMetrics().byteEstimates?.costUsd).toBeCloseTo(estimate.totalUsd, 12);
+    expect(after.getOwnMetrics().sessionTotalCostUsd).toBeCloseTo(estimate.totalUsd, 12);
+
+    const exact = after.recordTokenUsage(turn, MODEL, REPLAY);
+
+    const own = after.getOwnMetrics();
+    expect(own.sessionTotalCostUsd).toBeCloseTo(exact.totalUsd, 12);
+    expect(own.byteEstimates?.costUsd).toBe(0);
+    expect(after.getMetrics().sessionTotalCostUsd).toBeCloseTo(exact.totalUsd, 12);
+  });
+
+  it('drops every estimate, seeded ones included, and keeps its exact cost once marked retracted', () => {
+    const before = new CostTracker();
+    before.recordEstimatedTokens(40_000, 8_000, MODEL);
+    const after = new CostTracker();
+    after.seedFromPersisted(buildCostTrackerSeed(savedSessionOf(before)));
+    after.recordEstimatedTokens(4_000, 2_000, MODEL);
+    const exact = after.recordTokenUsage(turn, MODEL);
+
+    after.markRetracted();
+
+    expect(after.hasRetractedEstimates()).toBe(true);
+    for (const metrics of [after.getMetrics(), after.getOwnMetrics()]) {
+      expect(metrics.sessionTotalCostUsd).toBeCloseTo(exact.totalUsd, 12);
+      expect(metrics.totalInputTokens).toBe(2_000);
+      expect(metrics.byteEstimates?.costUsd ?? 0).toBe(0);
+    }
+  });
+
+  it('anchors its own first spend today when the seed has none', () => {
+    const tracker = new CostTracker();
+    tracker.seedFromPersisted(
+      makeSeed({ totalCostUsd: 2, parentCostUsd: 2, totalInputTokens: 10, dayCostUsd: 2 }),
+    );
+    const at = Date.now();
+    tracker.recordTokenUsage(turn, MODEL, { timestampMs: at });
+
+    expect(tracker.getOwnMetrics().firstActivityByDayMs).toEqual({ [localDateKey(at)]: at });
+    expect(tracker.getMetrics().firstActivityByDayMs).toEqual({});
+  });
+
+  it('totals the seed and its own records, and keeps the seed out of its own share', () => {
+    const tracker = new CostTracker();
+    tracker.seedFromPersisted(
+      makeSeed({ totalCostUsd: 0.1, parentCostUsd: 0.1, totalInputTokens: 1 }),
+    );
+    const small = makeUsage({ inputTokens: 100, totalTokens: 100 });
+    const first = tracker.recordTokenUsage(small, MODEL).totalUsd;
+    const second = tracker.recordTokenUsage(small, MODEL).totalUsd;
+
+    expect(tracker.getMetrics().sessionTotalCostUsd).toBeCloseTo(0.1 + first + second, 12);
+    expect(tracker.getOwnMetrics().sessionTotalCostUsd).toBeCloseTo(first + second, 12);
+  });
+
+  it('forgets its own cost on reset', () => {
+    const tracker = new CostTracker();
+    tracker.recordTokenUsage(turn, MODEL);
+    tracker.reset('sess-own');
+    expect(tracker.getOwnMetrics().sessionTotalCostUsd).toBeNull();
+    expect(tracker.getOwnMetrics().costByModel).toEqual({});
+  });
+});
+
+describe('CostTracker.getOwnUsageLedger()', () => {
+  const MODEL_ID = 'claude-sonnet-4-5-20250929';
+  const ownIds = (tracker: CostTracker): string[] => {
+    const persisted = tracker.getOwnUsageLedger();
+    return persisted ? decodeUsageLedger(persisted).entries.map((e) => e.id) : [];
+  };
+
+  it('holds only the calls this tracker recorded, not a seeded copy of the session', () => {
+    const seeded = new CostTracker();
+    seeded.recordUsage(makeUsage(), MODEL_ID, { usageId: 'msg_seeded' });
+    const tracker = new CostTracker();
+    tracker.seedFromPersisted({
+      ...makeSeed(),
+      ledger: decodeUsageLedger(seeded.getUsageLedger()!),
+    });
+    tracker.recordUsage(makeUsage(), MODEL_ID, { usageId: 'msg_own' });
+    // A call the seed already holds is not this tracker's to save again.
+    tracker.recordUsage(makeUsage(), MODEL_ID, { usageId: 'msg_seeded' });
+
+    expect(ownIds(tracker)).toEqual(['msg_own']);
+  });
+
+  it('leaves out the estimates markRetracted retired, and keeps later ones', () => {
+    jest.useFakeTimers();
+    try {
+      jest.setSystemTime(new Date(2026, 2, 1, 10));
+      const tracker = new CostTracker();
+      tracker.recordEstimatedTokens(4000, 1000, MODEL_ID);
+      jest.setSystemTime(new Date(2026, 2, 1, 10, 1));
+      tracker.markRetracted();
+      jest.setSystemTime(new Date(2026, 2, 1, 10, 2));
+      tracker.recordEstimatedTokens(4000, 1000, MODEL_ID);
+
+      expect(ownIds(tracker)).toHaveLength(1);
+      expect(tracker.getOwnMetrics().byteEstimates?.inputTokens).toBe(1000);
+      expect(tracker.getMetrics().byteEstimates?.inputTokens).toBe(1000);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+});
+
+describe('CostTracker.hasRetractedEstimates()', () => {
+  it('stays retracted after more estimates, until reset', () => {
+    const tracker = new CostTracker();
+    tracker.recordEstimatedTokens(4000, 1000, 'claude-sonnet-4-5-20250929');
+    tracker.recordTokenUsage(makeUsage(), 'claude-sonnet-4-5-20250929', {
+      replacesEstimates: true,
+    });
+    tracker.recordEstimatedTokens(4000, 1000, 'claude-sonnet-4-5-20250929');
+    expect(tracker.hasRetractedEstimates()).toBe(true);
+
+    tracker.reset('sess-1');
+
+    expect(tracker.hasRetractedEstimates()).toBe(false);
+  });
+
+  it('does not retract on a subagent report', () => {
+    const tracker = new CostTracker();
+    tracker.recordEstimatedTokens(4000, 1000, 'claude-sonnet-4-5-20250929');
+    tracker.recordTokenUsage(makeUsage(), 'claude-sonnet-4-5-20250929', {
+      replacesEstimates: true,
+      agentId: 'agent-1',
+    });
+
+    expect(tracker.hasRetractedEstimates()).toBe(false);
   });
 });

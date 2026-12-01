@@ -14,6 +14,7 @@ import { resolve, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { purgeOldSessions, purgeOldWeeklySummaries } from './retention.js';
+import { writeAtomic } from './session-writers.js';
 
 let stderrSpy: ReturnType<typeof jest.spyOn>;
 
@@ -89,11 +90,12 @@ describe('purgeOldSessions', () => {
     expect(existsSync(filePath)).toBe(false);
   });
 
-  it('deletes .corrupt copies and orphaned .tmp files older than retainDays', () => {
+  it('deletes .corrupt and .merged copies and orphaned .tmp files older than retainDays', () => {
     const dir = makeTempDir();
     const oldDate = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
     for (const name of [
       '2026-01-01_s1.json.1767268800000.corrupt',
+      '2026-01-02_s1.json.1767268800000.merged',
       '2026-01-01_s1.json.4242.0a1b2c3d.tmp',
     ]) {
       const filePath = resolve(dir, 'sessions', name);
@@ -102,7 +104,7 @@ describe('purgeOldSessions', () => {
     }
     writeFileSync(resolve(dir, 'sessions', '2026-02-01_s2.json.4242.0a1b2c3d.tmp'), '{');
 
-    expect(purgeOldSessions(dir, 30)).toBe(2);
+    expect(purgeOldSessions(dir, 30)).toBe(3);
     expect(readdirSync(resolve(dir, 'sessions'))).toEqual(['2026-02-01_s2.json.4242.0a1b2c3d.tmp']);
   });
 
@@ -117,6 +119,191 @@ describe('purgeOldSessions', () => {
     const deleted = purgeOldSessions(dir, 30);
     expect(deleted).toBe(0);
     expect(existsSync(filePath)).toBe(true);
+  });
+});
+
+describe('purgeOldSessions with writer files', () => {
+  const old = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
+
+  function writeIndex(storagePath: string, sid: string, aged: boolean): string {
+    const path = resolve(storagePath, 'sessions', `2026-01-01_${sid}.json`);
+    writeFileSync(path, '{}');
+    if (aged) utimesSync(path, old, old);
+    return path;
+  }
+
+  function writeWriterFiles(storagePath: string, sid: string, aged: boolean): string {
+    const dir = resolve(storagePath, 'sessions', '.writers', sid);
+    mkdirSync(dir, { recursive: true });
+    for (const name of ['engine.1.a.b.json', 'legacy.0123456789abcdef.json']) {
+      writeFileSync(join(dir, name), '{}');
+      if (aged) utimesSync(join(dir, name), old, old);
+    }
+    if (aged) utimesSync(dir, old, old);
+    return dir;
+  }
+
+  it('keeps an old index while its writer files are recent', () => {
+    const dir = makeTempDir();
+    const index = writeIndex(dir, 's1', true);
+    writeWriterFiles(dir, 's1', false);
+
+    expect(purgeOldSessions(dir, 30)).toBe(0);
+    expect(existsSync(index)).toBe(true);
+  });
+
+  it('keeps old writer files while the index is recent', () => {
+    const dir = makeTempDir();
+    writeIndex(dir, 's1', false);
+    const writers = writeWriterFiles(dir, 's1', true);
+
+    expect(purgeOldSessions(dir, 30)).toBe(0);
+    expect(readdirSync(writers)).toHaveLength(2);
+  });
+
+  it('deletes the index and the writer files together once both are old', () => {
+    const dir = makeTempDir();
+    const index = writeIndex(dir, 's1', true);
+    const writers = writeWriterFiles(dir, 's1', true);
+    writeIndex(dir, 's2', false);
+    const kept = writeWriterFiles(dir, 's2', false);
+
+    expect(purgeOldSessions(dir, 30)).toBe(3);
+    expect(existsSync(index)).toBe(false);
+    expect(existsSync(writers)).toBe(false);
+    expect(readdirSync(kept)).toHaveLength(2);
+  });
+
+  it('ages writer files by the newest of them, and an empty directory by its own time', () => {
+    const dir = makeTempDir();
+    writeIndex(dir, 's1', true);
+    const writers = writeWriterFiles(dir, 's1', true);
+    const touched = new Date();
+    utimesSync(join(writers, 'engine.1.a.b.json'), touched, touched);
+    utimesSync(writers, old, old);
+    const created = resolve(dir, 'sessions', '.writers', 'just-created');
+    mkdirSync(created);
+
+    expect(purgeOldSessions(dir, 30)).toBe(0);
+    expect(readdirSync(writers)).toHaveLength(2);
+    expect(existsSync(created)).toBe(true);
+  });
+
+  it('ages index files one by one when the session has no writer files', () => {
+    const dir = makeTempDir();
+    const older = writeIndex(dir, 'split', true);
+    const newer = resolve(dir, 'sessions', '2026-01-02_split.json');
+    writeFileSync(newer, '{}');
+
+    expect(purgeOldSessions(dir, 30)).toBe(1);
+    expect(existsSync(older)).toBe(false);
+    expect(existsSync(newer)).toBe(true);
+  });
+
+  it('deletes a writer temp file once it is an hour old, and keeps the session', () => {
+    const dir = makeTempDir();
+    writeIndex(dir, 's1', false);
+    const writers = writeWriterFiles(dir, 's1', false);
+    const stale = join(writers, '.engine.1.a.b.json.41.0badf00d.tmp');
+    const inFlight = join(writers, '.engine.1.a.b.json.42.c0ffee00.tmp');
+    for (const [path, ageMs] of [
+      [join(writers, 'engine.1.a.b.json'), 2 * 60 * 60 * 1000],
+      [stale, 61 * 60 * 1000],
+      [inFlight, 59 * 60 * 1000],
+    ] as const) {
+      writeFileSync(path, '{}');
+      const at = new Date(Date.now() - ageMs);
+      utimesSync(path, at, at);
+    }
+
+    expect(purgeOldSessions(dir, 30)).toBe(1);
+    expect(readdirSync(writers).sort()).toEqual([
+      '.engine.1.a.b.json.42.c0ffee00.tmp',
+      'engine.1.a.b.json',
+      'legacy.0123456789abcdef.json',
+    ]);
+  });
+
+  it('deletes an old session whose writer left a temp file', () => {
+    const dir = makeTempDir();
+    const index = writeIndex(dir, 's1', true);
+    const writers = writeWriterFiles(dir, 's1', false);
+    const stale = join(writers, '.engine.1.a.b.json.41.0badf00d.tmp');
+    writeFileSync(stale, '{}');
+    for (const name of [...readdirSync(writers), '']) utimesSync(join(writers, name), old, old);
+
+    expect(purgeOldSessions(dir, 30)).toBe(4);
+    expect(existsSync(index)).toBe(false);
+    expect(existsSync(writers)).toBe(false);
+  });
+
+  describe('across two sweeps a day apart', () => {
+    const DAY_MS = 24 * 60 * 60 * 1000;
+
+    function sessionWithStaleTemp(dir: string, { saved = true } = {}) {
+      const index = writeIndex(dir, 's1', false);
+      const writers = writeWriterFiles(dir, 's1', false);
+      if (!saved) for (const name of readdirSync(writers)) rmSync(join(writers, name));
+      writeFileSync(join(writers, '.engine.1.a.b.json.41.0badf00d.tmp'), '{}');
+      const at = new Date(Date.now() - 29.5 * DAY_MS);
+      for (const path of [index, ...readdirSync(writers).map((n) => join(writers, n)), writers])
+        utimesSync(path, at, at);
+      return { index, writers };
+    }
+
+    function ageOneDay(index: string, writers: string) {
+      for (const path of [index, ...readdirSync(writers).map((n) => join(writers, n)), writers]) {
+        const at = new Date(lstatSync(path).mtimeMs - DAY_MS);
+        utimesSync(path, at, at);
+      }
+    }
+
+    it('deletes the session once it passes retention, though the first sweep removed its temp file', () => {
+      const dir = makeTempDir();
+      const { index, writers } = sessionWithStaleTemp(dir);
+
+      expect(purgeOldSessions(dir, 30)).toBe(1);
+      ageOneDay(index, writers);
+
+      expect(purgeOldSessions(dir, 30)).toBe(3);
+      expect(existsSync(index)).toBe(false);
+      expect(existsSync(writers)).toBe(false);
+    });
+
+    it('deletes the session once it passes retention, though its only writer file was a temp file', () => {
+      const dir = makeTempDir();
+      const { index, writers } = sessionWithStaleTemp(dir, { saved: false });
+
+      expect(purgeOldSessions(dir, 30)).toBe(1);
+      ageOneDay(index, writers);
+
+      expect(purgeOldSessions(dir, 30)).toBe(1);
+      expect(existsSync(index)).toBe(false);
+      expect(existsSync(writers)).toBe(false);
+    });
+
+    it('keeps the session when a writer saves between the sweeps', () => {
+      const dir = makeTempDir();
+      const { index, writers } = sessionWithStaleTemp(dir);
+
+      expect(purgeOldSessions(dir, 30)).toBe(1);
+      ageOneDay(index, writers);
+      writeAtomic(join(writers, 'engine.1.a.b.json'), '{}');
+
+      expect(purgeOldSessions(dir, 30)).toBe(0);
+      expect(existsSync(index)).toBe(true);
+      expect(readdirSync(writers)).toHaveLength(2);
+    });
+  });
+
+  it('deletes writer files with no index once they are old', () => {
+    const dir = makeTempDir();
+    const orphan = writeWriterFiles(dir, 'orphan', true);
+    const recent = writeWriterFiles(dir, 'recent-orphan', false);
+
+    expect(purgeOldSessions(dir, 30)).toBe(2);
+    expect(existsSync(orphan)).toBe(false);
+    expect(existsSync(recent)).toBe(true);
   });
 });
 

@@ -5,6 +5,7 @@ import type {
   PlatformConfig,
   PlatformSessionMetadata,
 } from './types.js';
+import { canonicalPlatformName } from './platform-names.js';
 
 export const CLAUDE_CODE_PLATFORM_NAME = 'claude-code';
 
@@ -70,7 +71,7 @@ export class ClaudeCodeAdapter implements PlatformAdapter {
     return [
       'Claude Code Hook Setup:',
       '1. Run: npx preflight install',
-      '2. This adds PreToolUse/PostToolUse/PermissionRequest/PermissionDenied hooks to ~/.claude/settings.json',
+      '2. This adds PreToolUse/PostToolUse/PostToolUseFailure/PermissionRequest/PermissionDenied hooks to ~/.claude/settings.json',
       '3. Restart Claude Code to activate the hooks',
       '4. Add the MCP server to your .mcp.json configuration',
     ].join('\n');
@@ -79,7 +80,7 @@ export class ClaudeCodeAdapter implements PlatformAdapter {
   isSupported(): boolean {
     return (
       CLAUDE_CODE_ENV_SIGNALS.some((key) => process.env[key] !== undefined) ||
-      process.env.MCP_CLIENT === 'claude-code'
+      canonicalPlatformName(process.env.MCP_CLIENT) === 'claude-code'
     );
   }
 }

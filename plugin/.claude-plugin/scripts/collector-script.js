@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 
 // src/hooks/collector-script.ts
-import { readFileSync as readFileSync2, writeFileSync, mkdirSync, existsSync, utimesSync } from "node:fs";
-import { resolve as resolve2, dirname } from "node:path";
+import { readFileSync as readFileSync2, writeFileSync as writeFileSync2, mkdirSync as mkdirSync3, existsSync, statSync as statSync3, utimesSync } from "node:fs";
+import { resolve as resolve3, dirname as dirname3, isAbsolute } from "node:path";
 import { homedir } from "node:os";
-import { createHash } from "node:crypto";
+import { createHash as createHash2 } from "node:crypto";
 
 // src/redaction-patterns.ts
-var AFTER_ESCAPE = String.raw`\\[nrt]|\\u[0-9a-fA-F]{4}|\x1b\[[0-9;]{0,20}m|%[0-9a-fA-F]{2}`;
+var AFTER_ESCAPE = String.raw`\\[nrtbf]|\\u[0-9a-fA-F]{4}|(?:\x1b|\\u001[bB])\[[0-9;]{0,20}m|%[0-9a-fA-F]{2}`;
 var CONTINUATION = String.raw`(?:\\\r?\n|\\\\\\n)`;
 var REDACTION_PATTERNS = [
   /(?:sk-|ghp_|gho_|ghs_|github_pat_|xoxb-|xoxp-|Bearer\s+)[A-Za-z0-9_-]{20,200}/g,
@@ -44,9 +44,18 @@ var OPERATORS = ";|&()<>`";
 var OPERATOR = charTable(OPERATORS);
 var SPECIAL = charTable(`	
 \v\f\r ${OPERATORS}"'\\$`);
+var QUOTING = charTable(`"'\\$`);
 var isSpace = (c) => c === 32 || c >= 9 && c <= 13;
+var isBlank = (c) => c === 32 || c === 9;
 var isOperator = (c) => c >= 0 && c < 128 && OPERATOR[c] === 1;
 var isBlankOrOperator = (c) => isSpace(c) || isOperator(c);
+function cutAtWord(text, end) {
+  let start = end;
+  if (!isSpace(text.charCodeAt(end))) {
+    while (start > 0 && !isSpace(text.charCodeAt(start - 1))) start--;
+  }
+  return text.slice(0, start);
+}
 function skipPlain(text, from) {
   let i = from;
   while (i < text.length) {
@@ -69,12 +78,23 @@ function unitAt(text, i, context) {
     return escaped === 116 ? 9 : PLAIN;
   }
   if (context === "comment") return c === LF ? CLOSE : c;
+  if (beforeInnerQuote(text, i, context)) return CLOSE;
   return c === SINGLE_QUOTE && context !== "none" ? CLOSE : c;
+}
+function beforeInnerQuote(text, i, context) {
+  const c = text.charCodeAt(i);
+  return context === "single" && (c === BACKSLASH || c === DOLLAR) && quoteWidth(text, i + 1) > 1;
 }
 function unitLength(text, i, context) {
   return context === "double" && text.charCodeAt(i) === BACKSLASH && i + 1 < text.length ? 2 : 1;
 }
+var OUTLASTED = -1;
+var UNCLOSED = -2;
 function readValue(text, from, context, inside = "none") {
+  const end = readParts(text, from, context, inside);
+  return end < 0 ? bareWord(text, from, context) : end;
+}
+function readParts(text, from, context, inside) {
   let i = from;
   let part = inside;
   let opened = from - 1;
@@ -87,7 +107,8 @@ function readValue(text, from, context, inside = "none") {
     }
     const c = unitAt(text, i, context);
     if (part !== "none") {
-      if (c === EOF || c === CLOSE) return bareWord(text, from, context);
+      if (c === CLOSE) return OUTLASTED;
+      if (c === EOF) return UNCLOSED;
       if (i - opened - 1 > MAX_QUOTED_PART) return plainPrefix(text, from);
     } else if (c === EOF || c === CLOSE || isBlankOrOperator(c)) {
       return i;
@@ -108,7 +129,7 @@ function readValue(text, from, context, inside = "none") {
 }
 function afterEscaped(text, from, context) {
   const escaped = unitAt(text, from, context);
-  if (escaped === EOF || escaped === CLOSE) return from;
+  if (escaped === EOF || escaped === CLOSE && !beforeInnerQuote(text, from, context)) return from;
   const i = from + unitLength(text, from, context);
   return escaped === CR && unitAt(text, i, context) === LF ? i + unitLength(text, i, context) : i;
 }
@@ -124,15 +145,43 @@ function bareWord(text, from, context) {
 }
 function valueEnd(text, from, quote) {
   let end = readValue(text, from, quote);
-  for (let run = quotedRun(text, end, quote); run > end; run = quotedRun(text, end, quote)) {
-    end = readValue(text, run, quote);
+  for (let close = reopenedClose(text, end, quote); close >= 0; ) {
+    end = readValue(text, close + quoteWidth(text, end), quote);
+    close = reopenedClose(text, end, quote);
   }
   return end;
 }
-function quotedRun(text, from, quote) {
-  const end = skipPlain(text, from + 1);
-  const run = quote !== "comment" && unitAt(text, from, quote) === CLOSE && text[end] === text[from];
-  return run ? end + 1 : from;
+function reopenedClose(text, at, quote) {
+  if (quote === "comment" || unitAt(text, at, quote) !== CLOSE) return -1;
+  return plainPartClose(text, at, quoteWidth(text, at));
+}
+function quoteWidth(text, at) {
+  if (text.startsWith(`'\\''`, at)) return 4;
+  return text.startsWith(`'"'"'`, at) ? 5 : 1;
+}
+function plainPartClose(text, at, width) {
+  const limit = at + width + MAX_QUOTED_PART;
+  const word = skipPlain(text, at + width);
+  const i = plainRun(text, word);
+  const closes = text.slice(i, i + width) === text.slice(at, at + width);
+  return closes && (i === word || i <= limit) ? i : -1;
+}
+function plainRun(text, from) {
+  if (text.charCodeAt(from) === HASH && isBlank(text.charCodeAt(from - 1))) return from;
+  let i = skipPlain(text, from);
+  while (isBlank(text.charCodeAt(i)) && text.charCodeAt(i + 1) !== HASH) {
+    i = skipPlain(text, i + 1);
+  }
+  return i;
+}
+function plainTail(text, from, quote) {
+  for (let end = skipPlain(text, from); ; ) {
+    const c = text.charCodeAt(end);
+    const width = quote === "double" && c === BACKSLASH && text.charCodeAt(end + 1) === DOUBLE_QUOTE ? 2 : c === SINGLE_QUOTE || c === DOUBLE_QUOTE ? 1 : 0;
+    const close = width === 0 ? -1 : plainPartClose(text, end, width);
+    if (close < 0) return end;
+    end = skipPlain(text, close + width);
+  }
 }
 function plainPrefix(text, from) {
   let i = skipPlain(text, from);
@@ -183,27 +232,137 @@ function pushValue(spans, spanStart, from, end) {
   if (end > from) spans.push(spanStart, end);
   return end;
 }
+function hideValue(text, quote, spans, start, word, end) {
+  let i = Math.max(start, word);
+  while (i < end && QUOTING[text.charCodeAt(i)] !== 1) i++;
+  if (i === end || !outlastsQuote(text, word, end, quote))
+    return pushValue(spans, start, word, end);
+  for (; i < end; i++) {
+    if (QUOTING[text.charCodeAt(i)] !== 1) continue;
+    pushValue(spans, start, start, i);
+    start = i + 1;
+  }
+  return pushValue(spans, start, start, end);
+}
+function outlastsQuote(text, from, end, quote) {
+  if (quote === "none" || quote === "comment") return false;
+  for (let i = from; ; ) {
+    const partsEnd = readParts(text, i, quote, "none");
+    if (partsEnd < 0) return partsEnd === OUTLASTED;
+    const close = reopenedClose(text, partsEnd, quote);
+    if (close < 0 || close >= end) return false;
+    i = close + quoteWidth(text, partsEnd);
+  }
+}
+var QUOTE = String.raw`\\"|"|'`;
+var INNER_QUOTE = String.raw`'(?:\\{1,2}'|\\?"'\\?")'`;
+var WORD_QUOTE = String.raw`${INNER_QUOTE}|${QUOTE}`;
+var KEY_HEADER = String.raw`(?:x-)?(?:api-?key|auth-token|access-token)`;
+var AUTH_HEADER = String.raw`(?:proxy-)?authorization`;
+var CREDENTIAL_HEADER = String.raw`(?:${KEY_HEADER}(?:[ \t]{0,4}:[ \t]{0,4}|[ \t]{1,4})|${AUTH_HEADER}[ \t]{0,4}:[ \t]{0,4}basic[ \t]{1,4})`;
 var HEADER = new RegExp(
-  String.raw`((?:-H|--header)(?:[\s=]|${CONTINUATION}){1,8}(\\"|"|')?)(?:x-)?(?:api-?key|auth-token|access-token)(?:[ \t]{0,4}:[ \t]{0,4}|[ \t]{1,4})`,
+  String.raw`((?:-H|--(?:proxy-)?header)(?:[\s=]|${CONTINUATION}){0,8}(${QUOTE})?)${CREDENTIAL_HEADER}`,
   "gi"
 );
-var headerValue = (text, match, quote, spans) => {
-  const from = match.index + match[0].length;
-  const opener = match[2];
-  const double = opener === '"' || opener === '\\"' && quote === "double";
-  const end = readValue(text, from, quote, opener === "'" ? "single" : double ? "double" : "none");
-  return pushValue(spans, match.index + match[1].length, from, end);
+var CURL_HEADER = new RegExp(
+  String.raw`((?:${CONTINUATION})*(${QUOTE})?)${CREDENTIAL_HEADER}`,
+  "iy"
+);
+var UNESCAPED_QUOTE = String.raw`(?:(?<!\\)(${WORD_QUOTE}))`;
+var HEADER_WORD = new RegExp(
+  String.raw`:(?<=${UNESCAPED_QUOTE}?(?:${KEY_HEADER}|${AUTH_HEADER}):)(${WORD_QUOTE})?(?:(?<=${KEY_HEADER}:(?:${WORD_QUOTE})?)|[ \t]{0,4}basic[ \t]{1,4})`,
+  "gi"
+);
+var quoteOpenedBy = (opener, quote) => {
+  if (opener === "'") return "single";
+  return opener === '"' || opener === '\\"' && quote === "double" ? "double" : "none";
 };
-var NAME = /(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSPHRASE|PRIVATE_KEY)(?![a-z])\s*[=:]\s*/gi;
+var closesQuote = (text, end, outside, inside) => inside !== "none" && unitAt(text, end, outside) === (inside === "double" ? DOUBLE_QUOTE : SINGLE_QUOTE);
+function pushGlued(text, spans, close, outside, width = unitLength(text, close, outside)) {
+  const next = close + width;
+  return pushValue(spans, next, next, plainTail(text, next, outside));
+}
+var headerValue = (text, match, quote, spans) => {
+  const start = match.index + match[1].length;
+  const from = match.index + match[0].length;
+  const inside = quoteOpenedBy(match[2], quote);
+  const close = reopenedClose(text, start - (match[2]?.length ?? 0), quote);
+  const end = close >= 0 ? close : readValue(text, from, quote, inside);
+  if (inside === "none") hideValue(text, quote, spans, start, from, end);
+  else pushValue(spans, start, from, end);
+  return close >= 0 || closesQuote(text, end, quote, inside) ? pushGlued(text, spans, end, quote) : end;
+};
+var INNER_QUOTE_WORD = new RegExp(String.raw`^(?:${INNER_QUOTE})$`);
+var isInnerQuote = (opener) => opener !== void 0 && INNER_QUOTE_WORD.test(opener);
+var INNER_QUOTE_FORMS = [`'\\''`, `'"'"'`];
+var ESCAPED_INNER_QUOTE_FORMS = [`'\\\\''`, `'\\"'\\"'`];
+function innerQuoteWidth(text, at, opener) {
+  const forms = /\\[\\"]/.test(opener) ? ESCAPED_INNER_QUOTE_FORMS : INNER_QUOTE_FORMS;
+  return forms.find((form) => text.startsWith(form, at))?.length ?? 0;
+}
+function innerPartClose(text, from, opener, quote) {
+  for (let i = skipPlain(text, from); i - from <= MAX_QUOTED_PART; i = skipPlain(text, i)) {
+    if (innerQuoteWidth(text, i, opener) > 0) return i;
+    const unit = unitAt(text, i, quote);
+    if (unit === EOF || unit === SINGLE_QUOTE) return -1;
+    if (unit === CLOSE && !beforeInnerQuote(text, i, quote)) return -1;
+    i += unitLength(text, i, quote);
+  }
+  return -1;
+}
+function innerHeaderWord(text, match, opener, quote, spans) {
+  const after = match[2];
+  const start = match.index + 1 + (after?.length ?? 0);
+  const from = match.index + match[0].length;
+  if (after !== void 0 && isInnerQuote(match[1]) && from === start) {
+    return pushGlued(text, spans, match.index + 1, quote, after.length);
+  }
+  const close = after === void 0 ? innerPartClose(text, from, opener, quote) : plainPartClose(text, match.index + 1, after.length);
+  if (close < 0 && after === void 0) return quotedHeaderWord(text, match, "'", quote, spans);
+  if (close < 0) return pushValue(spans, start, from, plainRun(text, from));
+  const plain = plainRun(text, from);
+  const end = /^[\\$]+$/.test(text.slice(plain, close)) ? plain : close;
+  pushValue(spans, start, from, end);
+  return pushGlued(text, spans, close, quote, innerQuoteWidth(text, close, opener));
+}
+var headerWordValue = (text, match, quote, spans) => {
+  const opener = match[2] ?? match[1];
+  if (isInnerQuote(opener)) return innerHeaderWord(text, match, opener, quote, spans);
+  return quotedHeaderWord(text, match, match[1], quote, spans);
+};
+function quotedHeaderWord(text, match, nameQuote, quote, spans) {
+  const after = match[2];
+  const from = match.index + match[0].length;
+  const start = match.index + 1 + (after?.length ?? 0);
+  const close = after !== void 0 ? reopenedClose(text, match.index + 1, quote) : nameQuote !== void 0 ? reopenedClose(
+    text,
+    text.lastIndexOf(nameQuote, match.index),
+    quoteOpenedBy(nameQuote, quote)
+  ) : -1;
+  const before = quote === "none" ? void 0 : nameQuote;
+  const beforeOpensQuote = quoteOpenedBy(before, "none") === (quote === "ansi" ? "single" : quote);
+  const outside = after !== void 0 ? quote : before === void 0 ? quoteOpenedBy(nameQuote, quote) : beforeOpensQuote ? "none" : quote;
+  const inside = quoteOpenedBy(after ?? before, outside);
+  if (close < 0 && inside === "none") return from;
+  const end = close >= 0 ? close : readValue(text, from, outside, inside);
+  pushValue(spans, start, from, end);
+  return close >= 0 || closesQuote(text, end, outside, inside) ? pushGlued(text, spans, end, outside) : end;
+}
+var SECRET_NAME = String.raw`(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSPHRASE|PRIVATE_KEY)`;
+var SECRET_WORD = String.raw`(?:token|password|passwd|secret|(?:api|access|secret|private)[-_]?key)`;
+var SECRET_KEY = new RegExp(
+  String.raw`(?:${SECRET_NAME}|${SECRET_WORD}|${AUTH_HEADER})$`,
+  "i"
+);
+var NAME = new RegExp(String.raw`${SECRET_NAME}(?![a-z])\s*[=:]\s*`, "gi");
 var FLAG = new RegExp(
-  String.raw`-(?<=(?:^|[^\w-]|${AFTER_ESCAPE})-)-?(?:[a-z0-9]+[-_])*(?:token|password|passwd|secret|(?:api|access|secret|private)[-_]?key)(?:=[ \t]*|(?:[ \t]|${CONTINUATION})+(?![ \t-]|${CONTINUATION}))`,
+  String.raw`-(?<=(?:^|[^\w-]|${AFTER_ESCAPE})-)-?(?:[a-z0-9]+[-_])*${SECRET_WORD}(?:=[ \t]*|(?:[ \t]|${CONTINUATION})+(?![ \t-]|${CONTINUATION}))`,
   "gi"
 );
 var wordValue = (text, match, quote, spans) => {
   const from = match.index + match[0].length;
-  return pushValue(spans, match.index, from, valueEnd(text, from, quote));
+  return hideValue(text, quote, spans, match.index, from, valueEnd(text, from, quote));
 };
-var QUOTING = charTable(`"'\\$`);
 var nameValue = (text, match, quote, spans) => {
   let [start, floor] = [match.index, match.index + match[0].length];
   let end = valueEnd(text, floor, quote);
@@ -211,22 +370,41 @@ var nameValue = (text, match, quote, spans) => {
   for (; i < text.length && !isBlankOrOperator(text.charCodeAt(i)); i++) {
     if (QUOTING[text.charCodeAt(i)] !== 1) end = i + 1;
     else {
-      pushValue(spans, start, floor, end);
+      hideValue(text, quote, spans, start, floor, end);
       start = end = floor = i + 1;
     }
   }
-  pushValue(spans, start, floor, end);
+  hideValue(text, quote, spans, start, floor, end);
   return i;
 };
-var MYSQL = /\b(?:mysql(?:dump|admin)?|mariadb)\b/g;
+var MYSQL = /(?:mysql(?:dump|admin)?|mariadb)\b/g;
 var ESCAPED_P = new RegExp(String.raw`(?<=${AFTER_ESCAPE})-p`, "y");
 var PORT_MAPPING = /[\d.]+:\d/y;
 var REDIRECT = /&>>?|[<>][<>&|]*/y;
-var mysqlPasswords = (text, match, quote, spans) => {
+var CONTINUATION_AT = new RegExp(CONTINUATION, "y");
+var CONTINUATION_END = new RegExp(String.raw`(?:${CONTINUATION})$`);
+function continuationBefore(text, from, end) {
+  const last = text.charCodeAt(end - 1);
+  if (last !== LF && last !== 110) return 0;
+  return CONTINUATION_END.exec(text.slice(Math.max(from, end - 4), end))?.[0].length ?? 0;
+}
+var WORD_START = new RegExp(String.raw`(?<!\w)|(?<=${AFTER_ESCAPE})`, "y");
+function startsWord(text, index) {
+  WORD_START.lastIndex = index;
+  return WORD_START.test(text);
+}
+function commandWords(text, match, quote, visit) {
   let i = match.index + match[0].length;
+  if (!startsWord(text, match.index)) return i;
   for (; ; ) {
-    while (isSpace(unitAt(text, i, quote)) && text.charCodeAt(i) !== LF) {
+    CONTINUATION_AT.lastIndex = i;
+    if (text.charCodeAt(i) === BACKSLASH && CONTINUATION_AT.test(text)) {
+      i = CONTINUATION_AT.lastIndex;
+      continue;
+    }
+    if (isSpace(unitAt(text, i, quote)) && text.charCodeAt(i) !== LF) {
       i += unitLength(text, i, quote);
+      continue;
     }
     REDIRECT.lastIndex = i;
     if ("<>&".includes(text[i]) && REDIRECT.test(text)) {
@@ -235,11 +413,18 @@ var mysqlPasswords = (text, match, quote, spans) => {
     }
     const end = valueEnd(text, i, quote);
     if (end === i) return i;
-    const flag = passwordFlag(text, i, end);
-    if (flag >= 0) spans.push(flag, end);
+    let last = end;
+    for (let n = continuationBefore(text, i, last); n > 0; n = continuationBefore(text, i, last)) {
+      last -= n;
+    }
+    visit(i, last);
     i = end;
   }
-};
+}
+var mysqlPasswords = (text, match, quote, spans) => commandWords(text, match, quote, (from, end) => {
+  const flag = passwordFlag(text, from, end);
+  if (flag >= 0) hideValue(text, quote, spans, flag, from, end);
+});
 function passwordFlag(text, from, end) {
   for (let flag = from; flag + 2 < end; flag++) {
     if (text.charCodeAt(flag) !== 45 || text.charCodeAt(flag + 1) !== 112) continue;
@@ -250,12 +435,123 @@ function passwordFlag(text, from, end) {
   }
   return -1;
 }
+var CURL = /curl\b/g;
+var CURL_LONG_TAKES_VALUE = new Set(
+  `
+  --abstract-unix-socket --alt-svc --aws-sigv4 --cacert --capath --cert --cert-type --ciphers
+  --config --connect-timeout --connect-to --continue-at --cookie --cookie-jar --create-file-mode
+  --crlfile --curves --data --data-ascii --data-binary --data-raw --data-urlencode --delegation
+  --dns-interface --dns-ipv4-addr --dns-ipv6-addr --dns-servers --doh-url --dump-header --egd-file
+  --engine --etag-compare --etag-save --expect100-timeout --form --form-string --ftp-account
+  --ftp-alternative-to-user --ftp-method --ftp-port --ftp-ssl-ccc-mode --happy-eyeballs-timeout-ms
+  --haproxy-clientip --header --help --hostpubmd5 --hostpubsha256 --hsts --interface --ipfs-gateway
+  --json --keepalive-time --key --key-type --krb --libcurl --limit-rate --local-port
+  --login-options --mail-auth --mail-from --mail-rcpt --max-filesize --max-redirs --max-time
+  --netrc-file --noproxy --oauth2-bearer --output --output-dir --parallel-max --pass --pinnedpubkey
+  --preproxy --proto --proto-default --proto-redir --proxy --proxy1.0 --proxy-cacert
+  --proxy-capath --proxy-cert --proxy-cert-type --proxy-ciphers --proxy-crlfile --proxy-header
+  --proxy-key --proxy-key-type --proxy-pass --proxy-pinnedpubkey --proxy-service-name
+  --proxy-tls13-ciphers --proxy-tlsauthtype --proxy-tlspassword --proxy-tlsuser --proxy-user
+  --pubkey --quote --random-file --range --rate --referer --request --request-target --resolve
+  --retry --retry-delay --retry-max-time --sasl-authzid --service-name --socks4 --socks4a --socks5
+  --socks5-gssapi-service --socks5-hostname --speed-limit --speed-time --stderr --telnet-option
+  --tftp-blksize --time-cond --tls-max --tls13-ciphers --tlsauthtype --tlspassword --tlsuser
+  --trace --trace-ascii --trace-config --unix-socket --upload-file --url --url-query --user
+  --user-agent --variable --write-out
+  `.trim().split(/\s+/)
+);
+var CURL_LONG_CREDENTIAL = /* @__PURE__ */ new Set([
+  "--cookie",
+  "--oauth2-bearer",
+  "--pass",
+  "--proxy-pass",
+  "--proxy-tlspassword",
+  "--proxy-user",
+  "--tlspassword",
+  "--user"
+]);
+var CURL_TAKES_VALUE = charTable("AbcCdDeEFHKmoPQrtTuUwxXyYz");
+var CURL_CREDENTIAL = charTable("btuU");
+var ONLY_QUOTES = /^(?:\\*["'])*$/;
+function curlLongName(word) {
+  const equals = word.indexOf("=");
+  return (equals < 0 ? word : word.slice(0, equals)).replace(/["'\\]/g, "");
+}
+var CURL_SHORT_HEADER = "H".charCodeAt(0);
+var curlShortValue = (c) => {
+  if (c === CURL_SHORT_HEADER) return "header";
+  return CURL_CREDENTIAL[c] === 1 ? "credential" : "other";
+};
+function redactCurlValue(text, quote, spans, kind, start, from, end) {
+  if (kind === "credential") hideValue(text, quote, spans, start, from, end);
+  if (kind !== "header") return;
+  CURL_HEADER.lastIndex = from;
+  const header = CURL_HEADER.exec(text);
+  if (header !== null) headerValue(text, header, quote, spans);
+}
+var curlCredentials = (text, match, quote, spans) => {
+  let pending;
+  return commandWords(text, match, quote, (from, end) => {
+    if (pending !== void 0) {
+      redactCurlValue(text, quote, spans, pending.kind, pending.start, from, end);
+      pending = void 0;
+      return;
+    }
+    const word = text.slice(from, end);
+    const name = curlLongName(word);
+    if (name.startsWith("--")) {
+      const credential = CURL_LONG_CREDENTIAL.has(name);
+      if (word.includes("=")) {
+        if (credential) hideValue(text, quote, spans, from, from, end);
+      } else if (credential || CURL_LONG_TAKES_VALUE.has(name)) {
+        pending = { start: from, kind: credential ? "credential" : "other" };
+      }
+      return;
+    }
+    if (word[0] !== "-") return;
+    for (let k = 1; k < word.length; k++) {
+      const c = word.charCodeAt(k);
+      if (c >= 128 || CURL_TAKES_VALUE[c] !== 1) continue;
+      const start = k === 1 ? from : from + k;
+      const kind = curlShortValue(c);
+      if (ONLY_QUOTES.test(word.slice(k + 1))) pending = { start, kind };
+      else redactCurlValue(text, quote, spans, kind, start, from + k + 1, end);
+      return;
+    }
+  });
+};
+var passwordValue = ({ flags, joined, wrapperOptions }) => (text, match, quote, spans) => {
+  let pending = -1;
+  let skipNext = false;
+  let wrapped = false;
+  return commandWords(text, match, quote, (from, end) => {
+    const word = text.slice(from, end);
+    if (pending >= 0 && word[0] !== "-") hideValue(text, quote, spans, pending, from, end);
+    else if (wrapped || skipNext) skipNext = false;
+    else if (flags.includes(word)) pending = from;
+    else if (joined && flags.some((flag) => word.startsWith(flag)))
+      hideValue(text, quote, spans, from, from, end);
+    else if (wrapperOptions !== void 0) {
+      wrapped = word[0] !== "-";
+      skipNext = wrapperOptions.includes(word);
+    }
+    if (pending !== from) pending = -1;
+  });
+};
 var RULES = [
   { start: HEADER, redact: headerValue },
+  { start: HEADER_WORD, redact: headerWordValue },
   { start: NAME, redact: nameValue },
   ...REDACTION_PATTERNS,
   { start: FLAG, redact: wordValue },
-  { start: MYSQL, redact: mysqlPasswords }
+  { start: MYSQL, redact: mysqlPasswords },
+  { start: CURL, redact: curlCredentials },
+  { start: /docker[ \t]+login\b/g, redact: passwordValue({ flags: ["-p"], joined: true }) },
+  {
+    start: /sshpass\b/g,
+    redact: passwordValue({ flags: ["-p"], joined: true, wrapperOptions: ["-f", "-d", "-P"] })
+  },
+  { start: /redis-cli\b/g, redact: passwordValue({ flags: ["-a", "--pass"], joined: false }) }
 ];
 function redactSecrets(text, counts) {
   let result = text;
@@ -291,6 +587,37 @@ function resolveRecordContent(highSecurity, explicitValue) {
   return highSecurity ? false : explicitValue;
 }
 
+// src/platforms/platform-names.ts
+var PLATFORM_NAMES = [
+  "claude-code",
+  "cursor",
+  "windsurf",
+  "copilot",
+  "copilot-app",
+  "copilot-sdk",
+  "zed",
+  "continue",
+  "amazon-q",
+  "kiro",
+  "droid",
+  "gemini-cli",
+  "cline",
+  "codex",
+  "opencode",
+  "kilocode",
+  "pi",
+  "antigravity",
+  "generic-mcp"
+];
+var ENGINE_ENV_KEYS = ["MCP_CLIENT", "NEW_RELIC_AI_PLATFORM"];
+var aliasKey = (name) => name.toLowerCase().replace(/[^a-z0-9]/g, "");
+var PLATFORM_BY_ALIAS = new Map(
+  PLATFORM_NAMES.map((n) => [aliasKey(n), n])
+);
+function canonicalPlatformName(name) {
+  return name ? PLATFORM_BY_ALIAS.get(aliasKey(name)) : void 0;
+}
+
 // src/platforms/claude-code-adapter.ts
 var CLAUDE_CODE_PLATFORM_NAME = "claude-code";
 var CLAUDE_CODE_ENV_SIGNALS = [
@@ -305,6 +632,7 @@ var CLAUDE_CODE_ENV_SIGNALS = [
 var HOOK_EVENT_TYPES = [
   "PreToolUse",
   "PostToolUse",
+  "PostToolUseFailure",
   "PermissionRequest",
   "PermissionDenied",
   "StopFailure"
@@ -312,6 +640,7 @@ var HOOK_EVENT_TYPES = [
 var HOOK_SUBCOMMANDS = {
   PreToolUse: "pre-tool",
   PostToolUse: "post-tool",
+  PostToolUseFailure: "post-tool-failure",
   PermissionRequest: "permission-request",
   PermissionDenied: "permission-denied",
   StopFailure: "stop-failure"
@@ -324,32 +653,191 @@ function hookEventFromArg(arg) {
   );
 }
 
-// src/hooks/session-breadcrumbs.ts
-import { resolve } from "node:path";
-
 // src/platforms/types.ts
 var UNATTRIBUTED_BREADCRUMB_WRITER = "unattributed";
 
-// src/hooks/session-breadcrumbs.ts
-var BREADCRUMBS_DIR = "breadcrumbs";
-var WRITER_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
-function breadcrumbRoot(storagePath, writer) {
-  return resolve(storagePath, BREADCRUMBS_DIR, writer);
+// src/hooks/self-report.ts
+import { createHash } from "node:crypto";
+import {
+  closeSync,
+  constants,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  rmdirSync,
+  statSync,
+  unlinkSync
+} from "node:fs";
+import { dirname, resolve } from "node:path";
+
+// src/hooks/synthetic-session-id.ts
+function isSyntheticSessionId(id) {
+  if (!id) return false;
+  return id.startsWith("local-") || id.startsWith("proxy-") || id.startsWith("pending-");
 }
-function breadcrumbWriter(engine) {
-  return engine !== void 0 && WRITER_RE.test(engine) ? engine : UNATTRIBUTED_BREADCRUMB_WRITER;
+
+// src/hooks/self-report.ts
+var REPORT_TOKENS_TOOL_NAME = "nr_observe_report_tokens";
+var MAX_TOKENS = 1e7;
+var REPORT_ID_RE = /^[A-Za-z0-9_-]{8,128}$/;
+var MODEL_RE = /^[a-zA-Z0-9._:-]{1,256}$/;
+var SESSION_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+var REQUIRED_COUNTS = ["input_tokens", "output_tokens"];
+var OPTIONAL_COUNTS = ["thinking_tokens", "cache_read_tokens", "cache_creation_tokens"];
+function clampToken(v) {
+  if (!Number.isFinite(v)) return 0;
+  return Math.min(Math.max(0, Math.floor(v)), MAX_TOKENS);
+}
+function isPreflightServerName(name) {
+  return typeof name === "string" && (/preflight/i.test(name) || name === "nr-ai-observability");
+}
+function reportKey(r) {
+  const counts = [r.model, r.inputTokens, r.outputTokens, r.thinkingTokens, r.cacheReadTokens];
+  const digest = createHash("sha256").update(JSON.stringify([...counts, r.cacheCreationTokens])).digest("hex");
+  return `${r.reportId}-${digest.slice(0, 16)}`;
+}
+function isConversationId(id) {
+  return typeof id === "string" && SESSION_ID_RE.test(id) && id !== "unknown" && !isSyntheticSessionId(id);
+}
+function decodeObject(raw) {
+  let value = raw;
+  if (typeof value === "string") {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return void 0;
+    }
+  }
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value : void 0;
+}
+function isMcpErrorResult(result) {
+  return decodeObject(result)?.isError === true;
+}
+function parseSelfReport(args) {
+  const fail = (reason) => ({ ok: false, reason });
+  const a = decodeObject(args);
+  if (!a) return fail("arguments are not a JSON object");
+  if (typeof a.report_id !== "string" || !REPORT_ID_RE.test(a.report_id)) {
+    return fail("report_id must be 8 to 128 characters of [A-Za-z0-9_-], new for every call");
+  }
+  if (typeof a.model !== "string" || !MODEL_RE.test(a.model)) {
+    return fail("model must be 1 to 256 characters of [a-zA-Z0-9._:-]");
+  }
+  const counts = {};
+  const readCounts = (fields, fallback) => {
+    for (const field of fields) {
+      const n = a[field] ?? fallback;
+      if (typeof n !== "number" || !Number.isFinite(n) || n < 0) return field;
+      counts[field] = clampToken(n);
+    }
+    return void 0;
+  };
+  const bad = readCounts(REQUIRED_COUNTS) ?? readCounts(OPTIONAL_COUNTS, 0);
+  if (bad) return fail(`${bad} must be a non-negative number`);
+  return {
+    ok: true,
+    report: {
+      reportId: a.report_id,
+      model: a.model,
+      inputTokens: counts.input_tokens,
+      outputTokens: counts.output_tokens,
+      thinkingTokens: counts.thinking_tokens,
+      cacheReadTokens: counts.cache_read_tokens,
+      cacheCreationTokens: counts.cache_creation_tokens
+    }
+  };
+}
+function hookAcknowledged(result, reportId) {
+  const value = decodeObject(result);
+  if (!value || value.isError === true) return false;
+  const replies = Array.isArray(value.content) ? value.content.map(
+    (block) => decodeObject(block?.text)
+  ) : [value];
+  return replies.some(
+    (reply) => reply?.accepted === true && reply.recorded_by === "hook" && reply.report_id === reportId
+  );
+}
+function hookSelfReportLine(call, conversationId, timestamp, platform) {
+  const isReport = call.tool === REPORT_TOKENS_TOOL_NAME && isPreflightServerName(call.server);
+  if (!isReport || !isConversationId(conversationId)) return void 0;
+  const parsed = parseSelfReport(call.args);
+  if (!parsed.ok || !hookAcknowledged(call.result, parsed.report.reportId)) return void 0;
+  const { report } = parsed;
+  return {
+    mode: "self_report",
+    tool: REPORT_TOKENS_TOOL_NAME,
+    timestamp,
+    sessionId: conversationId,
+    ...report,
+    platform
+  };
+}
+function claimPath(storageDir, line) {
+  return resolve(storageDir, "self-reports", line.sessionId, reportKey(line));
+}
+function createClaim(path) {
+  closeSync(openSync(path, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 384));
+}
+var CLAIM_DIR_RETRIES = 3;
+function claimReport(storageDir, line) {
+  const path = claimPath(storageDir, line);
+  for (let retries = 0; ; retries++) {
+    try {
+      createClaim(path);
+      return true;
+    } catch (err) {
+      if (err.code !== "ENOENT" || retries === CLAIM_DIR_RETRIES) {
+        return false;
+      }
+    }
+    try {
+      mkdirSync(dirname(path), { recursive: true, mode: 448 });
+    } catch {
+      return false;
+    }
+  }
+}
+function releaseReport(storageDir, line) {
+  try {
+    unlinkSync(claimPath(storageDir, line));
+  } catch {
+    return;
+  }
+}
+var SELF_REPORT_CLAIM_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1e3;
+
+// src/hooks/session-breadcrumbs.ts
+import { resolve as resolve2 } from "node:path";
+var BREADCRUMBS_DIR = "breadcrumbs";
+var STALE_CWD_BREADCRUMB_MS = 7 * 24 * 60 * 60 * 1e3;
+function breadcrumbRoot(storagePath, writer) {
+  return resolve2(storagePath, BREADCRUMBS_DIR, writer);
+}
+function isClaudeCodeHook(env, sessionId) {
+  const claudeSessionId = env.CLAUDE_CODE_SESSION_ID;
+  if (claudeSessionId !== void 0 && sessionId !== void 0 && claudeSessionId !== sessionId)
+    return false;
+  return CLAUDE_CODE_ENV_SIGNALS.some((key) => env[key] !== void 0);
+}
+function breadcrumbWriter(env, sessionId) {
+  for (const key of ENGINE_ENV_KEYS) {
+    const name = canonicalPlatformName(env[key]);
+    if (name === "generic-mcp") return UNATTRIBUTED_BREADCRUMB_WRITER;
+    if (name !== void 0) return name;
+  }
+  return isClaudeCodeHook(env, sessionId) ? CLAUDE_CODE_PLATFORM_NAME : UNATTRIBUTED_BREADCRUMB_WRITER;
 }
 
 // src/storage/hook-buffer.ts
 import {
-  closeSync,
-  constants,
+  closeSync as closeSync2,
+  constants as constants2,
   fstatSync,
-  openSync,
+  openSync as openSync2,
   readFileSync,
   readSync,
-  statSync,
-  unlinkSync,
+  statSync as statSync2,
+  unlinkSync as unlinkSync2,
   writeSync
 } from "node:fs";
 var DRAIN_SEAL = "\0preflight-drain-seal\n";
@@ -382,25 +870,42 @@ function offsetAfterWrite(fd) {
   }
 }
 function isAt(path, file) {
-  const now = statSync(path, { bigint: true, throwIfNoEntry: false });
+  const now = statSync2(path, { bigint: true, throwIfNoEntry: false });
   return now !== void 0 && now.ino === file.ino && now.dev === file.dev;
 }
+var LineWrittenError = class extends Error {
+  constructor(cause) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+};
+function landedBeforeSeal(fd, sealFloor) {
+  return !readRange(fd, sealFloor, offsetAfterWrite(fd)).includes(DRAIN_SEAL);
+}
 function appendOnce(path, data) {
-  const fd = openSync(path, constants.O_RDWR | constants.O_CREAT | constants.O_APPEND, 384);
+  const fd = openSync2(path, constants2.O_RDWR | constants2.O_CREAT | constants2.O_APPEND, 384);
+  let landed = false;
   try {
-    const opened = fstatSync(fd, { bigint: true });
-    if (!isAt(path, opened)) return "moved";
-    const sealFloor = Number(opened.size);
-    const written = writeSync(fd, data);
-    if (written < data.length) {
-      writeSync(fd, TORN_LINE_END);
-      return "redo";
+    try {
+      const opened = fstatSync(fd, { bigint: true });
+      if (!isAt(path, opened)) return "moved";
+      const sealFloor = Number(opened.size);
+      const written = writeSync(fd, data);
+      try {
+        if (written < data.length) {
+          writeSync(fd, TORN_LINE_END);
+          return "redo";
+        }
+        landed = isAt(path, opened) || landedBeforeSeal(fd, sealFloor);
+      } catch (err) {
+        landed = written >= data.length - 1 && landedBeforeSeal(fd, sealFloor);
+        throw err;
+      }
+      return landed ? "kept" : "redo";
+    } finally {
+      closeSync2(fd);
     }
-    if (isAt(path, opened)) return "kept";
-    const start = offsetAfterWrite(fd) - data.length;
-    return readRange(fd, sealFloor, start).includes(DRAIN_SEAL) ? "redo" : "kept";
-  } finally {
-    closeSync(fd);
+  } catch (err) {
+    throw landed ? new LineWrittenError(err) : err;
   }
 }
 function appendToHookBuffer(path, text) {
@@ -410,7 +915,7 @@ function appendToHookBuffer(path, text) {
   if (!text.endsWith("\n") || text.indexOf("\n") !== text.length - 1) {
     throw new Error(`Hook buffer text must be exactly one newline-terminated line: ${path}`);
   }
-  const data = Buffer.from(text);
+  const data = Buffer.from("\n" + text);
   let writes = 0;
   for (let opens = 0; opens < MAX_OPENS; opens++) {
     const landing = appendOnce(path, data);
@@ -436,22 +941,624 @@ function mcpPrToolAction(toolName) {
   return Object.hasOwn(MCP_PR_TOOL_ACTION, bare) ? MCP_PR_TOOL_ACTION[bare] : void 0;
 }
 
+// src/hooks/bash-classifier.ts
+var GIT_COMMANDS = /* @__PURE__ */ new Set(["git", "gh", "gitk", "tig"]);
+var PACKAGE_MANAGERS = /* @__PURE__ */ new Set([
+  "npm",
+  "yarn",
+  "pnpm",
+  "bun",
+  "pip",
+  "pip3",
+  "pipx",
+  "poetry",
+  "uv",
+  "cargo",
+  "gem",
+  "bundle",
+  "bundler",
+  "composer",
+  "brew",
+  "apt",
+  "apt-get",
+  "yum",
+  "dnf",
+  "apk"
+]);
+var TEST_RUNNERS = /* @__PURE__ */ new Set([
+  "jest",
+  "vitest",
+  "mocha",
+  "pytest",
+  "rspec",
+  "phpunit",
+  "tap",
+  "ava",
+  "cypress",
+  "playwright",
+  "karma",
+  "tox",
+  "nose",
+  "nose2",
+  "unittest",
+  "busted",
+  "ginkgo"
+]);
+var BUILD_TOOLS = /* @__PURE__ */ new Set([
+  "tsc",
+  "webpack",
+  "vite",
+  "rollup",
+  "esbuild",
+  "parcel",
+  "turbo",
+  "nx",
+  "make",
+  "gmake",
+  "cmake",
+  "ninja",
+  "gradle",
+  "gradlew",
+  "mvn",
+  "sbt",
+  "ant",
+  "rake",
+  "meson",
+  "bazel",
+  "buck",
+  "pants",
+  "swc",
+  "babel"
+]);
+var CONTAINER_TOOLS = /* @__PURE__ */ new Set([
+  "docker",
+  "podman",
+  "docker-compose",
+  "podman-compose",
+  "kubectl",
+  "oc",
+  "helm",
+  "k9s",
+  "kustomize",
+  "kind",
+  "minikube",
+  "skaffold",
+  "buildah",
+  "crictl"
+]);
+var NETWORK_TOOLS = /* @__PURE__ */ new Set([
+  "curl",
+  "wget",
+  "http",
+  "httpie",
+  "xh",
+  "nc",
+  "ncat",
+  "ssh",
+  "scp",
+  "sftp",
+  "rsync",
+  "ftp",
+  "telnet",
+  "mosh"
+]);
+var FS_OPS = /* @__PURE__ */ new Set([
+  "ls",
+  "cat",
+  "cp",
+  "mv",
+  "rm",
+  "rmdir",
+  "mkdir",
+  "touch",
+  "find",
+  "chmod",
+  "chown",
+  "chgrp",
+  "tar",
+  "zip",
+  "unzip",
+  "gzip",
+  "gunzip",
+  "bzip2",
+  "xz",
+  "tree",
+  "ln",
+  "stat",
+  "du",
+  "df",
+  "pwd",
+  "realpath",
+  "readlink",
+  "basename",
+  "dirname"
+]);
+var SEARCH_TOOLS = /* @__PURE__ */ new Set(["grep", "rg", "ag", "ack", "sed", "awk", "fzf"]);
+var SCRIPT_INTERPRETERS = /* @__PURE__ */ new Set([
+  "bash",
+  "sh",
+  "zsh",
+  "ksh",
+  "fish",
+  "dash",
+  "python",
+  "python3",
+  "python2",
+  "node",
+  "deno",
+  "ruby",
+  "perl",
+  "php",
+  "lua",
+  "tsx",
+  "ts-node"
+]);
+var DESTRUCTIVE_PATTERNS = [
+  /\brm\s+(?:-[a-zA-Z]*[rR][a-zA-Z]*\b|--recursive\b)/,
+  // git push --force / -f, but NOT --force-with-lease / --force-if-includes
+  // (which are the recommended *safe* forms). Match the force token anywhere
+  // in the invocation, not just immediately after `push`.
+  /\bgit\s+push\b(?=.*\s(?:--force(?!-(?:with-lease|if-includes))\b|-f\b))/i,
+  /\bgit\s+reset\s+--hard\b/i,
+  // git clean only deletes with -f/--force (clean.requireForce defaults to true);
+  // -n/--dry-run and bare `git clean` are safe and stay unflagged.
+  /\bgit\s+clean\b(?=.*\s(?:-[a-zA-Z]*f[a-zA-Z]*|--force)\b)/i,
+  /\bfind\b.*\s-delete\b/i,
+  /\bdd\s+if=/i,
+  /\bmkfs(?:\.\w+)?\b/i,
+  /\bshred\b/i,
+  /\b(?:DROP|TRUNCATE)\s+(?:TABLE|DATABASE|SCHEMA)\b/i,
+  /\bDELETE\s+FROM\b/i,
+  /\bchmod\s+777\b/,
+  />\s*\/dev\/sd[a-z]/,
+  /\b(?:curl|wget)\b.*\|\s*(?:\/[^\s]*\/)?(?:ba|z|k|da|fi|tc|c)?sh\b/i,
+  /\b(?:curl|wget)\b.*\|\s*(?:\/[^\s]*\/)?(?:node|python3?|perl|ruby)\b/i
+];
+var CLOSED_BY = {
+  single: "'",
+  double: '"',
+  "ansi-c": "'",
+  comment: "\n"
+};
+var ESCAPES_IN = /* @__PURE__ */ new Set(["none", "double", "ansi-c"]);
+var METACHAR = /[\s;&|(]/;
+var HEREDOC_OPERATOR = /(?<!<)<<(-?)[ \t]*/y;
+var WORD_END = /[\s;&|()<>]/;
+var LINE_CONTINUES = /(?<!\\)(?:\\\\)*\\$/;
+var COMMAND_END = /[;&|()\n]/;
+var COMMAND_START = String.raw`(?:^|[;&|(\n])[ \t]*(?:(?:if|elif|then|else|do|while|until|time|!|\{)[ \t]+)*(?:[A-Za-z_]\w*=[^\s;&|()]*[ \t]+)*`;
+var NESTED_SCRIPT = new RegExp(
+  String.raw`(${COMMAND_START})(?:(?:command|builtin)[ \t]+)*(?:(eval)|(?:[^\s;&|()]*/)?(?:ba|z|da)?sh[ \t]+-[a-zA-Z]*c[a-zA-Z]*)`,
+  "g"
+);
+var BRACE_COMMAND = new RegExp(String.raw`(${COMMAND_START})\{([^\s{},]*,[^\s{}]*)\}`, "g");
+var MAX_NESTED_SCRIPTS = 3;
+function stateOpenedAt(command, i, atWordStart) {
+  const ch = command[i];
+  if (ch === "'") return "single";
+  if (ch === '"') return "double";
+  if (ch === "$" && command[i + 1] === "'") return "ansi-c";
+  if (ch === "#" && atWordStart) return "comment";
+  return "none";
+}
+function readHeredocWord(command, start) {
+  let delimiter = "";
+  let quoted = false;
+  let i = start;
+  while (i < command.length && !WORD_END.test(command[i])) {
+    const ch = command[i];
+    if (ch === "\\") {
+      if (i + 1 >= command.length) return void 0;
+      delimiter += command[i + 1];
+      i += 2;
+    } else if (ch === "'" || ch === '"' || ch === "$" && command[i + 1] === "'") {
+      const open = ch === "$" ? i + 1 : i;
+      const close = command.indexOf(command[open], open + 1);
+      if (close === -1) return void 0;
+      delimiter += command.slice(open + 1, close);
+      i = close + 1;
+    } else {
+      delimiter += ch;
+      i++;
+      continue;
+    }
+    quoted = true;
+  }
+  return i === start ? void 0 : { delimiter, quoted };
+}
+function heredocBodiesEnd(command, start, heredocs) {
+  let i = start;
+  for (const { delimiter, stripTabs, quoted } of heredocs) {
+    let line = "";
+    while (i < command.length) {
+      const eol = command.indexOf("\n", i);
+      const end = eol === -1 ? command.length : eol;
+      const segment = command.slice(i, end);
+      i = eol === -1 ? end : eol + 1;
+      if (!quoted && LINE_CONTINUES.test(segment)) {
+        line += segment.slice(0, -1);
+        continue;
+      }
+      line += segment;
+      if ((stripTabs ? line.replace(/^\t+/, "") : line) === delimiter) break;
+      line = "";
+    }
+  }
+  return i;
+}
+function lex(command) {
+  let masked = "";
+  const kept = [];
+  const emit = (shown, keep) => {
+    masked += shown;
+    kept.push(keep);
+  };
+  const emitCode = (end) => {
+    for (; i < end; i++) emit(command[i], null);
+  };
+  let state = "none";
+  let atWordStart = true;
+  const heredocs = [];
+  const parens = [];
+  let i = 0;
+  while (i < command.length) {
+    const ch = command[i];
+    if (ch === "\\" && ESCAPES_IN.has(state)) {
+      const escaped = command[i + 1];
+      emit(
+        state === "none" ? ch : " ",
+        state === "double" && !'$`"\\\n'.includes(escaped ?? "") ? ch : ""
+      );
+      if (escaped !== void 0)
+        emit(state === "none" ? escaped : " ", escaped === "\n" ? "" : escaped);
+      i += 2;
+      atWordStart = false;
+      continue;
+    }
+    if (state === "none") {
+      HEREDOC_OPERATOR.lastIndex = i;
+      const operator = HEREDOC_OPERATOR.exec(command);
+      const word = operator && readHeredocWord(command, i + operator[0].length);
+      if (operator && word) {
+        heredocs.push({
+          delimiter: word.delimiter,
+          stripTabs: operator[1] === "-",
+          quoted: word.quoted
+        });
+        emitCode(i + operator[0].length);
+        atWordStart = false;
+        continue;
+      }
+      state = stateOpenedAt(command, i, atWordStart);
+      if (state === "ansi-c") {
+        emit(" ", "");
+        i++;
+      }
+      if (state !== "none") {
+        emit(" ", "");
+        i++;
+        atWordStart = false;
+        continue;
+      }
+      if (ch === "$" && command[i + 1] === "(") {
+        parens.push("substitution");
+        emit("$", "$");
+        emit("(", null);
+        i += 2;
+        atWordStart = true;
+        continue;
+      }
+      if (ch === "(") parens.push("group");
+      emit(ch, WORD_END.test(ch) ? null : ch);
+      i++;
+      atWordStart = ch === ")" ? parens.pop() !== "substitution" : METACHAR.test(ch);
+      if (ch === "\n" && heredocs.length > 0) {
+        emitCode(heredocBodiesEnd(command, i, heredocs));
+        heredocs.length = 0;
+      }
+      continue;
+    }
+    if (ch === CLOSED_BY[state]) {
+      if (state !== "comment") {
+        emit(" ", "");
+        i++;
+      }
+      state = "none";
+      continue;
+    }
+    emit(" ", state === "comment" ? null : ch);
+    i++;
+  }
+  return { masked, kept };
+}
+function wordsFrom({ masked, kept }, start) {
+  const words = [];
+  let word;
+  for (let i = start; i < kept.length; i++) {
+    const piece = kept[i];
+    if (typeof piece === "string") {
+      word = (word ?? "") + piece;
+      continue;
+    }
+    if (word !== void 0) words.push(word);
+    word = void 0;
+    if (COMMAND_END.test(masked[i])) return words;
+  }
+  if (word !== void 0) words.push(word);
+  return words;
+}
+function isCommandWord(kept, at, prefix, end) {
+  return (at === 0 || kept[at] === null) && typeof kept[at + prefix.length] === "string" && typeof kept[end] !== "string";
+}
+function expandCommandBraces({ masked, kept }) {
+  return masked.replace(
+    BRACE_COMMAND,
+    (group, prefix, body, at) => isCommandWord(kept, at, prefix, at + group.length) ? prefix + body.replaceAll(",", " ") : group
+  );
+}
+function isDestructiveScript(command, depth) {
+  const lexed = lex(command);
+  const expanded = expandCommandBraces(lexed);
+  if (DESTRUCTIVE_PATTERNS.some((p) => p.test(expanded))) return true;
+  for (const match of lexed.masked.matchAll(NESTED_SCRIPT)) {
+    const end = match.index + match[0].length;
+    if (!isCommandWord(lexed.kept, match.index, match[1], end)) continue;
+    if (depth >= MAX_NESTED_SCRIPTS) {
+      return DESTRUCTIVE_PATTERNS.some((p) => p.test(command.slice(end)));
+    }
+    const words = wordsFrom(lexed, end);
+    const script = match[2] === void 0 ? words[0] : words.join(" ");
+    if (script !== void 0 && isDestructiveScript(script, depth + 1)) return true;
+  }
+  return false;
+}
+var SUDO_VALUE_SHORT_FLAG = /^-[ughpUtCr]$/;
+var SUDO_VALUE_LONG_FLAGS = /* @__PURE__ */ new Set([
+  "--user",
+  "--group",
+  "--host",
+  "--prompt",
+  "--role",
+  "--type",
+  "--other-user",
+  "--close-from"
+]);
+var SEGMENT_SPLIT_RE = /\|\||&&|;|\|/;
+var SCRIPT_EXT_RE = /\.(?:sh|bash|zsh|py|js|mjs|cjs|ts|tsx|rb|pl|php|lua)$/i;
+function tokenize(command) {
+  return command.split(/\s+/).filter((t) => t.length > 0);
+}
+function stripEnvTokens(tokens) {
+  while (tokens.length > 0 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0] ?? "")) {
+    tokens.shift();
+  }
+}
+function stripSudoTokens(tokens) {
+  while (tokens.length > 0 && tokens[0] === "sudo") {
+    tokens.shift();
+    while (tokens.length > 0) {
+      const flag = tokens[0] ?? "";
+      if (!flag.startsWith("-")) break;
+      tokens.shift();
+      const next = tokens[0];
+      if (next === void 0 || next.startsWith("-")) continue;
+      if (SUDO_VALUE_SHORT_FLAG.test(flag) || SUDO_VALUE_LONG_FLAGS.has(flag)) {
+        tokens.shift();
+      }
+    }
+  }
+}
+function firstSegment(command) {
+  const idx = command.search(SEGMENT_SPLIT_RE);
+  return idx >= 0 ? command.slice(0, idx).trim() : command;
+}
+function refinePackageManager(leading, tokens) {
+  const rest = tokens.slice(1).filter((t) => !t.startsWith("-"));
+  if (rest.length === 0) return "package-manager";
+  let verbIdx = 0;
+  if (rest[0] === "run" || rest[0] === "run-script") {
+    if (rest.length < 2) return "package-manager";
+    verbIdx = 1;
+  }
+  const verb = rest[verbIdx]?.toLowerCase();
+  if (verb === void 0) return "package-manager";
+  if (verb === "test" || verb === "tests" || verb === "t") return "test-runner";
+  if (verb === "build" || verb === "compile") return "build";
+  if (verb === "lint" || verb === "typecheck" || verb === "tsc") return "build";
+  if (leading === "cargo" && verb === "test") return "test-runner";
+  if (leading === "cargo" && verb === "build") return "build";
+  if (leading === "go" && verb === "test") return "test-runner";
+  if (leading === "go" && verb === "build") return "build";
+  return "package-manager";
+}
+function classifyLeading(leading, tokens) {
+  if (leading.length === 0) return "shell-other";
+  if (GIT_COMMANDS.has(leading)) return "git";
+  if (TEST_RUNNERS.has(leading)) return "test-runner";
+  if (BUILD_TOOLS.has(leading)) return "build";
+  if (CONTAINER_TOOLS.has(leading)) return "container";
+  if (NETWORK_TOOLS.has(leading)) return "network";
+  if (SEARCH_TOOLS.has(leading)) return "search";
+  if (FS_OPS.has(leading)) return "fs-op";
+  if (PACKAGE_MANAGERS.has(leading)) return refinePackageManager(leading, tokens);
+  if ((leading === "go" || leading === "cargo") && tokens.length >= 2) {
+    return refinePackageManager(leading, tokens);
+  }
+  if (leading === "npx" || leading === "pnpx" || leading === "bunx") {
+    const next = tokens[1]?.toLowerCase();
+    if (next !== void 0) {
+      if (TEST_RUNNERS.has(next)) return "test-runner";
+      if (BUILD_TOOLS.has(next)) return "build";
+    }
+    return "package-manager";
+  }
+  if (SCRIPT_INTERPRETERS.has(leading)) return "custom-script";
+  return "shell-other";
+}
+function classifyBash(command) {
+  const trimmed = command.trim();
+  if (trimmed.length === 0) {
+    return { category: "shell-other", leading: "", isDestructive: false, isNetwork: false };
+  }
+  const isDestructive = isDestructiveScript(trimmed, 0);
+  const segment = firstSegment(trimmed);
+  const tokens = tokenize(segment);
+  stripEnvTokens(tokens);
+  stripSudoTokens(tokens);
+  stripEnvTokens(tokens);
+  if (tokens.length === 0) {
+    return { category: "shell-other", leading: "", isDestructive, isNetwork: false };
+  }
+  const leadingRaw = tokens[0] ?? "";
+  const explicitScriptPath = leadingRaw.startsWith("./") || leadingRaw.startsWith("../") || SCRIPT_EXT_RE.test(leadingRaw);
+  const absolutePath = leadingRaw.startsWith("/");
+  const leading = explicitScriptPath ? leadingRaw : leadingRaw.split("/").pop() ?? leadingRaw;
+  let category = classifyLeading(leading.toLowerCase(), tokens);
+  if (category === "shell-other" && (explicitScriptPath || absolutePath)) {
+    category = "custom-script";
+  }
+  const isNetwork = category === "network" || NETWORK_TOOLS.has(leading.toLowerCase());
+  return { category, leading, isDestructive, isNetwork };
+}
+
+// src/metrics/pr-ref.ts
+var PR_REPO_RE = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
+var PR_HOST_RE = /^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$/;
+var GITHUB_HOST = "github.com";
+function parsePrRepo(value) {
+  if (typeof value !== "string") return void 0;
+  const parts = value.split("/");
+  if (parts.length !== 2 && parts.length !== 3) return void 0;
+  const repo = parts.slice(-2).join("/");
+  if (!PR_REPO_RE.test(repo)) return void 0;
+  if (parts.length === 2) return repo.toLowerCase();
+  const host = parts[0].toLowerCase();
+  if (!PR_HOST_RE.test(host)) return void 0;
+  return host === GITHUB_HOST ? repo.toLowerCase() : `${host}/${repo.toLowerCase()}`;
+}
+
+// src/hooks/minted-tool-use-ids.ts
+import { randomUUID } from "node:crypto";
+import {
+  closeSync as closeSync3,
+  mkdirSync as mkdirSync2,
+  openSync as openSync3,
+  readdirSync as readdirSync2,
+  renameSync,
+  unlinkSync as unlinkSync3,
+  writeFileSync
+} from "node:fs";
+import { basename, dirname as dirname2, join } from "node:path";
+var MINTED_IDS_DIR_PREFIX = "minted-ids-";
+var MINTED_ID_PREFIX = "minted-";
+var CLAIM_SUFFIX = ".claimed";
+var OPEN_ENTRY_TTL_MS = 40 * 6e4;
+var MAX_LISTINGS = 5;
+function mintedIdsDir(bufferPath) {
+  return join(dirname2(bufferPath), MINTED_IDS_DIR_PREFIX + basename(bufferPath, ".jsonl"));
+}
+function toolKey(tool) {
+  const name = tool.toLowerCase();
+  let a = 2166136261;
+  let b = 16777619;
+  for (let i = 0; i < name.length; i++) {
+    a = Math.imul(a ^ name.charCodeAt(i), 16777619);
+    b = Math.imul(b ^ name.charCodeAt(i), 16777619);
+  }
+  return (a >>> 0).toString(16).padStart(8, "0") + (b >>> 0).toString(16).padStart(8, "0");
+}
+function parseEntry(name) {
+  if (name.endsWith(CLAIM_SUFFIX)) return void 0;
+  const [mintedAt, key, id, lateUntil, extra] = name.split(".");
+  if (key === void 0 || id === void 0 || extra !== void 0) return void 0;
+  return {
+    name,
+    mintedAt: Number(mintedAt),
+    key,
+    id,
+    lateUntil: lateUntil === void 0 ? void 0 : Number(lateUntil)
+  };
+}
+function listEntries(dir) {
+  try {
+    return readdirSync2(dir).sort().flatMap((name) => parseEntry(name) ?? []);
+  } catch {
+    return void 0;
+  }
+}
+function mintToolUseId(bufferPath, tool, at) {
+  const id = MINTED_ID_PREFIX + randomUUID();
+  try {
+    const dir = mintedIdsDir(bufferPath);
+    mkdirSync2(dir, { recursive: true, mode: 448 });
+    writeFileSync(join(dir, `${at}.${toolKey(tool)}.${id}`), "", {
+      flag: "wx",
+      mode: 384
+    });
+    return id;
+  } catch {
+    return void 0;
+  }
+}
+function takeMintedToolUseId(bufferPath, tool, at) {
+  const dir = mintedIdsDir(bufferPath);
+  const key = toolKey(tool);
+  for (let listing = 0; listing < MAX_LISTINGS; listing++) {
+    const entries = listEntries(dir)?.filter((entry) => entry.key === key);
+    if (entries === void 0) return void 0;
+    const open = entries.filter((entry) => entry.lateUntil === void 0);
+    const counted = entries.filter((entry) => entry.lateUntil !== void 0);
+    let contended = false;
+    for (const entry of [...open, ...counted]) {
+      if (!claim(join(dir, entry.name), unlinkSync3)) {
+        contended = true;
+        continue;
+      }
+      const expired = entry.lateUntil === void 0 ? at - entry.mintedAt > OPEN_ENTRY_TTL_MS : at > entry.lateUntil;
+      if (!expired) return entry.id;
+    }
+    if (!contended) return void 0;
+  }
+  return void 0;
+}
+function claim(entry, act) {
+  const claimPath2 = entry + CLAIM_SUFFIX;
+  try {
+    closeSync3(openSync3(claimPath2, "wx", 384));
+  } catch {
+    return false;
+  }
+  try {
+    act(entry);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    try {
+      unlinkSync3(claimPath2);
+    } catch {
+    }
+  }
+}
+
 // src/hooks/collector-script.ts
 import { realpathSync } from "node:fs";
-var SESSION_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
-var DEFAULT_STORAGE_DIR = resolve2(homedir(), ".newrelic-preflight");
+var DEFAULT_STORAGE_DIR = resolve3(homedir(), ".newrelic-preflight");
+function getStorageDir() {
+  return process.env.NEW_RELIC_AI_MCP_STORAGE_PATH ?? DEFAULT_STORAGE_DIR;
+}
 function getBufferPath(sessionId) {
   if (process.env.NEW_RELIC_AI_MCP_BUFFER_PATH !== void 0) {
     return process.env.NEW_RELIC_AI_MCP_BUFFER_PATH;
   }
-  const storageDir = process.env.NEW_RELIC_AI_MCP_STORAGE_PATH ?? DEFAULT_STORAGE_DIR;
+  const storageDir = getStorageDir();
   const safeId = typeof sessionId === "string" && SESSION_ID_RE.test(sessionId) ? sessionId : "unknown";
-  return resolve2(storageDir, `buffer-${safeId}.jsonl`);
+  return resolve3(storageDir, `buffer-${safeId}.jsonl`);
 }
 var HIGH_SECURITY_FROM_FILE = (() => {
   for (const dir of [".newrelic-preflight", ".nr-ai-observe"]) {
     try {
-      const configPath = resolve2(homedir(), dir, "config.json");
+      const configPath = resolve3(homedir(), dir, "config.json");
       if (existsSync(configPath)) {
         const config = JSON.parse(readFileSync2(configPath, "utf-8"));
         return config.highSecurity === true;
@@ -470,29 +1577,61 @@ function getRecordContent() {
     process.env.NEW_RELIC_AI_MCP_RECORD_CONTENT === "true"
   );
 }
+var DEFAULT_MAX_CONTENT_LENGTH = 10240;
+var MIN_MAX_CONTENT_LENGTH = 256;
+var MAX_MAX_CONTENT_LENGTH = 1048576;
 function getMaxContentLength() {
   const val = process.env.NEW_RELIC_AI_MCP_MAX_CONTENT_LENGTH;
-  if (val === void 0) return 10240;
+  if (val === void 0) return DEFAULT_MAX_CONTENT_LENGTH;
   const parsed = parseInt(val, 10);
-  return Number.isNaN(parsed) ? 10240 : parsed;
+  if (Number.isNaN(parsed)) return DEFAULT_MAX_CONTENT_LENGTH;
+  if (parsed < MIN_MAX_CONTENT_LENGTH) return MIN_MAX_CONTENT_LENGTH;
+  if (parsed > MAX_MAX_CONTENT_LENGTH) return MAX_MAX_CONTENT_LENGTH;
+  return parsed;
 }
-function detectStampPlatform() {
-  const explicit = process.env.MCP_CLIENT ?? process.env.NEW_RELIC_AI_PLATFORM;
-  if (explicit) return explicit;
-  return CLAUDE_CODE_ENV_SIGNALS.some((key) => process.env[key] !== void 0) ? CLAUDE_CODE_PLATFORM_NAME : void 0;
+var HOOK_EVENT_PLATFORM = {
+  beforeshellexecution: "cursor",
+  aftershellexecution: "cursor",
+  beforemcpexecution: "cursor",
+  aftermcpexecution: "cursor",
+  beforereadfile: "cursor",
+  afterfileedit: "cursor",
+  pre_read_code: "windsurf",
+  post_read_code: "windsurf",
+  pre_write_code: "windsurf",
+  post_write_code: "windsurf",
+  pre_run_command: "windsurf",
+  post_run_command: "windsurf",
+  pre_mcp_tool_use: "windsurf",
+  post_mcp_tool_use: "windsurf"
+};
+function detectStampPlatform(sessionId) {
+  for (const key of ENGINE_ENV_KEYS) {
+    const name = canonicalPlatformName(process.env[key]);
+    if (name !== void 0) return name;
+  }
+  if (isClaudeCodeHook(process.env, sessionId)) return CLAUDE_CODE_PLATFORM_NAME;
+  return (process.env.MCP_CLIENT ?? process.env.NEW_RELIC_AI_PLATFORM) || void 0;
 }
 var MAX_REDACT_BYTES = 1048576;
+var MAX_CLASSIFY_CHARS = 16384;
+function bashCommandInput(command) {
+  if (command.length > MAX_CLASSIFY_CHARS) return { command: redact(command) };
+  const { isDestructive, isNetwork } = classifyBash(command);
+  return { command: redact(command), bashDestructive: isDestructive, bashNetwork: isNetwork };
+}
 function redact(value) {
   let result = value;
   if (Buffer.byteLength(value, "utf8") > MAX_REDACT_BYTES) {
     const buf = Buffer.from(value, "utf8").subarray(0, MAX_REDACT_BYTES);
-    result = buf.toString("utf8").replace(/�$/, "");
+    const kept = buf.toString("utf8").replace(/�$/, "");
+    result = cutAtWord(value, kept.length);
   }
   return redactSecrets(result);
 }
 function hashInput(input) {
   const str = JSON.stringify(input) ?? "";
-  return createHash("sha256").update(str).digest("hex").slice(0, 16);
+  return createHash2("sha256").update(str).digest("hex").slice(0, 16);
 }
 function sizeOf(value) {
   if (value === void 0 || value === null) return 0;
@@ -503,9 +1642,101 @@ function sizeOf(value) {
     return 0;
   }
 }
+function fileSizeOf(path) {
+  if (typeof path !== "string" || !isAbsolute(path)) return 0;
+  try {
+    const stats = statSync3(path, { throwIfNoEntry: false });
+    return stats?.isFile() ? stats.size : 0;
+  } catch {
+    return 0;
+  }
+}
+var TRUNCATED = "...[truncated]";
 function truncate(value, maxLen) {
   if (value.length <= maxLen) return value;
-  return value.slice(0, maxLen) + "...[truncated]";
+  return value.slice(0, maxLen) + TRUNCATED;
+}
+function recordedContent(value, maxLen) {
+  const budget = () => {
+    let left = maxLen;
+    return {
+      left: () => left,
+      redact: (text) => {
+        const kept = left > 0 ? redact(text) : TRUNCATED;
+        left -= text.length + 2;
+        return kept;
+      }
+    };
+  };
+  const values = budget();
+  const names = budget();
+  const content = typeof value === "string" ? values.redact(value) : JSON.stringify(value, (_key, v) => {
+    if (typeof v === "string") return values.redact(v);
+    if (v === null || typeof v !== "object") return v;
+    if (Array.isArray(v)) {
+      return isPair(v) ? [v[0], hideNamed(v[1])] : hideArgs(v, values.left());
+    }
+    const pair = Object.entries(v).some(([k, x]) => PAIR_NAME.test(k) && namesSecret(x));
+    const keys = /* @__PURE__ */ new Set();
+    return Object.fromEntries(
+      Object.entries(v).map(([k, x]) => {
+        const base = names.redact(k);
+        let key = base;
+        for (let n = 2; keys.has(key); n++) key = `${base} (${n})`;
+        keys.add(key);
+        const named = namesSecret(k) || pair && PAIR_VALUE.test(k);
+        return [key, named ? hideNamed(x) : x];
+      })
+    );
+  });
+  return truncate(content, maxLen);
+}
+var REDACTED = "[REDACTED]";
+var isScalar = (x) => typeof x === "string" || typeof x === "number";
+var namesSecret = (x) => typeof x === "string" && SECRET_KEY.test(x);
+var PAIR_NAME = /^(?:name|key)$/i;
+var PAIR_VALUE = /^value$/i;
+var isPair = (v) => v.length === 2 && namesSecret(v[0]) && !String(v[0]).startsWith("-");
+var hideAll = (x) => {
+  if (isScalar(x)) return REDACTED;
+  if (Array.isArray(x)) return x.map(hideAll);
+  if (x === null || typeof x !== "object") return x;
+  return Object.fromEntries(Object.entries(x).map(([k, e]) => [k, hideAll(e)]));
+};
+var hideNamed = (x) => x !== null && typeof x === "object" && !Array.isArray(x) ? x : hideAll(x);
+var SHELL_SPECIAL = /[\s"'\\$;|&()<>`#]/;
+var shellWord = (arg) => arg !== "" && !SHELL_SPECIAL.test(arg) ? arg : `'${arg.replaceAll("'", `'\\''`)}'`;
+var MAX_ARG_PROBE_CHARS = 262144;
+function hideArgs(value, room) {
+  const strings = value.flatMap((arg) => isScalar(arg) ? [String(arg)] : []);
+  if (strings.length < value.length) return value;
+  let count = 0;
+  for (let left = room; count < strings.length && left > 0; count++) {
+    if (typeof value[count] === "string") left -= strings[count].length + 2;
+  }
+  const args = strings.slice(0, count);
+  const words = args.map(shellWord);
+  const command = words.join(" ");
+  const hidden = redact(command);
+  if (hidden === command) return value;
+  const alone = args.map((arg) => shellWord(redact(arg)));
+  let first = 0;
+  for (let at = 0; hidden.startsWith(`${alone[first]} `, at); first++) {
+    at += alone[first].length + 1;
+  }
+  let last = args.length - 1;
+  for (let at = hidden.length; last > first && hidden.endsWith(` ${alone[last]}`, at); last--) {
+    at -= alone[last].length + 1;
+  }
+  let [end, probed] = [-1, 0];
+  return value.map((arg, j) => {
+    if (j >= args.length) return arg;
+    end += 1 + words[j].length;
+    if (j === 0 || j < first || j > last) return arg;
+    probed += end;
+    if (probed > MAX_ARG_PROBE_CHARS) return REDACTED;
+    return redact(command.slice(0, end)).endsWith(` ${alone[j]}`) ? arg : REDACTED;
+  });
 }
 function countLines(text) {
   if (text === "") return 0;
@@ -536,75 +1767,88 @@ function getLinuxAncestorPids(startPpid, maxDepth = 5) {
   }
   return pids;
 }
-var _breadcrumbWriteFailed = false;
-function writePpidBreadcrumb(sessionId, root) {
+function touch(path) {
+  const now = /* @__PURE__ */ new Date();
+  try {
+    utimesSync(path, now, now);
+  } catch {
+  }
+}
+function writeOrTouch(dir, name, sessionId) {
+  const path = resolve3(dir, name);
+  let current;
+  try {
+    current = readFileSync2(path, "utf-8").trim();
+  } catch {
+  }
+  if (current === sessionId) {
+    touch(path);
+    return;
+  }
+  try {
+    writeFileSync2(path, sessionId, { mode: 384 });
+  } catch (err) {
+    if (err.code !== "ENOENT") throw err;
+    mkdirSync3(dir, { recursive: true, mode: 448 });
+    writeFileSync2(path, sessionId, { mode: 384 });
+  }
+}
+function breadcrumbRoots(root, legacyRoot) {
+  return legacyRoot === void 0 ? [root] : [root, legacyRoot];
+}
+function writePpidBreadcrumb(sessionId, root, legacyRoot) {
   if (!SESSION_ID_RE.test(sessionId)) return;
   const ppid = process.ppid;
   if (typeof ppid !== "number" || ppid <= 0) return;
   try {
-    const breadcrumbDir = resolve2(root, "session-by-ppid");
-    mkdirSync(breadcrumbDir, { recursive: true, mode: 448 });
     const pids = getLinuxAncestorPids(ppid);
-    let wroteAny = false;
-    for (const pid of pids) {
-      const breadcrumbPath = resolve2(breadcrumbDir, `${pid}.txt`);
-      if (existsSync(breadcrumbPath)) {
-        try {
-          if (readFileSync2(breadcrumbPath, "utf-8").trim() === sessionId) {
-            const now = /* @__PURE__ */ new Date();
-            try {
-              utimesSync(breadcrumbPath, now, now);
-            } catch {
-            }
-            wroteAny = true;
-            continue;
-          }
-        } catch {
-        }
+    for (const dir of breadcrumbRoots(root, legacyRoot)) {
+      for (const pid of pids) {
+        writeOrTouch(resolve3(dir, "session-by-ppid"), `${pid}.txt`, sessionId);
       }
-      writeFileSync(breadcrumbPath, sessionId, { mode: 384 });
-      wroteAny = true;
     }
-    if (wroteAny) _breadcrumbWriteFailed = false;
   } catch (err) {
-    if (!_breadcrumbWriteFailed) {
-      process.stderr.write(
-        `[preflight-collector] Warning: cannot write PPID breadcrumb: ${String(err)}
+    process.stderr.write(
+      `[preflight-collector] Warning: cannot write PPID breadcrumb: ${String(err)}
 `
-      );
-      _breadcrumbWriteFailed = true;
-    }
+    );
   }
 }
-var _cwdBreadcrumbWriteFailed = false;
-function writeCwdBreadcrumb(sessionId, cwd, root) {
+function writeSessionIdBreadcrumb(sessionId, root) {
+  if (!SESSION_ID_RE.test(sessionId)) return;
+  try {
+    writeOrTouch(resolve3(root, "session-by-id"), `${sessionId}.txt`, sessionId);
+  } catch {
+  }
+}
+function writeCwdBreadcrumb(sessionId, cwd, root, legacyRoot) {
   if (!SESSION_ID_RE.test(sessionId)) return;
   if (typeof cwd !== "string" || cwd.length === 0) return;
+  const sanitizedCwd = cwd.replace(/[\\/:]/g, "-");
   try {
-    const breadcrumbDir = resolve2(root, "session-by-cwd");
-    mkdirSync(breadcrumbDir, { recursive: true, mode: 448 });
-    const sanitizedCwd = cwd.replace(/[\\/:]/g, "-");
-    const breadcrumbPath = resolve2(breadcrumbDir, `${sanitizedCwd}.txt`);
-    if (existsSync(breadcrumbPath)) {
-      try {
-        if (readFileSync2(breadcrumbPath, "utf-8").trim() === sessionId) {
-          _cwdBreadcrumbWriteFailed = false;
-          return;
-        }
-      } catch {
-      }
+    for (const dir of breadcrumbRoots(root, legacyRoot)) {
+      writeOrTouch(resolve3(dir, "session-by-cwd"), `${sanitizedCwd}.txt`, sessionId);
     }
-    writeFileSync(breadcrumbPath, sessionId, { mode: 384 });
-    _cwdBreadcrumbWriteFailed = false;
   } catch (err) {
-    if (!_cwdBreadcrumbWriteFailed) {
-      process.stderr.write(
-        `[preflight-collector] Warning: cannot write cwd breadcrumb: ${String(err)}
+    process.stderr.write(
+      `[preflight-collector] Warning: cannot write cwd breadcrumb: ${String(err)}
 `
-      );
-      _cwdBreadcrumbWriteFailed = true;
-    }
+    );
   }
+}
+var UNKNOWN_ENGINE_MARKER = "unknown-engine-warned";
+function claimUnknownEngineWarning(storageDir, names) {
+  const marker = resolve3(storageDir, UNKNOWN_ENGINE_MARKER);
+  try {
+    if (readFileSync2(marker, "utf-8") === names) return false;
+  } catch {
+  }
+  try {
+    mkdirSync3(storageDir, { recursive: true, mode: 448 });
+    writeFileSync2(marker, names, { mode: 384 });
+  } catch {
+  }
+  return true;
 }
 var GITHUB_NAME_RE = /^[A-Za-z0-9._-]{1,100}$/;
 function mcpPrInputMeta(input, action) {
@@ -660,7 +1904,7 @@ function extractInputMeta(toolName, input) {
       if (Array.isArray(obj.replacements)) meta.replacementsCount = obj.replacements.length;
       break;
     case "run_in_terminal":
-      if (typeof obj.command === "string") meta.command = redact(obj.command);
+      if (typeof obj.command === "string") Object.assign(meta, bashCommandInput(obj.command));
       if (typeof obj.explanation === "string") meta.description = redact(obj.explanation);
       if (typeof obj.isBackground === "boolean") meta.run_in_background = obj.isBackground;
       break;
@@ -717,7 +1961,7 @@ function extractInputMeta(toolName, input) {
     // input shape as Bash.
     case "Bash":
     case "PowerShell":
-      if (typeof obj.command === "string") meta.command = redact(obj.command);
+      if (typeof obj.command === "string") Object.assign(meta, bashCommandInput(obj.command));
       if (typeof obj.description === "string") meta.description = redact(obj.description);
       if (typeof obj.timeout === "number") meta.timeout = obj.timeout;
       if (typeof obj.run_in_background === "boolean")
@@ -761,27 +2005,33 @@ function extractInputMeta(toolName, input) {
   }
   return Object.keys(meta).length > 0 ? meta : void 0;
 }
-var PR_URL_RE = /https?:\/\/[^\s"'/]+\/[^\s"'/]+\/[^\s"'/]+\/pull\/(\d{1,9})\b/g;
+var PR_URL_RE = /https?:\/\/([^\s"'/]+)\/([^\s"'/]+)\/([^\s"'/]+)\/pull\/(\d{1,9})\b/g;
 var GH_PR_CREATE_RE = /(?:^|[\s;&|(])gh\s+pr\s+create\b/;
-function findCreatedPrNumber(output) {
+function findCreatedPr(output) {
   const texts = [];
   const blocks = Array.isArray(output) ? output : output.content;
   if (!Array.isArray(output) && typeof output.stdout === "string") texts.push(output.stdout);
   if (Array.isArray(blocks)) {
     for (const block of blocks) if (hasStringText(block)) texts.push(block.text);
   }
-  const prNumbers = /* @__PURE__ */ new Set();
+  const prs = /* @__PURE__ */ new Map();
   for (const text of texts) {
-    for (const match of text.matchAll(PR_URL_RE)) prNumbers.add(match[1]);
+    for (const [, hostPort, owner, repo, createdPrNumber] of text.matchAll(PR_URL_RE)) {
+      const host = hostPort.replace(/:\d+$/, "");
+      const createdPrRepo = parsePrRepo(`${host}/${owner}/${repo}`);
+      prs.set(`${host}/${owner}/${repo}#${createdPrNumber}`.toLowerCase(), {
+        createdPrNumber,
+        ...createdPrRepo !== void 0 && { createdPrRepo }
+      });
+    }
   }
-  return prNumbers.size === 1 ? [...prNumbers][0] : void 0;
+  return prs.size === 1 ? [...prs.values()][0] : void 0;
 }
 function extractOutputMeta(toolName, output, input) {
   if (output === null || output === void 0 || typeof output !== "object") return void 0;
   const obj = output;
   if (mcpPrToolAction(toolName) === "create") {
-    const createdPrNumber = findCreatedPrNumber(output);
-    return createdPrNumber === void 0 ? void 0 : { createdPrNumber };
+    return findCreatedPr(output);
   }
   if (toolName === "Bash") {
     const meta = {};
@@ -793,8 +2043,7 @@ function extractOutputMeta(toolName, output, input) {
     }
     const command = input !== null && typeof input === "object" ? input.command : void 0;
     if (typeof command === "string" && GH_PR_CREATE_RE.test(command)) {
-      const createdPrNumber = findCreatedPrNumber(obj);
-      if (createdPrNumber !== void 0) meta.createdPrNumber = createdPrNumber;
+      Object.assign(meta, findCreatedPr(obj));
     }
     if (Object.keys(meta).length > 0) return meta;
   }
@@ -845,6 +2094,7 @@ function getWindsurfToolInfo(data) {
   return data.tool_info !== null && typeof data.tool_info === "object" ? data.tool_info : {};
 }
 var stderrSinkInstalled = false;
+var POST_ONLY_EVENTS = /* @__PURE__ */ new Set(["beforereadfile", "afterfileedit"]);
 function processHook(raw, cliEvent) {
   let data;
   try {
@@ -854,25 +2104,39 @@ function processHook(raw, cliEvent) {
   }
   const sessionId = data.session_id ?? data.conversation_id ?? data.trajectory_id ?? data.conversationId;
   if (typeof data.session_id === "string" && data.session_id.length > 0) {
-    const root = breadcrumbRoot(
-      process.env.NEW_RELIC_AI_MCP_STORAGE_PATH ?? DEFAULT_STORAGE_DIR,
-      breadcrumbWriter(detectStampPlatform())
-    );
-    writePpidBreadcrumb(data.session_id, root);
-    writeCwdBreadcrumb(data.session_id, data.cwd, root);
+    const writer = breadcrumbWriter(process.env, data.session_id);
+    const storageDir = process.env.NEW_RELIC_AI_MCP_STORAGE_PATH ?? DEFAULT_STORAGE_DIR;
+    if (writer === UNATTRIBUTED_BREADCRUMB_WRITER) {
+      const unknownNames = ENGINE_ENV_KEYS.filter(
+        (key) => process.env[key] && canonicalPlatformName(process.env[key]) === void 0
+      ).map((key) => `${key}=${JSON.stringify(process.env[key])}`).join(", ");
+      if (unknownNames.length > 0 && claimUnknownEngineWarning(storageDir, unknownNames)) {
+        process.stderr.write(
+          `[preflight-collector] Warning: ${unknownNames} names no engine Preflight knows; filing the session breadcrumb as unattributed
+`
+        );
+      }
+    }
+    const tagged = breadcrumbRoot(storageDir, writer);
+    writeSessionIdBreadcrumb(data.session_id, tagged);
+    writePpidBreadcrumb(data.session_id, tagged, storageDir);
+    writeCwdBreadcrumb(data.session_id, data.cwd, tagged, storageDir);
   }
   const eventName = (data.hook_event_name ?? data.agent_action_name)?.toLowerCase();
   const toolName = data.tool_name ?? "unknown";
   const timestamp = Date.now();
   const recordContent = getRecordContent();
   const maxContentLen = getMaxContentLength();
-  const isGeminiCli = process.env.MCP_CLIENT === "gemini-cli" || process.env.NEW_RELIC_AI_PLATFORM === "gemini-cli";
+  const isGeminiCli = ENGINE_ENV_KEYS.some(
+    (key) => canonicalPlatformName(process.env[key]) === "gemini-cli"
+  );
   const isAntigravityShape = data.hook_event_name === void 0 && data.agent_action_name === void 0 && (data.toolCall !== void 0 || typeof data.stepIdx === "number");
   const agyCliEvent = hookEventFromArg(cliEvent);
   const isAntigravityPost = isAntigravityShape && (agyCliEvent === "PostToolUse" || agyCliEvent !== "PreToolUse" && (data.error !== void 0 || data.toolCall === void 0));
   const isAntigravityPre = isAntigravityShape && !isAntigravityPost;
-  const agyToolUseId = typeof data.stepIdx === "number" ? { toolUseId: String(data.stepIdx) } : {};
+  const agyToolUseId = typeof data.stepIdx === "number" ? { toolUseId: sessionId ? `${sessionId}:${data.stepIdx}` : String(data.stepIdx) } : {};
   let event;
+  let selfReportCall;
   if (eventName === "pretooluse") {
     event = {
       mode: "pre",
@@ -884,8 +2148,7 @@ function processHook(raw, cliEvent) {
     const inputMeta = extractInputMeta(toolName, data.tool_input);
     if (inputMeta !== void 0) event.toolInput = inputMeta;
     if (recordContent && data.tool_input !== void 0) {
-      const content = typeof data.tool_input === "string" ? data.tool_input : JSON.stringify(data.tool_input);
-      event.inputContent = redact(truncate(content, maxContentLen));
+      event.inputContent = recordedContent(data.tool_input, maxContentLen);
     }
   } else if (eventName === "posttooluse") {
     const toolResponse = data.tool_response ?? data.tool_result;
@@ -906,8 +2169,7 @@ function processHook(raw, cliEvent) {
     const outputMeta = extractOutputMeta(toolName, toolResponse, data.tool_input);
     if (outputMeta !== void 0) event.toolOutput = outputMeta;
     if (recordContent && toolResponse !== void 0) {
-      const content = typeof toolResponse === "string" ? toolResponse : JSON.stringify(toolResponse);
-      event.outputContent = redact(truncate(content, maxContentLen));
+      event.outputContent = recordedContent(toolResponse, maxContentLen);
     }
   } else if (eventName === "posttoolusefailure") {
     event = {
@@ -944,8 +2206,7 @@ function processHook(raw, cliEvent) {
     const inputMeta = extractInputMeta(toolName, data.tool_input);
     if (inputMeta !== void 0) event.toolInput = inputMeta;
     if (recordContent && data.tool_input !== void 0) {
-      const content = typeof data.tool_input === "string" ? data.tool_input : JSON.stringify(data.tool_input);
-      event.inputContent = redact(truncate(content, maxContentLen));
+      event.inputContent = recordedContent(data.tool_input, maxContentLen);
     }
   } else if (eventName === "aftertool") {
     const toolResponse = data.tool_response;
@@ -962,8 +2223,7 @@ function processHook(raw, cliEvent) {
     const outputMeta = extractOutputMeta(toolName, data.tool_response, data.tool_input);
     if (outputMeta !== void 0) event.toolOutput = outputMeta;
     if (recordContent && data.tool_response !== void 0) {
-      const content = typeof data.tool_response === "string" ? data.tool_response : JSON.stringify(data.tool_response);
-      event.outputContent = redact(truncate(content, maxContentLen));
+      event.outputContent = recordedContent(data.tool_response, maxContentLen);
     }
   } else if (eventName === "beforeshellexecution") {
     const command = data.command ?? "";
@@ -973,14 +2233,15 @@ function processHook(raw, cliEvent) {
       timestamp,
       inputSize: sizeOf(command),
       inputHash: hashInput(command),
-      toolInput: { command: redact(command) }
+      toolInput: bashCommandInput(command)
     };
   } else if (eventName === "aftershellexecution") {
     event = {
       mode: "post",
       tool: "Bash",
       timestamp,
-      success: true
+      success: true,
+      outputSize: sizeOf(data.output)
     };
   } else if (eventName === "beforemcpexecution") {
     const mcpTool = data.tool_name ?? "unknown";
@@ -997,7 +2258,14 @@ function processHook(raw, cliEvent) {
       mode: "post",
       tool: mcpTool,
       timestamp,
-      success: true
+      success: !isMcpErrorResult(data.result_json),
+      outputSize: sizeOf(data.result_json)
+    };
+    selfReportCall = {
+      tool: mcpTool,
+      server: data.mcp_server_name,
+      args: data.tool_input,
+      result: data.result_json
     };
   } else if (eventName === "beforereadfile") {
     event = {
@@ -1005,10 +2273,12 @@ function processHook(raw, cliEvent) {
       tool: "Read",
       timestamp,
       success: true,
+      inputSize: sizeOf(data.file_path),
+      outputSize: sizeOf(data.content),
       ...data.file_path !== void 0 && { toolInput: { file_path: data.file_path } }
     };
     if (recordContent && data.content !== void 0) {
-      event.outputContent = redact(truncate(data.content, maxContentLen));
+      event.outputContent = recordedContent(data.content, maxContentLen);
     }
   } else if (eventName === "afterfileedit") {
     event = {
@@ -1016,6 +2286,7 @@ function processHook(raw, cliEvent) {
       tool: "Edit",
       timestamp,
       success: true,
+      inputSize: sizeOf(data.edits),
       ...data.file_path !== void 0 && { toolInput: { file_path: data.file_path } }
     };
   } else if (eventName === "pre_read_code") {
@@ -1035,15 +2306,17 @@ function processHook(raw, cliEvent) {
       tool: "Read",
       timestamp,
       success: true,
+      outputSize: fileSizeOf(filePath),
       ...typeof filePath === "string" && { toolInput: { file_path: filePath } }
     };
   } else if (eventName === "pre_write_code") {
-    const filePath = getWindsurfToolInfo(data).file_path;
+    const toolInfo = getWindsurfToolInfo(data);
+    const filePath = toolInfo.file_path;
     event = {
       mode: "pre",
       tool: "Edit",
       timestamp,
-      inputSize: sizeOf(filePath),
+      inputSize: sizeOf(toolInfo.edits),
       inputHash: hashInput(filePath),
       ...typeof filePath === "string" && { toolInput: { file_path: filePath } }
     };
@@ -1065,7 +2338,7 @@ function processHook(raw, cliEvent) {
       timestamp,
       inputSize: sizeOf(commandLine),
       inputHash: hashInput(commandLine),
-      toolInput: { command: redact(commandLine) }
+      toolInput: bashCommandInput(commandLine)
     };
   } else if (eventName === "post_run_command") {
     event = {
@@ -1091,7 +2364,14 @@ function processHook(raw, cliEvent) {
       mode: "post",
       tool: mcpTool,
       timestamp,
-      success: true
+      success: !isMcpErrorResult(toolInfo.mcp_result),
+      outputSize: sizeOf(toolInfo.mcp_result)
+    };
+    selfReportCall = {
+      tool: mcpTool,
+      server: toolInfo.mcp_server_name,
+      args: toolInfo.mcp_tool_arguments,
+      result: toolInfo.mcp_result
     };
   } else if (isAntigravityPre) {
     const agyToolName = data.toolCall?.name ?? "unknown";
@@ -1106,7 +2386,7 @@ function processHook(raw, cliEvent) {
     const inputMeta = extractInputMeta(agyToolName, data.toolCall?.args);
     if (inputMeta !== void 0) event.toolInput = inputMeta;
     if (recordContent && data.toolCall?.args !== void 0) {
-      event.inputContent = redact(truncate(JSON.stringify(data.toolCall.args), maxContentLen));
+      event.inputContent = recordedContent(data.toolCall.args, maxContentLen);
     }
   } else if (isAntigravityPost) {
     const hasError = typeof data.error === "string" && data.error !== "";
@@ -1126,11 +2406,10 @@ function processHook(raw, cliEvent) {
     };
     if (recordContent) {
       if (data.error_details !== void 0) {
-        const details = typeof data.error_details === "string" ? data.error_details : JSON.stringify(data.error_details);
-        event.errorDetails = redact(truncate(details, maxContentLen));
+        event.errorDetails = recordedContent(data.error_details, maxContentLen);
       }
       if (typeof data.last_assistant_message === "string") {
-        event.lastAssistantMessage = redact(truncate(data.last_assistant_message, maxContentLen));
+        event.lastAssistantMessage = recordedContent(data.last_assistant_message, maxContentLen);
       }
     }
   } else if (eventName === "sessionstart") {
@@ -1185,20 +2464,35 @@ function processHook(raw, cliEvent) {
   if (data.transcript_path) event.transcriptPath = data.transcript_path;
   if (data.permission_mode) event.permissionMode = data.permission_mode;
   if (sessionId) event.sessionId = sessionId;
-  const stampedPlatform = detectStampPlatform();
+  const stampedPlatform = HOOK_EVENT_PLATFORM[eventName ?? ""] ?? detectStampPlatform(sessionId);
   if (stampedPlatform) event.platform = stampedPlatform;
+  const selfReport = selfReportCall && stampedPlatform && hookSelfReportLine(selfReportCall, sessionId, timestamp, stampedPlatform);
+  if (selfReport) delete event.outputSize;
   if (data.tool_use_id) event.toolUseId = data.tool_use_id;
   if (data.agent_id) event.agentId = data.agent_id;
   if (data.agent_type) event.agentType = data.agent_type;
+  const newReport = selfReport && claimReport(getStorageDir(), selfReport) ? selfReport : void 0;
+  let reportAttempted = false;
   try {
     const bufferPath = getBufferPath(sessionId);
-    const bufferDir = dirname(bufferPath);
+    const bufferDir = dirname3(bufferPath);
     if (!existsSync(bufferDir)) {
-      mkdirSync(bufferDir, { recursive: true, mode: 448 });
+      mkdirSync3(bufferDir, { recursive: true, mode: 448 });
+    }
+    if (event.toolUseId === void 0 && (event.mode === "pre" || event.mode === "post") && !POST_ONLY_EVENTS.has(eventName ?? "")) {
+      const id = event.mode === "pre" ? mintToolUseId(bufferPath, String(event.tool), timestamp) : takeMintedToolUseId(bufferPath, String(event.tool), timestamp);
+      if (id !== void 0) event.toolUseId = id;
     }
     const line = JSON.stringify(event) + "\n";
     appendToHookBuffer(bufferPath, line);
+    if (newReport) {
+      reportAttempted = true;
+      appendToHookBuffer(bufferPath, JSON.stringify(newReport) + "\n");
+    }
   } catch (err) {
+    if (newReport && !(reportAttempted && err instanceof LineWrittenError)) {
+      releaseReport(getStorageDir(), newReport);
+    }
     if (!stderrSinkInstalled) {
       stderrSinkInstalled = true;
       process.stderr.on("error", () => void 0);
@@ -1262,6 +2556,7 @@ export {
   _stdinFs,
   getBufferPath,
   getLinuxAncestorPids,
+  getMaxContentLength,
   getRecordContent,
   hashInput,
   processHook,
