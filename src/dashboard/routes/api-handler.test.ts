@@ -39,7 +39,10 @@ import type { ToolCallRecord } from '../../storage/types.js';
 import type { SessionTracker } from '../../metrics/session-tracker.js';
 import type { FullSessionSummary } from '../../storage/session-store.js';
 import type { GitWorkspaceReport } from '../../metrics/git-workspace-report.js';
-import type { GitWorkspaceReportWithWindow } from '../../metrics/git-workspace-reporter.js';
+import {
+  GitWorkspaceReporter,
+  type GitWorkspaceReportWithWindow,
+} from '../../metrics/git-workspace-reporter.js';
 
 jest.mock('../../install/diagnostics.js', () => ({
   runDiagnostics: jest.fn(async () => [
@@ -9196,6 +9199,83 @@ describe('api-handler GET /api/git-efficiency', () => {
     const gitRecord = reportArgs[0].historical!.find((r) => r.kind === 'git');
     expect(gitRecord).toBeDefined();
     expect(gitRecord!.recordId.startsWith('replay:hist-1:0')).toBe(true);
+  });
+
+  it('counts a live PR create and merge once after their session is saved', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'git-efficiency-saved-'));
+    try {
+      const store = new SessionStore({ storagePath: dir });
+      const reporter = new GitWorkspaceReporter();
+      const sessionId = 'sess-pr';
+      const t0 = Date.now() - 60_000;
+      const calls = [
+        { toolName: 'mcp__github__create_pull_request', toolUseId: 'toolu_mcp_create' },
+        { toolName: 'mcp__github__merge_pull_request', toolUseId: 'toolu_mcp_merge' },
+        { toolName: 'Bash', toolUseId: 'toolu_gh_create', command: 'gh pr create --fill' },
+        { toolName: 'Bash', toolUseId: 'toolu_gh_merge', command: 'gh pr merge 5 --squash' },
+        // With no id, live and replayed records both key on session, time and tool.
+        { toolName: 'mcp__github__create_pull_request', toolUseId: '' },
+      ].map((call, i) => ({
+        ...call,
+        timestamp: t0 + i * 1_000,
+        durationMs: 100,
+        success: true,
+        cwd: dir,
+      }));
+      for (const call of calls) reporter.recordToolCall({ id: call.toolUseId, sessionId, ...call });
+      const handler = createApiHandler({ gitWorkspaceReporter: reporter, sessionStore: store });
+      const prCounts = async (): Promise<{ created: number; merged: number }> => {
+        const { res, body } = fakeRes();
+        await handler(
+          { method: 'GET', url: '/api/git-efficiency?window=week' } as IncomingMessage,
+          res,
+        );
+        const { created, merged } = JSON.parse(body()).metrics.prMetrics;
+        return { created, merged };
+      };
+
+      expect(await prCounts()).toEqual({ created: 3, merged: 2 });
+      store.saveSession(makeSummary({ sessionId, startTime: t0, timeline: calls }));
+      expect(await prCounts()).toEqual({ created: 3, merged: 2 });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('counts a live PR create once after save when the saved session names a repo its cwd is outside', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'git-efficiency-saved-repo-'));
+    try {
+      const store = new SessionStore({ storagePath: dir });
+      const reporter = new GitWorkspaceReporter();
+      const sessionId = 'sess-pr-repo';
+      const call = {
+        toolName: 'mcp__github__create_pull_request',
+        toolUseId: 'toolu_mcp_create_outside',
+        timestamp: Date.now() - 60_000,
+        durationMs: 100,
+        success: true,
+        cwd: dir,
+      };
+      reporter.recordToolCall({ id: call.toolUseId, sessionId, ...call });
+      store.saveSession(
+        makeSummary({
+          sessionId,
+          startTime: call.timestamp,
+          repoName: 'acme/widgets',
+          timeline: [call],
+        }),
+      );
+      const handler = createApiHandler({ gitWorkspaceReporter: reporter, sessionStore: store });
+      const { res, body } = fakeRes();
+      await handler(
+        { method: 'GET', url: '/api/git-efficiency?window=week' } as IncomingMessage,
+        res,
+      );
+
+      expect(JSON.parse(body()).metrics.prMetrics.created).toBe(1);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('reuses the cached replay of a completed session across requests instead of re-replaying its timeline', async () => {
