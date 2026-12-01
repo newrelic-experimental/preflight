@@ -16,7 +16,7 @@ import {
   type FullSessionSummary,
   type SerializedFullSessionSummary,
 } from './session-store.js';
-import type { ReplayTimelineEntry } from './types.js';
+import { isAwaitingLatePost, type ReplayTimelineEntry } from './types.js';
 
 /**
  * Each writer's files for session `<sid>` live in `sessions/.writers/<sid>/`,
@@ -128,11 +128,15 @@ export function foldWriterContributions(
   const summaries = contributions
     .map((c) => (retracted ? withoutEstimates(c.summary) : c.summary))
     .sort(byWriteOrder);
+  const repeatsOf = repeatedCalls(summaries);
   const sum = {
-    ...summaries.reduce((a, b) => addSummaries(a, b)),
+    ...summaries
+      .map((s, i) => withoutTimelineEntries(s, repeatsOf[i]))
+      .reduce((a, b) => addSummaries(a, b)),
+    ...standingOutcome(summaries),
     toolSuccessRate: foldedToolSuccessRate(summaries),
   };
-  const repeats = repeatedCalls(summaries).flat();
+  const repeats = repeatsOf.flat();
   if (repeats.length === 0) return sum;
   const toolBreakdown = { ...sum.toolBreakdown };
   for (const { toolName } of repeats) toolBreakdown[toolName] -= 1;
@@ -142,6 +146,21 @@ export function foldWriterContributions(
     toolBreakdown,
     bashCommandCount: sum.bashCommandCount - repeats.filter((e) => e.toolName === 'Bash').length,
   };
+}
+
+function standingOutcome(
+  inWriteOrder: readonly FullSessionSummary[],
+): Pick<FullSessionSummary, 'outcome' | 'observerCompletedAt'> {
+  const completedAt = (s: FullSessionSummary): number => s.observerCompletedAt ?? s.endTime;
+  const lastActivity = Math.max(0, ...inWriteOrder.map((s) => s.endTime));
+  const latest =
+    inWriteOrder
+      .filter((s) => s.outcome === 'completed' && completedAt(s) >= lastActivity)
+      .reduce<FullSessionSummary | null>(
+        (a, b) => (a && completedAt(a) > completedAt(b) ? a : b),
+        null,
+      ) ?? inWriteOrder[inWriteOrder.length - 1];
+  return { outcome: latest.outcome, observerCompletedAt: latest.observerCompletedAt };
 }
 
 /**
@@ -219,15 +238,34 @@ function foldedToolSuccessRate(inWriteOrder: readonly FullSessionSummary[]): num
   return calls > 0 ? successes / calls : null;
 }
 
-/** Each summary's timeline entries that an earlier summary's timeline already holds. */
-function repeatedCalls(summaries: readonly FullSessionSummary[]): ReplayTimelineEntry[][] {
-  const seen = callIndex();
-  return summaries.map((s) => {
-    const calls = s.timeline ?? [];
-    const repeats = calls.filter(seen.has);
-    for (const e of calls) seen.add(e);
-    return repeats;
-  });
+function repeatedCalls(inWriteOrder: readonly FullSessionSummary[]): ReplayTimelineEntry[][] {
+  const anyKept = callIndex();
+  const kept = inWriteOrder.map(() => callIndex());
+  const repeats = inWriteOrder.map((): ReplayTimelineEntry[] => []);
+  const newestFirst = [...inWriteOrder.keys()].reverse();
+  for (const awaitingPost of [false, true]) {
+    for (const i of newestFirst) {
+      for (const e of inWriteOrder[i].timeline ?? []) {
+        if (isAwaitingLatePost(e) !== awaitingPost) continue;
+        if (anyKept.has(e) && kept.some((other, j) => j !== i && other.has(e))) {
+          repeats[i].push(e);
+        } else {
+          kept[i].add(e);
+          anyKept.add(e);
+        }
+      }
+    }
+  }
+  return repeats;
+}
+
+function withoutTimelineEntries(
+  s: FullSessionSummary,
+  entries: readonly ReplayTimelineEntry[],
+): FullSessionSummary {
+  if (entries.length === 0) return s;
+  const dropped = new Set(entries);
+  return { ...s, timeline: s.timeline?.filter((e) => !dropped.has(e)) };
 }
 
 function withoutEstimates(s: FullSessionSummary): FullSessionSummary {
