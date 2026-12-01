@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { jest, describe, it, expect, beforeAll, beforeEach, afterEach } from '@jest/globals';
 import type { ChildProcess } from 'node:child_process';
 import {
@@ -5022,10 +5023,17 @@ describe('stdio integration', () => {
           const target = countCheckpoints() + 3;
           expect(await waitUntil(() => countCheckpoints() >= target)).toBe(true);
         },
+        // Each report is its own API call: an id-less one is ignored once the
+        // session holds a watcher's usage (see handleReportTokens).
         reportInputTokens: (inputTokens: number) =>
           client.callTool({
             name: 'nr_observe_report_tokens',
-            arguments: { input_tokens: inputTokens, output_tokens: 0, model: 'claude-sonnet-5' },
+            arguments: {
+              input_tokens: inputTokens,
+              output_tokens: 0,
+              model: 'claude-sonnet-5',
+              request_id: `req_${randomUUID()}`,
+            },
           }),
         budget: async () => {
           const result = (await client.callTool({
@@ -5133,6 +5141,8 @@ describe('stdio integration', () => {
         ).toBe(true);
         await other.close();
 
+        // The file merges the two writers' calls as a union, so the other
+        // writer's 400 is kept from this engine's first save on.
         await engine.reportInputTokens(1000);
         expect(
           await waitUntil(() => readSaved(storagePath, 'skipped-first-id')?.tokensInput === 1400),
@@ -7593,7 +7603,7 @@ describe('--local budget for a session resumed from its saved file', () => {
     }
   }, 60000);
 
-  it("keeps a saved file's byte estimates when an exact report arrives, as the file does", async () => {
+  it("retires a saved file's byte estimates when an exact report arrives, as the file does", async () => {
     const run = await makeLocalRun({});
     try {
       const today = localDay(0);
@@ -7614,12 +7624,19 @@ describe('--local budget for a session resumed from its saved file', () => {
       await run.start();
       // 20000 output tokens at $15 per million.
       run.appendTurn(20_000);
+      // The exact report is the turn the file's $2 of estimates stood in for,
+      // so it replaces them: $3 exact plus the $0.30 turn, live and on disk
+      // (the file drops from its saved $5 once this process writes it).
       expect(
-        await run.poll(async () => (await sessionCostUsd(run)) > 3 && run.savedCostUsd()! > 5.29),
+        await run.poll(
+          async () =>
+            Math.abs((await sessionCostUsd(run)) - 3.3) < 1e-6 &&
+            Math.abs(run.savedCostUsd()! - 3.3) < 1e-6,
+        ),
       ).toBe(true);
 
-      expect(await sessionCostUsd(run)).toBeCloseTo(5.3, 6);
-      expect(run.savedCostUsd()).toBeCloseTo(5.3, 6);
+      expect(await sessionCostUsd(run)).toBeCloseTo(3.3, 6);
+      expect(run.savedCostUsd()).toBeCloseTo(3.3, 6);
     } finally {
       run.stop();
     }
