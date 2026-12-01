@@ -9198,7 +9198,7 @@ describe('api-handler GET /api/git-efficiency', () => {
     expect(reportArgs[0].historical!.length).toBeGreaterThan(0);
     const gitRecord = reportArgs[0].historical!.find((r) => r.kind === 'git');
     expect(gitRecord).toBeDefined();
-    expect(gitRecord!.recordId.startsWith('replay:hist-1:0')).toBe(true);
+    expect(gitRecord!.sessionId).toBe('hist-1');
   });
 
   it('counts a live PR create and merge once after their session is saved', async () => {

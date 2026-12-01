@@ -405,10 +405,10 @@ function adoptResolvedRepoKeys(identities: Map<string, WorktreeIdentity>): void 
  *
  * Implementation: build one synthetic `ToolCallRecord` per timeline entry
  * (mirroring `GitEfficiencyTracker.replayTimeline()`'s own pattern) with the
- * entry's saved `toolUseId`, or `replay:<sessionId>:<index>` for an entry saved
- * without one. `GitActivityRecorder`'s `makeRecordId` prefers `toolUseId`, so a
- * replayed record gets the same `recordId` the live call got (plus the same
- * kind-specific discriminator suffix, e.g. `:git` or `:edit`, needed because
+ * entry's saved `toolUseId`, or `replay:<index>` for an entry saved without
+ * one, and the session's id. `GitActivityRecorder`'s `makeRecordId` builds the
+ * `recordId` from both, so a replayed record gets the one the live call got
+ * (plus the same kind-specific discriminator suffix, e.g. `:git` or `:edit`, needed because
  * one entry can produce more than one activity). That id is the same live,
  * after a save and after a restart, which is what lets a destination store's
  * recordId dedup count each call once.
@@ -431,7 +431,7 @@ export function replaySessionToActivityRecords(
 
   for (let index = 0; index < timeline.length; index++) {
     const entry = timeline[index];
-    const toolUseId = entry.toolUseId ?? 'replay:' + session.sessionId + ':' + String(index);
+    const toolUseId = entry.toolUseId ?? 'replay:' + String(index);
     const syntheticRecord: ToolCallRecord = {
       id: toolUseId,
       sessionId: session.sessionId,

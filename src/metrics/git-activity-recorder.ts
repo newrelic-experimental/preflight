@@ -271,11 +271,13 @@ export class GitActivityRecorder {
   // store's insert-or-ignore dedup would silently drop the second one as a
   // "duplicate" of the first — so this takes a string specific enough to
   // distinguish every activity kind AND sub-kind a single record can
-  // produce, not just `GitActivityRecord['kind']`.
+  // produce, not just `GitActivityRecord['kind']`. A tool use id is only
+  // unique within its session, and some providers number calls per
+  // conversation, so the id carries the session too.
   private makeRecordId(record: ToolCallRecord, discriminator: string): string {
     const base =
       record.toolUseId && record.toolUseId.length > 0
-        ? record.toolUseId
+        ? `${record.sessionId ?? 'unknown'}:${record.toolUseId}`
         : `${record.sessionId ?? 'unknown'}:${record.timestamp}:${record.toolName}`;
     return `${base}:${discriminator}`;
   }
