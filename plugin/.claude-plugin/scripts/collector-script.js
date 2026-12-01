@@ -9,8 +9,12 @@ import { createHash as createHash2 } from "node:crypto";
 // src/redaction-patterns.ts
 var AFTER_ESCAPE = String.raw`\\[nrtbf]|\\u[0-9a-fA-F]{4}|(?:\x1b|\\u001[bB])\[[0-9;]{0,20}m|%[0-9a-fA-F]{2}`;
 var CONTINUATION = String.raw`(?:\\\r?\n|\\\\\\n)`;
+var BLANK = String.raw`(?:\\{0,2}[ \t])`;
 var REDACTION_PATTERNS = [
-  /(?:sk-|ghp_|gho_|ghs_|github_pat_|xoxb-|xoxp-|Bearer\s+)[A-Za-z0-9_-]{20,200}/g,
+  new RegExp(
+    String.raw`(?:sk-|ghp_|gho_|ghs_|github_pat_|xoxb-|xoxp-|Bearer(?:\s|${BLANK})+)[A-Za-z0-9_-]{20,200}`,
+    "g"
+  ),
   /-----BEGIN[^-\n]{0,100}-----[A-Za-z0-9+/=\r\n. ]{0,65536}-----END[^-\n]{0,100}-----/g,
   /\bAKIA[0-9A-Z]{16}\b/g,
   /\bAIzaSy[0-9A-Za-z_-]{33}\b/g,
@@ -259,7 +263,7 @@ var INNER_QUOTE = String.raw`'(?:\\{1,2}'|\\?"'\\?")'`;
 var WORD_QUOTE = String.raw`${INNER_QUOTE}|${QUOTE}`;
 var KEY_HEADER = String.raw`(?:x-)?(?:api-?key|auth-token|access-token)`;
 var AUTH_HEADER = String.raw`(?:proxy-)?authorization`;
-var CREDENTIAL_HEADER = String.raw`(?:${KEY_HEADER}(?:[ \t]{0,4}:[ \t]{0,4}|[ \t]{1,4})|${AUTH_HEADER}[ \t]{0,4}:[ \t]{0,4}basic[ \t]{1,4})`;
+var CREDENTIAL_HEADER = String.raw`(?:${KEY_HEADER}(?:[ \t]{0,4}:[ \t]{0,4}|${BLANK}{1,4})|${AUTH_HEADER}${BLANK}{0,4}:${BLANK}{0,4}basic${BLANK}{1,4})`;
 var HEADER = new RegExp(
   String.raw`((?:-H|--(?:proxy-)?header)(?:[\s=]|${CONTINUATION}){0,8}(${QUOTE})?)${CREDENTIAL_HEADER}`,
   "gi"
@@ -270,7 +274,7 @@ var CURL_HEADER = new RegExp(
 );
 var UNESCAPED_QUOTE = String.raw`(?:(?<!\\)(${WORD_QUOTE}))`;
 var HEADER_WORD = new RegExp(
-  String.raw`:(?<=${UNESCAPED_QUOTE}?(?:${KEY_HEADER}|${AUTH_HEADER}):)(${WORD_QUOTE})?(?:(?<=${KEY_HEADER}:(?:${WORD_QUOTE})?)|[ \t]{0,4}basic[ \t]{1,4})`,
+  String.raw`:(?<=${UNESCAPED_QUOTE}?(?:${KEY_HEADER}|${AUTH_HEADER}):)(${WORD_QUOTE})?(?:(?<=${KEY_HEADER}:(?:${WORD_QUOTE})?)|${BLANK}{0,4}basic${BLANK}{1,4})`,
   "gi"
 );
 var quoteOpenedBy = (opener, quote) => {
