@@ -875,6 +875,29 @@ export const fetchCollaborationProfile = (
 
 export const fetchRecentAlerts = (signal?: AbortSignal): Promise<AlertEvent[]> =>
   getJson<AlertEvent[]>('/api/alerts/recent', signal);
+
+// Mirrors GET /api/alerts/rules (LocalAlertRuleStatus in
+// src/alerts/local-alert-engine.ts). Optional fields exist only on the
+// rule types that carry them.
+export interface LocalAlertRuleView {
+  readonly id: string;
+  readonly name: string;
+  readonly type: string;
+  readonly severity: 'info' | 'warning' | 'critical';
+  readonly enabled: boolean;
+  readonly firing: boolean;
+  readonly threshold: number;
+  readonly operator: 'above' | 'below' | 'above_or_equals' | 'below_or_equals';
+  readonly channels: readonly ('banner' | 'os')[];
+  readonly description?: string;
+  readonly windowSeconds?: number;
+  readonly costPeriod?: 'session' | 'today' | 'week';
+  readonly percentile?: 50 | 95 | 99;
+  readonly tool?: string;
+}
+
+export const fetchAlertRules = (signal?: AbortSignal): Promise<LocalAlertRuleView[]> =>
+  getJson<LocalAlertRuleView[]>('/api/alerts/rules', signal);
 export const fetchSessionReplay = (
   id: string,
   signal?: AbortSignal,
@@ -1697,6 +1720,7 @@ export const qk = {
   claudeMdImpact: ['claudemd-impact'] as const,
   collaborationProfile: ['collaboration-profile'] as const,
   alertsRecent: ['alerts', 'recent'] as const,
+  alertsRules: ['alerts', 'rules'] as const,
   sessionReplay: (id: string) => ['session', id, 'replay'] as const,
   sessionSubagents: (id: string) => ['session', id, 'subagents'] as const,
   agentCalls: (sessionId: string, agentId: string) =>

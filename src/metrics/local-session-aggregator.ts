@@ -40,7 +40,11 @@ import type { ModelBreakdownEntry } from './model-usage-tracker.js';
 import { parsePrRepo } from './pr-ref.js';
 import { resolvePricingDetail } from './pricing-overlay.js';
 import { readShell, type ShellReading } from './shell-lexer.js';
-import { QualityProxyTracker } from './quality-proxy-tracker.js';
+import {
+  QualityProxyTracker,
+  ZERO_QUALITY_PROXY_COUNTS,
+  type QualityProxyRawCounts,
+} from './quality-proxy-tracker.js';
 import { TaskDetector } from './task-detector.js';
 import { ToolSelectionScorer, toToolSelectionSummary } from './tool-selection-scorer.js';
 
@@ -309,6 +313,14 @@ export class LocalSessionAggregator {
     return rollup ? taskCountOf(rollup.tasks) : null;
   }
 
+  ownTaskCountOf(sessionId: string): number | null {
+    return this.sessions.get(sessionId)?.tasks.getOwnTasksCompleted() ?? null;
+  }
+
+  qualityOf(sessionId: string): QualityProxyRawCounts {
+    return this.sessions.get(sessionId)?.quality.getRawCounts() ?? ZERO_QUALITY_PROXY_COUNTS;
+  }
+
   recordsOf(sessionId: string): readonly ToolCallRecord[] {
     return this.sessions.get(sessionId)?.records ?? [];
   }
@@ -363,8 +375,8 @@ export class LocalSessionAggregator {
     const index = rollup.records.findIndex((r) => r.id === record.id);
     const previous = rollup.records[index];
     const entry = rollup.timeline[index];
-    if (previous?.success !== false || !entry) return;
-    if (record.success) rollup.successCount += 1;
+    if (!previous || !entry) return;
+    rollup.successCount += Number(record.success) - Number(previous.success !== false);
     rollup.unsaved = true;
     rollup.records[index] = amendRecord(previous, record);
     const { errorType: _replaced, ...rest } = entry;

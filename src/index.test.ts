@@ -42,6 +42,12 @@ import { sanitizeCwdForFilename } from './hooks/session-resolver.js';
 import { calculateCost } from './core/pricing.js';
 import { SessionStore, type FullSessionSummary } from './storage/session-store.js';
 import { appendToHookBuffer } from './storage/hook-buffer.js';
+import {
+  listDirOrEmpty,
+  WRITERS_DIR,
+  writerFileBody,
+  type WriterContribution,
+} from './storage/session-writers.js';
 import { LocalStore } from './storage/index.js';
 import type { ProxyToolCallRecord, ProxyRequestRecord } from './proxy/index.js';
 import type { NrIngestManager } from './transport/nr-ingest.js';
@@ -1670,7 +1676,9 @@ describe('stdio integration', () => {
         await client.close();
         await waitFor(() => !existsSync(heartbeat));
 
-        const saved = readdirSync(sessions).map((f) => readFileSync(resolve(sessions, f), 'utf-8'));
+        const saved = readdirSync(sessions)
+          .filter((f) => f.endsWith('.json'))
+          .map((f) => readFileSync(resolve(sessions, f), 'utf-8'));
         expect(
           saved.map((json) => (JSON.parse(json) as { toolCallCount: number }).toolCallCount),
         ).toEqual(toolCallCounts);
@@ -1732,13 +1740,15 @@ describe('stdio integration', () => {
 
       const sessions = resolve(storage, 'sessions');
       expect(
-        readdirSync(sessions).map((f) => {
-          const saved = JSON.parse(readFileSync(resolve(sessions, f), 'utf-8')) as {
-            toolCallCount: number;
-            toolSuccessRate: number;
-          };
-          return [saved.toolCallCount, saved.toolSuccessRate];
-        }),
+        readdirSync(sessions)
+          .filter((f) => f.endsWith('.json'))
+          .map((f) => {
+            const saved = JSON.parse(readFileSync(resolve(sessions, f), 'utf-8')) as {
+              toolCallCount: number;
+              toolSuccessRate: number;
+            };
+            return [saved.toolCallCount, saved.toolSuccessRate];
+          }),
       ).toEqual([[1, 1]]);
     } finally {
       rmSync(storage, { recursive: true, force: true });
@@ -2555,6 +2565,26 @@ describe('stdio integration', () => {
       await adoptAndStop(storage, client, 'own-real-session');
 
       expect(savedCalls(storage, 'own-real-session')).toBe(1);
+    }, 30000);
+
+    it('saves nothing under its provisional id when it checkpoints a call with no session id', async () => {
+      const storage = makeStorage();
+      const client = await startEngine(storage, undefined, CHECKPOINT_OFTEN);
+      const buffer = resolve(storage, 'buffer-no-id.jsonl');
+      for (const mode of ['pre', 'post']) {
+        const call = { tool: 'Read', timestamp: Date.now(), toolUseId: 'toolu_pending_own' };
+        appendToHookBuffer(buffer, JSON.stringify({ mode, ...call }) + '\n');
+      }
+      await waitFor(() => !existsSync(buffer));
+      await new Promise((r) => setTimeout(r, 1000));
+      await client.close();
+
+      const sessions = resolve(storage, 'sessions');
+      const saved = [
+        ...listDirOrEmpty(sessions),
+        ...listDirOrEmpty(resolve(sessions, WRITERS_DIR)),
+      ];
+      expect(saved.filter((name) => name.includes('pending-'))).toEqual([]);
     }, 30000);
 
     it("leaves a call's id unmarked when saving its session throws", async () => {
@@ -3417,6 +3447,206 @@ describe('stdio integration', () => {
       });
     }, 40000);
 
+    describe('past the confirmation cap of its cwd guess', () => {
+      const capEnv = { NR_AI_PENDING_CONFIRMATION_CAP_MS: '200' };
+      const withCappedEngine = (
+        persistIntervalMs: string,
+        body: Parameters<typeof withPendingEngine>[1],
+      ) => withPendingEngine(persistIntervalMs, body, () => [], 'claude-code', capEnv);
+      const reportBeforeAndAfterGuess = async (env: Record<string, string>) => {
+        const storage = env.NEW_RELIC_AI_MCP_STORAGE_PATH;
+        runHook(env, reportHook('conv-guess', 'r-guess-0001'));
+        expect(await drained(storage, 'conv-guess')).toBe('');
+        await guessFromCwd(storage, 'conv-guess');
+        await new Promise((r) => setTimeout(r, 1000));
+        runHook(env, reportHook('conv-guess', 'r-guess-0002'));
+        expect(await drained(storage, 'conv-guess')).toBe('');
+      };
+      const loadedTokens = (storage: string) => () =>
+        new SessionStore({ storagePath: storage }).loadSession('conv-guess')?.tokensInput;
+
+      it('a pending engine that stops adds the report it drained before the guess to the ones after', async () => {
+        await withCappedEngine('600000', async (env, _adopt, close) => {
+          await reportBeforeAndAfterGuess(env);
+          await close();
+
+          expect(savedSession(env.NEW_RELIC_AI_MCP_STORAGE_PATH, 'conv-guess')?.tokensInput).toBe(
+            2000,
+          );
+        });
+      }, 40000);
+
+      it('a pending engine that idles past the cap counts the report it drained before the guess in its session budget', async () => {
+        await withCappedEngine('600000', async (env, _adopt, close, _pid, client) => {
+          const storage = env.NEW_RELIC_AI_MCP_STORAGE_PATH;
+          runHook(env, reportHook('conv-guess', 'r-guess-0001'));
+          expect(await drained(storage, 'conv-guess')).toBe('');
+          await guessFromCwd(storage, 'conv-guess');
+          await new Promise((r) => setTimeout(r, 1000));
+
+          const result = await client.callTool({
+            name: 'nr_observe_get_budget_status',
+            arguments: {},
+          });
+          const [content] = result.content as Array<{ text: string }>;
+          const spent = (JSON.parse(content!.text) as { session: { spentUsd: number } }).session;
+          const saved = savedSession(storage, 'conv-guess');
+          await close();
+
+          expect(spent.spentUsd).toBeGreaterThan(0);
+          expect(spent.spentUsd).toBeCloseTo(Number(saved?.estimatedCostUsd), 9);
+        });
+      }, 40000);
+
+      it('a pending engine whose ppid watch never matches checkpoints the report it drained before the guess with the ones after, counted once in its budget', async () => {
+        await withCappedEngine('200', async (env, _adopt, close, _pid, client) => {
+          const storage = env.NEW_RELIC_AI_MCP_STORAGE_PATH;
+          await reportBeforeAndAfterGuess(env);
+          expect(await until(loadedTokens(storage), (tokens) => tokens === 2000)).toBe(2000);
+
+          const result = await client.callTool({
+            name: 'nr_observe_get_budget_status',
+            arguments: {},
+          });
+          const [content] = result.content as Array<{ text: string }>;
+          const spent = (JSON.parse(content!.text) as { daily: { spentUsd: number } }).daily;
+          const saved = savedSession(storage, 'conv-guess');
+          expect(spent.spentUsd).toBeCloseTo(Number(saved?.estimatedCostUsd), 9);
+          await close();
+        });
+      }, 40000);
+
+      it("a pending engine whose ppid watch never matches keeps both reports beside another writer's file", async () => {
+        await withCappedEngine('200', async (env, _adopt, close) => {
+          const storage = env.NEW_RELIC_AI_MCP_STORAGE_PATH;
+          const writers = resolve(storage, 'sessions', '.writers', 'conv-guess');
+          mkdirSync(writers, { recursive: true });
+          const start = Date.now() - 60_000;
+          writeFileSync(
+            resolve(writers, 'other-writer.json'),
+            JSON.stringify({
+              version: 1,
+              retracted: false,
+              summary: {
+                sessionId: 'conv-guess',
+                startTime: start,
+                endTime: start + 1000,
+                tokensInput: 500,
+              },
+            }),
+          );
+          await reportBeforeAndAfterGuess(env);
+
+          const tokens = await until(loadedTokens(storage), (t) => (t ?? 0) >= 2000);
+          await close();
+
+          expect(tokens).toBeGreaterThanOrEqual(2000);
+          expect(loadedTokens(storage)()).toBeLessThanOrEqual(2500);
+        });
+      }, 40000);
+
+      it("a pending engine whose save of the guess's rollup fails at the cap saves it at its next session save", async () => {
+        const preloadDir = mkdtempSync(join(tmpdir(), 'nr-cap-save-fails-'));
+        const failed = resolve(preloadDir, 'failed');
+        const storeUrl = pathToFileURL(resolve(distDir, 'storage', 'session-store.js')).href;
+        writeFileSync(
+          resolve(preloadDir, 'preload.mjs'),
+          [
+            "import { existsSync, writeFileSync } from 'node:fs';",
+            `const { SessionStore } = await import(${JSON.stringify(storeUrl)});`,
+            'const save = SessionStore.prototype.saveSession;',
+            'SessionStore.prototype.saveSession = function (summary) {',
+            `  if (summary.sessionId !== 'conv-guess' || existsSync(${JSON.stringify(failed)}))`,
+            '    return save.call(this, summary);',
+            `  writeFileSync(${JSON.stringify(failed)}, String(new Error().stack));`,
+            '  return null;',
+            '};',
+          ].join('\n'),
+        );
+        const preload = pathToFileURL(resolve(preloadDir, 'preload.mjs')).href;
+        try {
+          await withPendingEngine(
+            '600000',
+            async (env, _adopt, close) => {
+              const storage = env.NEW_RELIC_AI_MCP_STORAGE_PATH;
+              await subagentTurn(storage, 'conv-guess', 'msg_sub_1');
+              await guessFromCwd(storage, 'conv-guess');
+              await new Promise((r) => setTimeout(r, 1000));
+              expect(existsSync(failed)).toBe(true);
+              await close();
+
+              expect(savedSession(storage, 'conv-guess')?.tokensInput).toBe(100000);
+            },
+            () => ['--import', preload],
+            'claude-code',
+            capEnv,
+          );
+        } finally {
+          rmSync(preloadDir, { recursive: true, force: true });
+        }
+      }, 40000);
+
+      it('a pending engine the ppid confirms before the cap saves the subagent turn it drained before the guess', async () => {
+        await withPendingEngine(
+          '600000',
+          async (env, _adopt, close) => {
+            const storage = env.NEW_RELIC_AI_MCP_STORAGE_PATH;
+            await subagentTurn(storage, 'conv-guess', 'msg_sub_1');
+            await guessFromCwd(storage, 'conv-guess');
+            const ppidCrumbs = resolve(breadcrumbRoot(storage, 'claude-code'), 'session-by-ppid');
+            mkdirSync(ppidCrumbs, { recursive: true });
+            writeFileSync(resolve(ppidCrumbs, `${process.pid}.txt`), 'conv-guess');
+            await new Promise((r) => setTimeout(r, 3000));
+            await close();
+
+            expect(savedSession(storage, 'conv-guess')?.tokensInput).toBe(100000);
+          },
+          () => [],
+          'claude-code',
+          { NR_AI_PENDING_CONFIRMATION_CAP_MS: '120000' },
+        );
+      }, 40000);
+
+      it('a pending engine that stops saves the subagent turn it drained before the guess', async () => {
+        await withCappedEngine('600000', async (env, _adopt, close) => {
+          const storage = env.NEW_RELIC_AI_MCP_STORAGE_PATH;
+          await subagentTurn(storage, 'conv-guess', 'msg_sub_1');
+          await guessFromCwd(storage, 'conv-guess');
+          await new Promise((r) => setTimeout(r, 1000));
+          await close();
+
+          const saved = savedSession(storage, 'conv-guess');
+          expect(saved?.tokensInput).toBe(100000);
+          expect(saved?.subagentCostUsd).toBeCloseTo(0.6);
+          expect(saved?.modelBreakdown).toMatchObject({
+            'claude-sonnet-4-6': { totalInputTokens: 100000 },
+          });
+        });
+      }, 40000);
+
+      it('a pending engine the ppid confirms after the cap seeds the guess without counting the report it drained before the guess twice', async () => {
+        await withCappedEngine('600000', async (env, _adopt, close, _pid, client) => {
+          const storage = env.NEW_RELIC_AI_MCP_STORAGE_PATH;
+          await reportBeforeAndAfterGuess(env);
+          const ppidCrumbs = resolve(breadcrumbRoot(storage, 'claude-code'), 'session-by-ppid');
+          mkdirSync(ppidCrumbs, { recursive: true });
+          writeFileSync(resolve(ppidCrumbs, `${process.pid}.txt`), 'conv-guess');
+          // The watch ticks at most 2 s apart.
+          await new Promise((r) => setTimeout(r, 3000));
+          const result = await client.callTool({
+            name: 'nr_observe_get_cost_breakdown',
+            arguments: {},
+          });
+          const [content] = result.content as Array<{ text: string }>;
+          const own = (JSON.parse(content!.text) as { tokens: { input: number } }).tokens.input;
+          await close();
+
+          expect(own).toBe(2000);
+          expect(savedSession(storage, 'conv-guess')?.tokensInput).toBe(2000);
+        });
+      }, 40000);
+    });
+
     it('a claude-code engine stops estimating its own session once a drained report for it arrives', async () => {
       await withPendingEngine('600000', async (env, adopt, close) => {
         const storage = env.NEW_RELIC_AI_MCP_STORAGE_PATH;
@@ -3446,6 +3676,20 @@ describe('stdio integration', () => {
       });
     }, 40000);
 
+    it("a pending engine that drains its own conversation's edit and then adopts it saves the edit once", async () => {
+      await withPendingEngine('600000', async (env, adopt, close) => {
+        const storage = env.NEW_RELIC_AI_MCP_STORAGE_PATH;
+        const edit = { conversation_id: 'conv-own-edit', file_path: '/repo/a.ts' };
+        runHook(env, { hook_event_name: 'afterFileEdit', ...edit });
+        expect(await drained(storage, 'conv-own-edit')).toBe('');
+
+        await adopt('conv-own-edit');
+        await close();
+
+        expect(savedSession(storage, 'conv-own-edit')).toMatchObject({ toolCallCount: 1 });
+      });
+    }, 40000);
+
     it("a pending engine that drains another conversation's tool calls and then adopts saves them", async () => {
       await withPendingEngine('600000', async (env, adopt, close) => {
         const storage = env.NEW_RELIC_AI_MCP_STORAGE_PATH;
@@ -3470,11 +3714,19 @@ describe('stdio integration', () => {
           "import { appendFileSync } from 'node:fs';",
           `const { SessionStore } = await import(${JSON.stringify(storeUrl)});`,
           'const save = SessionStore.prototype.saveSession;',
+          'const writer = SessionStore.prototype.writer;',
           'let ownerSaved = false;',
           'let failedAfterOwner = false;',
+          'SessionStore.prototype.writer = function (producer) {',
+          '  const own = writer.call(this, producer);',
+          '  return { ...own, save: (contribution) => {',
+          `    appendFileSync(${JSON.stringify(saveLog)}, contribution.summary.sessionId + '\\n');`,
+          "    if (contribution.summary.sessionId === 'real-owner-session') ownerSaved = true;",
+          '    return own.save(contribution);',
+          '  } };',
+          '};',
           'SessionStore.prototype.saveSession = function (summary) {',
           `  appendFileSync(${JSON.stringify(saveLog)}, summary.sessionId + '\\n');`,
-          "  if (summary.sessionId === 'real-owner-session') ownerSaved = true;",
           "  if (summary.sessionId === 'conv-throws') throw new Error('injected save failure');",
           "  if (summary.sessionId === 'conv-fails' && !failedAfterOwner)",
           '    return (failedAfterOwner = ownerSaved), null;',
@@ -4375,7 +4627,6 @@ describe('stdio integration', () => {
 
     const CHECKPOINTED = 'Session checkpointed';
     const BUDGET_80 = /"pct":80[^\n]*Budget threshold reached/g;
-    const SKIPPED_EMPTY = 'Skipping first write of a session with no recorded usage';
 
     const startedEngines: Engine[] = [];
     const closeStartedEngines = async (): Promise<void> => {
@@ -4450,6 +4701,7 @@ describe('stdio integration', () => {
       settle: () => Promise<void>;
       reportInputTokens: (inputTokens: number) => Promise<unknown>;
       budget: () => Promise<BudgetStatus>;
+      costUsd: () => Promise<number>;
       close: () => Promise<void>;
     }
 
@@ -4510,6 +4762,13 @@ describe('stdio integration', () => {
           })) as { content: Array<{ text: string }> };
           return JSON.parse(result.content[0]!.text) as BudgetStatus;
         },
+        costUsd: async () => {
+          const result = (await client.callTool({
+            name: 'nr_observe_get_cost_breakdown',
+            arguments: {},
+          })) as { content: Array<{ text: string }> };
+          return (JSON.parse(result.content[0]!.text) as { total_usd: number }).total_usd;
+        },
         close: () => client.close(),
       };
       startedEngines.push(engine);
@@ -4543,11 +4802,14 @@ describe('stdio integration', () => {
       engine: Engine;
       capSaved: SavedTotals;
     }> {
+      const before = readSaved(storagePath, guessId)?.tokensInput ?? 0;
       writeCwdBreadcrumb(storagePath, projectCwd, guessId);
       const engine = await startEngine(storagePath, projectCwd);
       await engine.reportInputTokens(inputTokens);
       expect(
-        await waitUntil(() => readSaved(storagePath, guessId)?.tokensInput === inputTokens),
+        await waitUntil(
+          () => readSaved(storagePath, guessId)?.tokensInput === before + inputTokens,
+        ),
       ).toBe(true);
       return { engine, capSaved: readSaved(storagePath, guessId)! };
     }
@@ -4588,7 +4850,8 @@ describe('stdio integration', () => {
       try {
         writeCwdBreadcrumb(storagePath, projectCwd, 'skipped-first-id');
         const engine = await startEngine(storagePath, projectCwd);
-        expect(await engine.logged(SKIPPED_EMPTY)).toBe(true);
+        expect(await engine.logged(CHECKPOINTED)).toBe(true);
+        expect(readSaved(storagePath, 'skipped-first-id')).toBeNull();
 
         writeCwdBreadcrumb(storagePath, otherCwd, 'skipped-first-id');
         const other = await startEngine(storagePath, otherCwd);
@@ -4600,7 +4863,7 @@ describe('stdio integration', () => {
 
         await engine.reportInputTokens(1000);
         expect(
-          await waitUntil(() => readSaved(storagePath, 'skipped-first-id')?.tokensInput === 1000),
+          await waitUntil(() => readSaved(storagePath, 'skipped-first-id')?.tokensInput === 1400),
         ).toBe(true);
         await confirmViaPpid(storagePath, engine, 'skipped-first-id');
 
@@ -4608,12 +4871,304 @@ describe('stdio integration', () => {
           await waitUntil(() => readSaved(storagePath, 'skipped-first-id')?.tokensInput === 1400),
         ).toBe(true);
         await engine.settle();
-        expect(readSaved(storagePath, 'skipped-first-id')?.tokensInput).toBe(1400);
+        const saved = readSaved(storagePath, 'skipped-first-id')!;
+        expect(saved.tokensInput).toBe(1400);
+        expect(await engine.costUsd()).toBeCloseTo(saved.estimatedCostUsd, 9);
       } finally {
         rmSync(otherCwd, { recursive: true, force: true });
         await cleanup();
       }
     }, 60000);
+
+    describe('engines that share a session', () => {
+      const engineFiles = (storagePath: string, sessionId: string) => {
+        const dir = resolve(storagePath, 'sessions', WRITERS_DIR, sessionId);
+        return listDirOrEmpty(dir)
+          .filter((name) => name.startsWith('engine.'))
+          .map((name) => ({
+            name,
+            ...(JSON.parse(readFileSync(resolve(dir, name), 'utf-8')) as WriterContribution),
+          }));
+      };
+      const adoptAll = async (storagePath: string, sessionId: string, engines: Engine[]) => {
+        writeFileSync(ppidBreadcrumb(storagePath), sessionId);
+        for (const engine of engines) expect(await engine.logged(ADOPTED)).toBe(true);
+      };
+      const bufferLine = (storagePath: string, sessionId: string, line: object): void =>
+        appendToHookBuffer(
+          resolve(storagePath, `buffer-${sessionId}.jsonl`),
+          JSON.stringify({ timestamp: Date.now(), sessionId, ...line }) + '\n',
+        );
+      const bigRead = (storagePath: string, sessionId: string, toolUseId: string): void => {
+        const call = { tool: 'Read', toolUseId };
+        bufferLine(storagePath, sessionId, { ...call, mode: 'pre', inputSize: 200 });
+        bufferLine(storagePath, sessionId, {
+          ...call,
+          mode: 'post',
+          success: true,
+          outputSize: 40_000,
+        });
+      };
+      const bufferDrained = (storagePath: string, sessionId: string) => () => {
+        const buffer = resolve(storagePath, `buffer-${sessionId}.jsonl`);
+        return !existsSync(buffer) || readFileSync(buffer, 'utf8') === '';
+      };
+
+      it('saves the prior total plus what each of two seeded engines counted', async () => {
+        const { storagePath, projectCwd, cleanup } = makeDirs();
+        try {
+          const prior = await savePriorSession(storagePath, projectCwd, 'two-engines-id', 400);
+          const a = await startEngine(storagePath, projectCwd);
+          const b = await startEngine(storagePath, projectCwd);
+          await adoptAll(storagePath, 'two-engines-id', [a, b]);
+          await a.reportInputTokens(300);
+          await b.reportInputTokens(200);
+          expect(
+            await waitUntil(() => readSaved(storagePath, 'two-engines-id')?.tokensInput === 900),
+          ).toBe(true);
+          await Promise.all([a.settle(), b.settle()]);
+
+          const saved = readSaved(storagePath, 'two-engines-id')!;
+          expect(saved.tokensInput).toBe(900);
+          expect(saved.estimatedCostUsd).toBeCloseTo(prior.estimatedCostUsd * (900 / 400), 9);
+          expect(await a.costUsd()).toBeCloseTo(prior.estimatedCostUsd * (700 / 400), 9);
+          expect(await b.costUsd()).toBeCloseTo(prior.estimatedCostUsd * (600 / 400), 9);
+        } finally {
+          await cleanup();
+        }
+      }, 60000);
+
+      it('saves a restarted engine to a file of its own, from its own start, without the seed', async () => {
+        const { storagePath, projectCwd, cleanup } = makeDirs();
+        try {
+          const prior = await savePriorSession(storagePath, projectCwd, 'restarted-id', 400);
+          const [first] = engineFiles(storagePath, 'restarted-id');
+          const restarted = await startEngine(storagePath, projectCwd);
+          await adoptAll(storagePath, 'restarted-id', [restarted]);
+          await restarted.reportInputTokens(100);
+          expect(
+            await waitUntil(() => readSaved(storagePath, 'restarted-id')?.tokensInput === 500),
+          ).toBe(true);
+          expect(await restarted.costUsd()).toBeCloseTo(prior.estimatedCostUsd * (500 / 400), 9);
+          await restarted.close();
+
+          const files = engineFiles(storagePath, 'restarted-id');
+          const own = files.find((file) => file.name !== first!.name);
+          expect(files).toHaveLength(2);
+          expect(own?.summary.tokensInput).toBe(100);
+          expect(own?.summary.startTime).toBeGreaterThan(first!.summary.endTime);
+          expect(new SessionStore({ storagePath }).loadSession('restarted-id')?.startTime).toBe(
+            first!.summary.startTime,
+          );
+        } finally {
+          await cleanup();
+        }
+      }, 60000);
+
+      it('drops its estimates and stops estimating once another writer retracted them', async () => {
+        const { storagePath, projectCwd, cleanup } = makeDirs();
+        try {
+          const engine = await startEngine(storagePath, projectCwd, {
+            NR_AI_SESSION_PERSIST_INTERVAL_MS: '3000',
+          });
+          await adoptAll(storagePath, 'retracted-id', [engine]);
+          bigRead(storagePath, 'retracted-id', 'toolu_big_1');
+          expect(
+            await waitUntil(
+              () => (readSaved(storagePath, 'retracted-id')?.estimatedCostUsd ?? 0) > 0,
+            ),
+          ).toBe(true);
+          expect(await engine.costUsd()).toBeGreaterThan(0);
+
+          const now = Date.now();
+          const writers = resolve(storagePath, 'sessions', WRITERS_DIR, 'retracted-id');
+          mkdirSync(writers, { recursive: true });
+          writeFileSync(
+            resolve(writers, 'other-writer.json'),
+            writerFileBody({
+              retracted: true,
+              summary: {
+                sessionId: 'retracted-id',
+                startTime: now,
+                endTime: now,
+                tokensInput: 10,
+              } as FullSessionSummary,
+            }),
+          );
+          await engine.settle();
+          expect(await engine.costUsd()).toBe(0);
+          bigRead(storagePath, 'retracted-id', 'toolu_big_2');
+          expect(await waitUntil(bufferDrained(storagePath, 'retracted-id'))).toBe(true);
+          expect(await engine.costUsd()).toBe(0);
+          await engine.settle();
+
+          expect(await engine.costUsd()).toBe(0);
+          expect(readSaved(storagePath, 'retracted-id')).toMatchObject({
+            estimatedCostUsd: 0,
+            toolCallCount: 2,
+          });
+          await engine.close();
+        } finally {
+          await cleanup();
+        }
+      }, 60000);
+
+      it('counts once the task and edit it drained while pending, once it adopts their session', async () => {
+        const { storagePath, projectCwd, cleanup } = makeDirs();
+        try {
+          const engine = await startEngine(storagePath, projectCwd, {
+            NR_AI_SESSION_PERSIST_INTERVAL_MS: '600000',
+          });
+          const call = { tool: 'Edit', toolUseId: 'toolu_pending_edit', filePath: '/repo/a.ts' };
+          bufferLine(storagePath, 'replayed-id', { mode: 'user_prompt_submit' });
+          bufferLine(storagePath, 'replayed-id', { ...call, mode: 'pre' });
+          bufferLine(storagePath, 'replayed-id', { ...call, mode: 'post', success: true });
+          bufferLine(storagePath, 'replayed-id', { mode: 'stop' });
+          expect(await waitUntil(bufferDrained(storagePath, 'replayed-id'))).toBe(true);
+          await adoptAll(storagePath, 'replayed-id', [engine]);
+          await engine.close();
+
+          const saved = new SessionStore({ storagePath }).loadSession('replayed-id');
+          expect(saved).toMatchObject({ toolCallCount: 1, taskCount: 1 });
+          expect(saved?.qualityProxy).toMatchObject({ totalSignals: 1, diffApplyCleanCount: 1 });
+        } finally {
+          await cleanup();
+        }
+      }, 60000);
+
+      it('counts once, in its calls and success rate, the calls without a toolUseId it drained while pending', async () => {
+        const { storagePath, projectCwd, cleanup } = makeDirs();
+        try {
+          const engine = await startEngine(storagePath, projectCwd, {
+            NR_AI_SESSION_PERSIST_INTERVAL_MS: '600000',
+          });
+          const at = Date.now();
+          const edit = (i: number) =>
+            bufferLine(storagePath, 'id-less-id', {
+              mode: 'post',
+              tool: 'Edit',
+              timestamp: at + i,
+              success: i > 0,
+              toolInput: { file_path: `/repo/${i}.ts` },
+            });
+          [0, 1, 2].forEach(edit);
+          expect(await waitUntil(bufferDrained(storagePath, 'id-less-id'))).toBe(true);
+          await adoptAll(storagePath, 'id-less-id', [engine]);
+          edit(3);
+          expect(await waitUntil(bufferDrained(storagePath, 'id-less-id'))).toBe(true);
+          await engine.close();
+
+          expect(new SessionStore({ storagePath }).loadSession('id-less-id')).toMatchObject({
+            toolCallCount: 4,
+            toolBreakdown: { Edit: 4 },
+            toolSuccessRate: 0.75,
+          });
+        } finally {
+          await cleanup();
+        }
+      }, 60000);
+
+      it('counts once the task and edit it drained while pending, once a correction adopts their session', async () => {
+        const { storagePath, projectCwd, cleanup } = makeDirs();
+        try {
+          const engine = await startEngine(storagePath, projectCwd, {
+            NR_AI_SESSION_PERSIST_INTERVAL_MS: '600000',
+            NR_AI_PENDING_CONFIRMATION_CAP_MS: '120000',
+          });
+          const call = { tool: 'Edit', toolUseId: 'toolu_corrected_edit', filePath: '/repo/a.ts' };
+          bufferLine(storagePath, 'corrected-to-id', { mode: 'user_prompt_submit' });
+          bufferLine(storagePath, 'corrected-to-id', { ...call, mode: 'pre' });
+          bufferLine(storagePath, 'corrected-to-id', { ...call, mode: 'post', success: true });
+          bufferLine(storagePath, 'corrected-to-id', { mode: 'stop' });
+          expect(await waitUntil(bufferDrained(storagePath, 'corrected-to-id'))).toBe(true);
+          writeCwdBreadcrumb(storagePath, projectCwd, 'corrected-from-id');
+          expect(await engine.logged(ADOPTED)).toBe(true);
+          writeFileSync(ppidBreadcrumb(storagePath), 'corrected-to-id');
+          expect(
+            await engine.logged('Correcting the adopted session id from PPID breadcrumb'),
+          ).toBe(true);
+          await sleep(1500);
+          await engine.close();
+
+          const saved = new SessionStore({ storagePath }).loadSession('corrected-to-id');
+          expect(saved).toMatchObject({ toolCallCount: 1, taskCount: 1 });
+          expect(saved?.qualityProxy).toMatchObject({ totalSignals: 1, diffApplyCleanCount: 1 });
+        } finally {
+          await cleanup();
+        }
+      }, 60000);
+
+      it('completes its resumed session when it exits having done nothing of its own', async () => {
+        const { storagePath, projectCwd, cleanup } = makeDirs();
+        try {
+          const now = Date.now();
+          mkdirSync(resolve(storagePath, 'sessions'), { recursive: true });
+          writeFileSync(
+            resolve(
+              storagePath,
+              'sessions',
+              `${new Date(now).toISOString().slice(0, 10)}_idle-id.json`,
+            ),
+            JSON.stringify({
+              sessionId: 'idle-id',
+              startTime: now - 60_000,
+              endTime: now - 1_000,
+              toolCallCount: 3,
+              outcome: 'in progress',
+            }),
+          );
+          const engine = await startEngine(storagePath, projectCwd);
+          await adoptAll(storagePath, 'idle-id', [engine]);
+          await engine.close();
+
+          expect(new SessionStore({ storagePath }).loadSession('idle-id')).toMatchObject({
+            toolCallCount: 3,
+            outcome: 'completed',
+          });
+        } finally {
+          await cleanup();
+        }
+      }, 60000);
+
+      it('adds the tasks it completes, and not one still open, to the ones its resumed session saved', async () => {
+        const { storagePath, projectCwd, cleanup } = makeDirs();
+        try {
+          const now = Date.now();
+          mkdirSync(resolve(storagePath, 'sessions'), { recursive: true });
+          writeFileSync(
+            resolve(
+              storagePath,
+              'sessions',
+              `${new Date(now).toISOString().slice(0, 10)}_tasks-id.json`,
+            ),
+            JSON.stringify({
+              sessionId: 'tasks-id',
+              startTime: now - 60_000,
+              endTime: now - 1_000,
+              toolCallCount: 3,
+              taskCount: 3,
+            }),
+          );
+          const engine = await startEngine(storagePath, projectCwd);
+          await adoptAll(storagePath, 'tasks-id', [engine]);
+          bufferLine(storagePath, 'tasks-id', { mode: 'user_prompt_submit' });
+          bigRead(storagePath, 'tasks-id', 'toolu_task_1');
+          bufferLine(storagePath, 'tasks-id', { mode: 'stop' });
+          bufferLine(storagePath, 'tasks-id', { mode: 'user_prompt_submit' });
+          bigRead(storagePath, 'tasks-id', 'toolu_task_2');
+          expect(await waitUntil(bufferDrained(storagePath, 'tasks-id'))).toBe(true);
+          await engine.settle();
+          const checkpointed = new SessionStore({ storagePath }).loadSession('tasks-id');
+          await engine.close();
+
+          expect(checkpointed).toMatchObject({ toolCallCount: 5, taskCount: 4 });
+          const saved = new SessionStore({ storagePath }).loadSession('tasks-id');
+          expect(saved).toMatchObject({ toolCallCount: 5, taskCount: 4 });
+        } finally {
+          await cleanup();
+        }
+      }, 60000);
+    });
 
     it("folds another writer's earlier total in exactly once", async () => {
       const { storagePath, projectCwd, cleanup } = makeDirs();
@@ -4629,11 +5184,10 @@ describe('stdio integration', () => {
         await confirmViaPpid(storagePath, engine, 'guess-shared-id');
 
         const saved = readSaved(storagePath, 'guess-shared-id')!;
+        expect(saved).toEqual(capSaved);
         expect(saved.tokensInput).toBe(1400);
-        expect(saved.estimatedCostUsd).toBeCloseTo(
-          prior.estimatedCostUsd + capSaved.estimatedCostUsd,
-          9,
-        );
+        expect(saved.estimatedCostUsd).toBeCloseTo(prior.estimatedCostUsd * (1400 / 400), 9);
+        expect(await engine.costUsd()).toBeCloseTo(saved.estimatedCostUsd, 9);
         await engine.close();
       } finally {
         await cleanup();
@@ -4880,9 +5434,6 @@ describe('stdio integration', () => {
       const { storagePath, projectCwd, cleanup } = makeDirs();
       try {
         const prior = await savePriorSession(storagePath, projectCwd, 'unconfirmed-budget-id', 400);
-        // Prior spend is 30% of each budget and this engine adds 42%: 72% counted
-        // once, 42% if the prior is dropped, and 84% if the checkpointed file,
-        // which holds the larger of the two, is counted next to the live total.
         const budgetUsd = String(prior.estimatedCostUsd / 0.3);
         writeCwdBreadcrumb(storagePath, projectCwd, 'unconfirmed-budget-id');
         const engine = await startEngine(storagePath, projectCwd, {
@@ -4893,10 +5444,9 @@ describe('stdio integration', () => {
         expect(await waitUntil(() => engine.count(crossedBudget('daily', 50)) > 0)).toBe(true);
         expect(await waitUntil(() => engine.count(crossedBudget('weekly', 50)) > 0)).toBe(true);
 
-        // The cap has expired, so a checkpoint writes the guessed session's file.
         expect(
           await waitUntil(
-            () => readSaved(storagePath, 'unconfirmed-budget-id')?.tokensInput === 560,
+            () => readSaved(storagePath, 'unconfirmed-budget-id')?.tokensInput === 960,
           ),
         ).toBe(true);
         // Past the 30 s baseline cache, so the next update rereads that file.
@@ -5219,6 +5769,94 @@ describe('stdio integration', () => {
         }
       }, 60000);
     });
+
+    it('a stdio engine saves the subagent attribution of a transcript that lands after intake', async () => {
+      const { storagePath, projectCwd, cleanup } = makeDirs();
+      const home = mkdtempSync(join(tmpdir(), 'nr-seed-subagent-home-'));
+      try {
+        const sessionId = 'd4e5f6a7-2222-4333-8444-555566667777';
+        const file = '/tmp/subagent-backfill/shared.ts';
+        const subagents = [
+          { agentId: 'a00000000000000b1', toolUseId: 'toolu_stdio_sub1' },
+          { agentId: 'a00000000000000b2', toolUseId: 'toolu_stdio_sub2' },
+          { agentId: 'a00000000000000b3', toolUseId: 'toolu_stdio_sub3' },
+        ];
+        const extraEnv = {
+          HOME: home,
+          USERPROFILE: home,
+          CLAUDE_CONFIG_DIR: join(home, '.claude'),
+        };
+        const subagentsDir = join(
+          home,
+          '.claude',
+          'projects',
+          '-tmp-subagent-backfill',
+          sessionId,
+          'subagents',
+        );
+
+        const engine = await startEngine(storagePath, projectCwd, extraEnv);
+        writeFileSync(ppidBreadcrumb(storagePath), sessionId);
+        expect(await engine.logged(ADOPTED)).toBe(true);
+
+        // Three Read pairs with no agent_id: at intake they are the parent's calls.
+        const buffer = join(storagePath, `buffer-${sessionId}.jsonl`);
+        subagents.forEach(({ toolUseId }, n) => {
+          const call = {
+            tool: 'Read',
+            timestamp: Date.now() + n,
+            sessionId,
+            toolUseId,
+            toolInput: { file_path: file },
+          };
+          appendToHookBuffer(buffer, JSON.stringify({ mode: 'pre', ...call }) + '\n');
+          appendToHookBuffer(
+            buffer,
+            JSON.stringify({ mode: 'post', ...call, success: true }) + '\n',
+          );
+        });
+        const redundantReads = (): number | undefined => {
+          const saved = new SessionStore({ storagePath }).loadSession(sessionId);
+          const metrics = saved?.toolSelectionMetrics;
+          return metrics?.totalCalls === 3 ? metrics.redundantReadCount : undefined;
+        };
+        expect(await waitUntil(() => redundantReads() !== undefined)).toBe(true);
+        expect(redundantReads()).toBe(1);
+
+        // Each subagent's transcript lands only now, after intake has run.
+        mkdirSync(subagentsDir, { recursive: true });
+        for (const { agentId, toolUseId } of subagents) {
+          const turn = {
+            type: 'assistant',
+            sessionId,
+            agentId,
+            isSidechain: true,
+            uuid: `uuid-${toolUseId}`,
+            timestamp: new Date().toISOString(),
+            message: {
+              id: `msg_${toolUseId}`,
+              model: 'claude-sonnet-4-5-20250929',
+              role: 'assistant',
+              stop_reason: 'tool_use',
+              content: [
+                { type: 'tool_use', id: toolUseId, name: 'Read', input: { file_path: file } },
+              ],
+              usage: {
+                input_tokens: 100,
+                output_tokens: 50,
+                cache_read_input_tokens: 0,
+                cache_creation_input_tokens: 0,
+              },
+            },
+          };
+          writeFileSync(join(subagentsDir, `agent-${agentId}.jsonl`), JSON.stringify(turn) + '\n');
+        }
+        expect(await waitUntil(() => redundantReads() === 0)).toBe(true);
+      } finally {
+        await cleanup();
+        rmSync(home, { recursive: true, force: true });
+      }
+    }, 60000);
   });
 
   // The correction watch reads the parent level only off Linux and Windows,
@@ -6110,6 +6748,144 @@ describe('--local Today cache savings', () => {
       child.kill('SIGKILL');
       rmSync(tmpHome, { recursive: true, force: true });
       rmSync(tmpStoragePath, { recursive: true, force: true });
+    }
+  }, 40000);
+});
+
+describe('subagent attribution backfilled when a session is saved', () => {
+  const sessionId = 'c3d4e5f6-1111-4222-8333-444455556666';
+  const file = '/tmp/subagent-backfill/shared.ts';
+  const subagents = [
+    { agentId: 'a00000000000000a1', toolUseId: 'toolu_sub1' },
+    { agentId: 'a00000000000000a2', toolUseId: 'toolu_sub2' },
+    { agentId: 'a00000000000000a3', toolUseId: 'toolu_sub3' },
+  ];
+
+  /** One sidechain turn of a subagent transcript, whose single tool_use reads `file`. */
+  const subagentTurn = (agentId: string, toolUseId: string): string =>
+    JSON.stringify({
+      type: 'assistant',
+      sessionId,
+      agentId,
+      isSidechain: true,
+      uuid: `uuid-${toolUseId}`,
+      timestamp: new Date().toISOString(),
+      message: {
+        id: `msg_${toolUseId}`,
+        model: 'claude-sonnet-4-5-20250929',
+        role: 'assistant',
+        stop_reason: 'tool_use',
+        content: [{ type: 'tool_use', id: toolUseId, name: 'Read', input: { file_path: file } }],
+        usage: {
+          input_tokens: 100,
+          output_tokens: 50,
+          cache_read_input_tokens: 0,
+          cache_creation_input_tokens: 0,
+        },
+      },
+    }) + '\n';
+
+  it('--local counts three subagents reading one file as no redundant reads', async () => {
+    const { spawn } = await import('node:child_process');
+    const { createServer: createNetServer } = await import('node:net');
+    const tmpHome = mkdtempSync(join(tmpdir(), 'nr-backfill-home-'));
+    const storage = mkdtempSync(join(tmpdir(), 'nr-backfill-storage-'));
+    const configPath = resolve(storage, 'config.json');
+    writeFileSync(configPath, JSON.stringify({ mode: 'local' }));
+    const projectDir = resolve(tmpHome, '.claude', 'projects', '-tmp-subagent-backfill');
+    const subagentsDir = resolve(projectDir, sessionId, 'subagents');
+    mkdirSync(projectDir, { recursive: true });
+    writeFileSync(
+      resolve(projectDir, `${sessionId}.jsonl`),
+      subagentTurn('parent', 'toolu_parent'),
+    );
+
+    // Three Read pairs with no agent_id: at intake they are the parent's calls.
+    const buffer = resolve(storage, `buffer-${sessionId}.jsonl`);
+    const ts = Date.now() - 60_000;
+    subagents.forEach(({ toolUseId }, n) => {
+      const call = {
+        tool: 'Read',
+        timestamp: ts + n,
+        sessionId,
+        toolUseId,
+        toolInput: { file_path: file },
+      };
+      appendToHookBuffer(buffer, JSON.stringify({ mode: 'pre', ...call }) + '\n');
+      appendToHookBuffer(buffer, JSON.stringify({ mode: 'post', ...call, success: true }) + '\n');
+    });
+
+    const port = await new Promise<number>((resolvePort, reject) => {
+      const srv = createNetServer();
+      srv.listen(0, '127.0.0.1', () => {
+        const p = (srv.address() as { port: number }).port;
+        srv.close((err) => (err ? reject(err) : resolvePort(p)));
+      });
+      srv.on('error', reject);
+    });
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      HOME: tmpHome,
+      USERPROFILE: tmpHome,
+      NEW_RELIC_AI_MCP_STORAGE_PATH: storage,
+      NR_AI_DASHBOARD_PORT: String(port),
+      NR_AI_MODE: 'local',
+      NR_AI_ALERTS_ENABLED: 'false',
+      NR_AI_SESSION_PERSIST_INTERVAL_MS: '500',
+      NEW_RELIC_LICENSE_KEY: '',
+      NEW_RELIC_ACCOUNT_ID: '',
+    };
+    for (const key of Object.keys(env)) if (key.startsWith('CLAUDE')) delete env[key];
+
+    const child = spawn(
+      process.execPath,
+      [resolve(__dirname, '..', 'dist', 'index.js'), '--local', '--config', configPath],
+      {
+        env,
+        stdio: 'ignore',
+      },
+    );
+
+    const sessionsDir = resolve(storage, 'sessions');
+    /** The saved redundant-read count once all three calls are in the file, else undefined. */
+    const savedRedundantReads = (): number | undefined => {
+      const name = existsSync(sessionsDir)
+        ? readdirSync(sessionsDir).find((f) => f.endsWith(`_${sessionId}.json`))
+        : undefined;
+      if (!name) return undefined;
+      const saved = JSON.parse(readFileSync(resolve(sessionsDir, name), 'utf-8')) as {
+        toolSelectionMetrics?: { totalCalls: number; redundantReadCount: number } | null;
+      };
+      return saved.toolSelectionMetrics?.totalCalls === 3
+        ? saved.toolSelectionMetrics.redundantReadCount
+        : undefined;
+    };
+    const waitFor = async (done: () => boolean): Promise<void> => {
+      for (let i = 0; i < 100 && !done(); i++) {
+        await new Promise((r) => setTimeout(r, 250));
+      }
+    };
+
+    try {
+      // The three calls are saved as the parent's, so the third read is redundant.
+      await waitFor(() => savedRedundantReads() !== undefined);
+      expect(savedRedundantReads()).toBe(1);
+
+      // Each subagent's transcript lands only now, after intake has run.
+      mkdirSync(subagentsDir, { recursive: true });
+      for (const { agentId, toolUseId } of subagents) {
+        writeFileSync(
+          resolve(subagentsDir, `agent-${agentId}.jsonl`),
+          subagentTurn(agentId, toolUseId),
+        );
+      }
+      await waitFor(() => savedRedundantReads() === 0);
+
+      expect(savedRedundantReads()).toBe(0);
+    } finally {
+      child.kill('SIGKILL');
+      rmSync(tmpHome, { recursive: true, force: true });
+      rmSync(storage, { recursive: true, force: true });
     }
   }, 40000);
 });

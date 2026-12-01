@@ -138,6 +138,50 @@ describe('hasAttributableActivity', () => {
   });
 });
 
+describe('agent-team fields', () => {
+  const sessionTracker = {
+    getMetrics: () => ({
+      sessionId: 'sess-team',
+      sessionName: null,
+      sessionStartTime: Date.now(),
+      toolCallCount: 0,
+      toolCallCountByTool: {},
+      bashCommandsRun: 0,
+      toolSuccessRate: null,
+    }),
+  } as unknown as SessionTracker;
+
+  it('buildSessionSummary carries the team and teammate name from sources', () => {
+    const summary = buildSessionSummary({
+      sessionTracker,
+      developer: 'dev1',
+      teamName: 'session-1a2b3c4d',
+      teammateName: 'reviewer',
+    });
+    expect(summary).toMatchObject({ teamName: 'session-1a2b3c4d', teammateName: 'reviewer' });
+  });
+
+  it('buildSessionSummary leaves both unset outside an agent team', () => {
+    const summary = buildSessionSummary({ sessionTracker, developer: 'dev1' });
+    expect(summary).not.toHaveProperty('teamName');
+    expect(summary).not.toHaveProperty('teammateName');
+  });
+
+  it('deserializeFullSessionSummary round-trips both fields', () => {
+    const summary = makeSummary({ teamName: 'session-1a2b3c4d', teammateName: 'reviewer' });
+    const roundTripped = deserializeFullSessionSummary(
+      JSON.parse(JSON.stringify(summary)) as Record<string, unknown>,
+    );
+    expect(roundTripped).toMatchObject({ teamName: 'session-1a2b3c4d', teammateName: 'reviewer' });
+  });
+
+  it('mergeSummaries keeps the team when a later checkpoint has not read it yet', () => {
+    const existing = makeSummary({ teamName: 'session-1a2b3c4d', teammateName: 'reviewer' });
+    const merged = mergeSummaries(existing, makeSummary());
+    expect(merged).toMatchObject({ teamName: 'session-1a2b3c4d', teammateName: 'reviewer' });
+  });
+});
+
 describe('instructionPromptHash field', () => {
   it('buildSessionSummary sets instructionPromptHash from sources', () => {
     const sessionTracker = {
@@ -1091,6 +1135,18 @@ describe('SessionStore', () => {
     const sessions = store.loadTodaySessions();
     expect(sessions).toHaveLength(2);
     expect(sessions.map((s) => s.sessionId)).toEqual(['today-1', 'today-2']);
+  });
+
+  it('loadTodaySessions drops a session that started just before local midnight in any timezone', () => {
+    const store = new SessionStore({ storagePath: tmpDir });
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const todayMs = today.getTime();
+
+    store.saveSession(makeSummary({ sessionId: 'before', startTime: todayMs - 30 * 60_000 }));
+    store.saveSession(makeSummary({ sessionId: 'after', startTime: todayMs + 30 * 60_000 }));
+
+    expect(store.loadTodaySessions().map((s) => s.sessionId)).toEqual(['after']);
   });
 
   it('loadSessionsOverlappingToday includes cross-midnight and endTime=0 sessions, excludes yesterday-only sessions', () => {
@@ -3827,7 +3883,13 @@ describe('SessionStore deserialization', () => {
       timeline: [
         { timestamp: 1100, toolName: 'Bash', createdPrNumber: '42', createdPrRepo: 'Acme/App' },
         { timestamp: 1200, toolName: 'Bash', createdPrNumber: '42', createdPrRepo: 'acme/app?x=1' },
-        { timestamp: 1300, toolName: 'Bash', createdPrNumber: '42', createdPrRepo: 'a/b/c' },
+        { timestamp: 1300, toolName: 'Bash', createdPrNumber: '42', createdPrRepo: 'a/b/c/d' },
+        {
+          timestamp: 1350,
+          toolName: 'Bash',
+          createdPrNumber: '42',
+          createdPrRepo: 'GHE.Example.com/Acme/App',
+        },
         { timestamp: 1400, toolName: 'Bash', createdPrNumber: '42', createdPrRepo: 7 },
       ],
     });
@@ -3838,6 +3900,7 @@ describe('SessionStore deserialization', () => {
       'acme/app',
       undefined,
       undefined,
+      'ghe.example.com/acme/app',
       undefined,
     ]);
   });
@@ -5516,6 +5579,30 @@ describe('combining a session split across files', () => {
     expect(store.loadSession(id)).toEqual(all[0]);
   });
 
+  // Fake only Date, leaving the timers fs and the test runner rely on real.
+  const withPinnedClock = (now: Date, run: () => void) => {
+    jest.useFakeTimers({
+      now,
+      doNotFake: [
+        'hrtime',
+        'nextTick',
+        'performance',
+        'queueMicrotask',
+        'setImmediate',
+        'clearImmediate',
+        'setInterval',
+        'clearInterval',
+        'setTimeout',
+        'clearTimeout',
+      ],
+    });
+    try {
+      run();
+    } finally {
+      jest.useRealTimers();
+    }
+  };
+
   describe('a load limited to a window', () => {
     const recent = (end: number) => ({ ...second(), startTime: end - HOUR, endTime: end });
     const setMtime = (date: string, ms: number) =>
@@ -5554,17 +5641,20 @@ describe('combining a session split across files', () => {
     });
 
     it('keeps the recent piece of a long session in today and week views', () => {
-      const store = new SessionStore({ storagePath: tmpDir });
-      const now = Date.now();
-      writeSessionFile({ ...first(), startTime: now - 720 * HOUR, endTime: now - 719 * HOUR });
-      const costByDayUsd = { [localDateKey(now)]: 2 };
-      writeSessionFile({ ...recent(now), timeline: [entry(now - 60_000)], costByDayUsd });
+      // Midday, so the recent piece's hour-long span cannot cross local midnight.
+      withPinnedClock(new Date(2026, 5, 15, 12), () => {
+        const store = new SessionStore({ storagePath: tmpDir });
+        const now = Date.now();
+        writeSessionFile({ ...first(), startTime: now - 720 * HOUR, endTime: now - 719 * HOUR });
+        const costByDayUsd = { [localDateKey(now)]: 2 };
+        writeSessionFile({ ...recent(now), timeline: [entry(now - 60_000)], costByDayUsd });
 
-      expect(store.loadTodaySessions().map((s) => s.toolCallCount)).toEqual([1]);
-      expect(store.loadSessionsOverlappingToday().map((s) => s.toolCallCount)).toEqual([1]);
-      expect(computeHistoricalCosts(store, 'another-session', now).priorWeeklyCostUsd).toBeCloseTo(
-        2,
-      );
+        expect(store.loadTodaySessions().map((s) => s.toolCallCount)).toEqual([1]);
+        expect(store.loadSessionsOverlappingToday().map((s) => s.toolCallCount)).toEqual([1]);
+        expect(
+          computeHistoricalCosts(store, 'another-session', now).priorWeeklyCostUsd,
+        ).toBeCloseTo(2);
+      });
     });
   });
 

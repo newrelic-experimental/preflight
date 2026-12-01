@@ -433,7 +433,7 @@ Homelab forwarding (`homelabServerUrl`, see [homelab.md](./homelab.md)) is a sep
 
 Presets set only how long Preflight keeps its local session, weekly summary, and ledger files. They do not change data already sent to New Relic. They are defaults to start from, not compliance advice. Check the retention your own obligations require with your compliance or legal team.
 
-`preflight setup --retention <policy>` writes the preset without the prompt. The setup wizard also asks for it, and Enter keeps the current value.
+`preflight setup --retention <policy>` writes the preset without the prompt. The setup wizard also asks for it, and Enter keeps the current value. A preset picked in either place (flag or typed) removes a `retainSessionsDays` already in `config.json`, because the explicit preset is the newer choice. The wizard prints the removed value. Enter leaves `retainSessionsDays` in place, and it still takes precedence.
 
 To use a custom value, set `retainSessionsDays` to a positive integer in `config.json`, or export `NEW_RELIC_AI_RETAIN_SESSIONS_DAYS`. Set it to `null` to turn deletion off. Explicit day counts always win over a preset at the same level. Precedence, highest first:
 
@@ -525,6 +525,8 @@ Local-mode users get threshold alerting evaluated in-process, with no New Relic 
 **Alert log.** Every fire/clear is appended to `~/.newrelic-preflight/alerts/log.jsonl` (rotated at the configured retention size). The dashboard's "Recent alerts" panel reads this file.
 
 **Live reload.** Editing `rules.json` reloads the rule set within ~200ms — no server restart needed. One malformed rule is logged and skipped; the rest keeps evaluating.
+
+**Viewing rules.** The dashboard's Alerts view has a read-only Local Alert Rules panel listing each loaded rule with its threshold, severity, channels, and whether it is firing or disabled. It reads `GET /api/alerts/rules`, which answers 404 when local alerts are off. Rules are still edited in `rules.json`.
 
 **Configuration knobs** (under `alerts` in the config file or via env vars):
 

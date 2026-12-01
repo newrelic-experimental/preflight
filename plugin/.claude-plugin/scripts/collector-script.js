@@ -44,7 +44,9 @@ var OPERATORS = ";|&()<>`";
 var OPERATOR = charTable(OPERATORS);
 var SPECIAL = charTable(`	
 \v\f\r ${OPERATORS}"'\\$`);
+var QUOTING = charTable(`"'\\$`);
 var isSpace = (c) => c === 32 || c >= 9 && c <= 13;
+var isBlank = (c) => c === 32 || c === 9;
 var isOperator = (c) => c >= 0 && c < 128 && OPERATOR[c] === 1;
 var isBlankOrOperator = (c) => isSpace(c) || isOperator(c);
 function cutAtWord(text, end) {
@@ -81,7 +83,13 @@ function unitAt(text, i, context) {
 function unitLength(text, i, context) {
   return context === "double" && text.charCodeAt(i) === BACKSLASH && i + 1 < text.length ? 2 : 1;
 }
+var OUTLASTED = -1;
+var UNCLOSED = -2;
 function readValue(text, from, context, inside = "none") {
+  const end = readParts(text, from, context, inside);
+  return end < 0 ? bareWord(text, from, context) : end;
+}
+function readParts(text, from, context, inside) {
   let i = from;
   let part = inside;
   let opened = from - 1;
@@ -94,7 +102,8 @@ function readValue(text, from, context, inside = "none") {
     }
     const c = unitAt(text, i, context);
     if (part !== "none") {
-      if (c === EOF || c === CLOSE) return bareWord(text, from, context);
+      if (c === CLOSE) return OUTLASTED;
+      if (c === EOF) return UNCLOSED;
       if (i - opened - 1 > MAX_QUOTED_PART) return plainPrefix(text, from);
     } else if (c === EOF || c === CLOSE || isBlankOrOperator(c)) {
       return i;
@@ -131,15 +140,34 @@ function bareWord(text, from, context) {
 }
 function valueEnd(text, from, quote) {
   let end = readValue(text, from, quote);
-  for (let run = quotedRun(text, end, quote); run > end; run = quotedRun(text, end, quote)) {
-    end = readValue(text, run, quote);
+  for (let close = reopenedClose(text, end, quote); close >= 0; ) {
+    end = readValue(text, close + 1, quote);
+    close = reopenedClose(text, end, quote);
   }
   return end;
 }
-function quotedRun(text, from, quote) {
-  const end = skipPlain(text, from + 1);
-  const run = quote !== "comment" && unitAt(text, from, quote) === CLOSE && text[end] === text[from];
-  return run ? end + 1 : from;
+function reopenedClose(text, at, quote) {
+  if (quote === "comment" || unitAt(text, at, quote) !== CLOSE) return -1;
+  return plainPartClose(text, at, 1);
+}
+function plainPartClose(text, at, width) {
+  const limit = at + width + MAX_QUOTED_PART;
+  const word = skipPlain(text, at + width);
+  let i = word;
+  while (isBlank(text.charCodeAt(i)) && text.charCodeAt(i + 1) !== HASH) {
+    i = skipPlain(text, i + 1);
+  }
+  const closes = text.slice(i, i + width) === text.slice(at, at + width);
+  return closes && (i === word || i <= limit) ? i : -1;
+}
+function plainTail(text, from, quote) {
+  for (let end = skipPlain(text, from); ; ) {
+    const c = text.charCodeAt(end);
+    const width = quote === "double" && c === BACKSLASH && text.charCodeAt(end + 1) === DOUBLE_QUOTE ? 2 : c === SINGLE_QUOTE || c === DOUBLE_QUOTE ? 1 : 0;
+    const close = width === 0 ? -1 : plainPartClose(text, end, width);
+    if (close < 0) return end;
+    end = skipPlain(text, close + width);
+  }
 }
 function plainPrefix(text, from) {
   let i = skipPlain(text, from);
@@ -190,16 +218,81 @@ function pushValue(spans, spanStart, from, end) {
   if (end > from) spans.push(spanStart, end);
   return end;
 }
+function hideValue(text, quote, spans, start, word, end) {
+  let i = Math.max(start, word);
+  while (i < end && QUOTING[text.charCodeAt(i)] !== 1) i++;
+  if (i === end || !outlastsQuote(text, word, end, quote))
+    return pushValue(spans, start, word, end);
+  for (; i < end; i++) {
+    if (QUOTING[text.charCodeAt(i)] !== 1) continue;
+    pushValue(spans, start, start, i);
+    start = i + 1;
+  }
+  return pushValue(spans, start, start, end);
+}
+function outlastsQuote(text, from, end, quote) {
+  if (quote === "none" || quote === "comment") return false;
+  for (let i = from; ; ) {
+    const partsEnd = readParts(text, i, quote, "none");
+    if (partsEnd < 0) return partsEnd === OUTLASTED;
+    const close = reopenedClose(text, partsEnd, quote);
+    if (close < 0 || close >= end) return false;
+    i = close + 1;
+  }
+}
+var QUOTE = String.raw`\\"|"|'`;
+var KEY_HEADER = String.raw`(?:x-)?(?:api-?key|auth-token|access-token)`;
+var AUTH_HEADER = String.raw`(?:proxy-)?authorization`;
+var CREDENTIAL_HEADER = String.raw`(?:${KEY_HEADER}(?:[ \t]{0,4}:[ \t]{0,4}|[ \t]{1,4})|${AUTH_HEADER}[ \t]{0,4}:[ \t]{0,4}basic[ \t]{1,4})`;
 var HEADER = new RegExp(
-  String.raw`((?:-H|--header)(?:[\s=]|${CONTINUATION}){1,8}(\\"|"|')?)(?:(?:x-)?(?:api-?key|auth-token|access-token)(?:[ \t]{0,4}:[ \t]{0,4}|[ \t]{1,4})|authorization[ \t]{0,4}:[ \t]{0,4}basic[ \t]{1,4})`,
+  String.raw`((?:-H|--(?:proxy-)?header)(?:[\s=]|${CONTINUATION}){0,8}(${QUOTE})?)${CREDENTIAL_HEADER}`,
   "gi"
 );
+var CURL_HEADER = new RegExp(
+  String.raw`((?:${CONTINUATION})*(${QUOTE})?)${CREDENTIAL_HEADER}`,
+  "iy"
+);
+var UNESCAPED_QUOTE = String.raw`(?:(?<!\\)(${QUOTE}))`;
+var HEADER_WORD = new RegExp(
+  String.raw`:(?<=${UNESCAPED_QUOTE}?(?:${KEY_HEADER}|${AUTH_HEADER}):)(${QUOTE})?(?:(?<=${KEY_HEADER}:(?:${QUOTE})?)|[ \t]{0,4}basic[ \t]{1,4})`,
+  "gi"
+);
+var quoteOpenedBy = (opener, quote) => {
+  if (opener === "'") return "single";
+  return opener === '"' || opener === '\\"' && quote === "double" ? "double" : "none";
+};
+var closesQuote = (text, end, outside, inside) => inside !== "none" && unitAt(text, end, outside) === (inside === "double" ? DOUBLE_QUOTE : SINGLE_QUOTE);
+function pushGlued(text, spans, close, outside) {
+  const next = close + unitLength(text, close, outside);
+  return pushValue(spans, next, next, plainTail(text, next, outside));
+}
 var headerValue = (text, match, quote, spans) => {
+  const start = match.index + match[1].length;
   const from = match.index + match[0].length;
-  const opener = match[2];
-  const double = opener === '"' || opener === '\\"' && quote === "double";
-  const end = readValue(text, from, quote, opener === "'" ? "single" : double ? "double" : "none");
-  return pushValue(spans, match.index + match[1].length, from, end);
+  const inside = quoteOpenedBy(match[2], quote);
+  const close = reopenedClose(text, start - (match[2]?.length ?? 0), quote);
+  const end = close >= 0 ? close : readValue(text, from, quote, inside);
+  if (inside === "none") hideValue(text, quote, spans, start, from, end);
+  else pushValue(spans, start, from, end);
+  return close >= 0 || closesQuote(text, end, quote, inside) ? pushGlued(text, spans, end, quote) : end;
+};
+var headerWordValue = (text, match, quote, spans) => {
+  const after = match[2];
+  const from = match.index + match[0].length;
+  const start = match.index + 1 + (after?.length ?? 0);
+  const close = after !== void 0 ? reopenedClose(text, match.index + 1, quote) : match[1] !== void 0 ? reopenedClose(
+    text,
+    text.lastIndexOf(match[1], match.index),
+    quoteOpenedBy(match[1], quote)
+  ) : -1;
+  const before = quote === "none" ? void 0 : match[1];
+  const beforeOpensQuote = quoteOpenedBy(before, "none") === (quote === "ansi" ? "single" : quote);
+  const outside = after !== void 0 ? quote : before === void 0 ? quoteOpenedBy(match[1], quote) : beforeOpensQuote ? "none" : quote;
+  const inside = quoteOpenedBy(after ?? before, outside);
+  if (close < 0 && inside === "none") return from;
+  const end = close >= 0 ? close : readValue(text, from, outside, inside);
+  pushValue(spans, start, from, end);
+  return close >= 0 || closesQuote(text, end, outside, inside) ? pushGlued(text, spans, end, outside) : end;
 };
 var NAME = /(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSPHRASE|PRIVATE_KEY)(?![a-z])\s*[=:]\s*/gi;
 var FLAG = new RegExp(
@@ -208,9 +301,8 @@ var FLAG = new RegExp(
 );
 var wordValue = (text, match, quote, spans) => {
   const from = match.index + match[0].length;
-  return pushValue(spans, match.index, from, valueEnd(text, from, quote));
+  return hideValue(text, quote, spans, match.index, from, valueEnd(text, from, quote));
 };
-var QUOTING = charTable(`"'\\$`);
 var nameValue = (text, match, quote, spans) => {
   let [start, floor] = [match.index, match.index + match[0].length];
   let end = valueEnd(text, floor, quote);
@@ -218,18 +310,24 @@ var nameValue = (text, match, quote, spans) => {
   for (; i < text.length && !isBlankOrOperator(text.charCodeAt(i)); i++) {
     if (QUOTING[text.charCodeAt(i)] !== 1) end = i + 1;
     else {
-      pushValue(spans, start, floor, end);
+      hideValue(text, quote, spans, start, floor, end);
       start = end = floor = i + 1;
     }
   }
-  pushValue(spans, start, floor, end);
+  hideValue(text, quote, spans, start, floor, end);
   return i;
 };
 var MYSQL = /(?:mysql(?:dump|admin)?|mariadb)\b/g;
 var ESCAPED_P = new RegExp(String.raw`(?<=${AFTER_ESCAPE})-p`, "y");
 var PORT_MAPPING = /[\d.]+:\d/y;
 var REDIRECT = /&>>?|[<>][<>&|]*/y;
-var ONLY_CONTINUATION = new RegExp(String.raw`^${CONTINUATION}$`);
+var CONTINUATION_AT = new RegExp(CONTINUATION, "y");
+var CONTINUATION_END = new RegExp(String.raw`(?:${CONTINUATION})$`);
+function continuationBefore(text, from, end) {
+  const last = text.charCodeAt(end - 1);
+  if (last !== LF && last !== 110) return 0;
+  return CONTINUATION_END.exec(text.slice(Math.max(from, end - 4), end))?.[0].length ?? 0;
+}
 var WORD_START = new RegExp(String.raw`(?<!\w)|(?<=${AFTER_ESCAPE})`, "y");
 function startsWord(text, index) {
   WORD_START.lastIndex = index;
@@ -239,8 +337,14 @@ function commandWords(text, match, quote, visit) {
   let i = match.index + match[0].length;
   if (!startsWord(text, match.index)) return i;
   for (; ; ) {
-    while (isSpace(unitAt(text, i, quote)) && text.charCodeAt(i) !== LF) {
+    CONTINUATION_AT.lastIndex = i;
+    if (text.charCodeAt(i) === BACKSLASH && CONTINUATION_AT.test(text)) {
+      i = CONTINUATION_AT.lastIndex;
+      continue;
+    }
+    if (isSpace(unitAt(text, i, quote)) && text.charCodeAt(i) !== LF) {
       i += unitLength(text, i, quote);
+      continue;
     }
     REDIRECT.lastIndex = i;
     if ("<>&".includes(text[i]) && REDIRECT.test(text)) {
@@ -249,13 +353,17 @@ function commandWords(text, match, quote, visit) {
     }
     const end = valueEnd(text, i, quote);
     if (end === i) return i;
-    if (!ONLY_CONTINUATION.test(text.slice(i, end))) visit(i, end);
+    let last = end;
+    for (let n = continuationBefore(text, i, last); n > 0; n = continuationBefore(text, i, last)) {
+      last -= n;
+    }
+    visit(i, last);
     i = end;
   }
 }
 var mysqlPasswords = (text, match, quote, spans) => commandWords(text, match, quote, (from, end) => {
   const flag = passwordFlag(text, from, end);
-  if (flag >= 0) spans.push(flag, end);
+  if (flag >= 0) hideValue(text, quote, spans, flag, from, end);
 });
 function passwordFlag(text, from, end) {
   for (let flag = from; flag + 2 < end; flag++) {
@@ -268,34 +376,86 @@ function passwordFlag(text, from, end) {
   return -1;
 }
 var CURL = /curl\b/g;
-var CURL_LONG_CREDENTIAL = /--(?:proxy-)?user(?:=|$)/y;
+var CURL_LONG_TAKES_VALUE = new Set(
+  `
+  --abstract-unix-socket --alt-svc --aws-sigv4 --cacert --capath --cert --cert-type --ciphers
+  --config --connect-timeout --connect-to --continue-at --cookie --cookie-jar --create-file-mode
+  --crlfile --curves --data --data-ascii --data-binary --data-raw --data-urlencode --delegation
+  --dns-interface --dns-ipv4-addr --dns-ipv6-addr --dns-servers --doh-url --dump-header --egd-file
+  --engine --etag-compare --etag-save --expect100-timeout --form --form-string --ftp-account
+  --ftp-alternative-to-user --ftp-method --ftp-port --ftp-ssl-ccc-mode --happy-eyeballs-timeout-ms
+  --haproxy-clientip --header --help --hostpubmd5 --hostpubsha256 --hsts --interface --ipfs-gateway
+  --json --keepalive-time --key --key-type --krb --libcurl --limit-rate --local-port
+  --login-options --mail-auth --mail-from --mail-rcpt --max-filesize --max-redirs --max-time
+  --netrc-file --noproxy --oauth2-bearer --output --output-dir --parallel-max --pass --pinnedpubkey
+  --preproxy --proto --proto-default --proto-redir --proxy --proxy1.0 --proxy-cacert
+  --proxy-capath --proxy-cert --proxy-cert-type --proxy-ciphers --proxy-crlfile --proxy-header
+  --proxy-key --proxy-key-type --proxy-pass --proxy-pinnedpubkey --proxy-service-name
+  --proxy-tls13-ciphers --proxy-tlsauthtype --proxy-tlspassword --proxy-tlsuser --proxy-user
+  --pubkey --quote --random-file --range --rate --referer --request --request-target --resolve
+  --retry --retry-delay --retry-max-time --sasl-authzid --service-name --socks4 --socks4a --socks5
+  --socks5-gssapi-service --socks5-hostname --speed-limit --speed-time --stderr --telnet-option
+  --tftp-blksize --time-cond --tls-max --tls13-ciphers --tlsauthtype --tlspassword --tlsuser
+  --trace --trace-ascii --trace-config --unix-socket --upload-file --url --url-query --user
+  --user-agent --variable --write-out
+  `.trim().split(/\s+/)
+);
+var CURL_LONG_CREDENTIAL = /* @__PURE__ */ new Set([
+  "--cookie",
+  "--oauth2-bearer",
+  "--pass",
+  "--proxy-pass",
+  "--proxy-tlspassword",
+  "--proxy-user",
+  "--tlspassword",
+  "--user"
+]);
 var CURL_TAKES_VALUE = charTable("AbcCdDeEFHKmoPQrtTuUwxXyYz");
-var CURL_CREDENTIAL = charTable("tuU");
+var CURL_CREDENTIAL = charTable("btuU");
 var ONLY_QUOTES = /^(?:\\*["'])*$/;
+function curlLongName(word) {
+  const equals = word.indexOf("=");
+  return (equals < 0 ? word : word.slice(0, equals)).replace(/["'\\]/g, "");
+}
+var CURL_SHORT_HEADER = "H".charCodeAt(0);
+var curlShortValue = (c) => {
+  if (c === CURL_SHORT_HEADER) return "header";
+  return CURL_CREDENTIAL[c] === 1 ? "credential" : "other";
+};
+function redactCurlValue(text, quote, spans, kind, start, from, end) {
+  if (kind === "credential") hideValue(text, quote, spans, start, from, end);
+  if (kind !== "header") return;
+  CURL_HEADER.lastIndex = from;
+  const header = CURL_HEADER.exec(text);
+  if (header !== null) headerValue(text, header, quote, spans);
+}
 var curlCredentials = (text, match, quote, spans) => {
   let pending;
   return commandWords(text, match, quote, (from, end) => {
     if (pending !== void 0) {
-      if (pending.credential) spans.push(pending.start, end);
+      redactCurlValue(text, quote, spans, pending.kind, pending.start, from, end);
       pending = void 0;
       return;
     }
     const word = text.slice(from, end);
-    CURL_LONG_CREDENTIAL.lastIndex = 0;
-    if (CURL_LONG_CREDENTIAL.test(word)) {
-      if (word.includes("=")) spans.push(from, end);
-      else pending = { start: from, credential: true };
+    const name = curlLongName(word);
+    if (name.startsWith("--")) {
+      const credential = CURL_LONG_CREDENTIAL.has(name);
+      if (word.includes("=")) {
+        if (credential) hideValue(text, quote, spans, from, from, end);
+      } else if (credential || CURL_LONG_TAKES_VALUE.has(name)) {
+        pending = { start: from, kind: credential ? "credential" : "other" };
+      }
       return;
     }
-    if (word[0] !== "-" || word[1] === "-") return;
+    if (word[0] !== "-") return;
     for (let k = 1; k < word.length; k++) {
       const c = word.charCodeAt(k);
       if (c >= 128 || CURL_TAKES_VALUE[c] !== 1) continue;
       const start = k === 1 ? from : from + k;
-      const credential = CURL_CREDENTIAL[c] === 1;
-      if (!ONLY_QUOTES.test(word.slice(k + 1))) {
-        if (credential) spans.push(start, end);
-      } else pending = { start, credential };
+      const kind = curlShortValue(c);
+      if (ONLY_QUOTES.test(word.slice(k + 1))) pending = { start, kind };
+      else redactCurlValue(text, quote, spans, kind, start, from + k + 1, end);
       return;
     }
   });
@@ -306,10 +466,11 @@ var passwordValue = ({ flags, joined, wrapperOptions }) => (text, match, quote, 
   let wrapped = false;
   return commandWords(text, match, quote, (from, end) => {
     const word = text.slice(from, end);
-    if (pending >= 0 && word[0] !== "-") spans.push(pending, end);
+    if (pending >= 0 && word[0] !== "-") hideValue(text, quote, spans, pending, from, end);
     else if (wrapped || skipNext) skipNext = false;
     else if (flags.includes(word)) pending = from;
-    else if (joined && flags.some((flag) => word.startsWith(flag))) spans.push(from, end);
+    else if (joined && flags.some((flag) => word.startsWith(flag)))
+      hideValue(text, quote, spans, from, from, end);
     else if (wrapperOptions !== void 0) {
       wrapped = word[0] !== "-";
       skipNext = wrapperOptions.includes(word);
@@ -319,6 +480,7 @@ var passwordValue = ({ flags, joined, wrapperOptions }) => (text, match, quote, 
 };
 var RULES = [
   { start: HEADER, redact: headerValue },
+  { start: HEADER_WORD, redact: headerWordValue },
   { start: NAME, redact: nameValue },
   ...REDACTION_PATTERNS,
   { start: FLAG, redact: wordValue },
@@ -410,6 +572,7 @@ var CLAUDE_CODE_ENV_SIGNALS = [
 var HOOK_EVENT_TYPES = [
   "PreToolUse",
   "PostToolUse",
+  "PostToolUseFailure",
   "PermissionRequest",
   "PermissionDenied",
   "StopFailure"
@@ -417,6 +580,7 @@ var HOOK_EVENT_TYPES = [
 var HOOK_SUBCOMMANDS = {
   PreToolUse: "pre-tool",
   PostToolUse: "post-tool",
+  PostToolUseFailure: "post-tool-failure",
   PermissionRequest: "permission-request",
   PermissionDenied: "permission-denied",
   StopFailure: "stop-failure"
@@ -1196,8 +1360,18 @@ function classifyBash(command) {
 
 // src/metrics/pr-ref.ts
 var PR_REPO_RE = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
+var PR_HOST_RE = /^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$/;
+var GITHUB_HOST = "github.com";
 function parsePrRepo(value) {
-  return typeof value === "string" && PR_REPO_RE.test(value) ? value.toLowerCase() : void 0;
+  if (typeof value !== "string") return void 0;
+  const parts = value.split("/");
+  if (parts.length !== 2 && parts.length !== 3) return void 0;
+  const repo = parts.slice(-2).join("/");
+  if (!PR_REPO_RE.test(repo)) return void 0;
+  if (parts.length === 2) return repo.toLowerCase();
+  const host = parts[0].toLowerCase();
+  if (!PR_HOST_RE.test(host)) return void 0;
+  return host === GITHUB_HOST ? repo.toLowerCase() : `${host}/${repo.toLowerCase()}`;
 }
 
 // src/hooks/minted-tool-use-ids.ts
@@ -1713,7 +1887,7 @@ function extractInputMeta(toolName, input) {
   }
   return Object.keys(meta).length > 0 ? meta : void 0;
 }
-var PR_URL_RE = /https?:\/\/[^\s"'/]+\/([^\s"'/]+)\/([^\s"'/]+)\/pull\/(\d{1,9})\b/g;
+var PR_URL_RE = /https?:\/\/([^\s"'/]+)\/([^\s"'/]+)\/([^\s"'/]+)\/pull\/(\d{1,9})\b/g;
 var GH_PR_CREATE_RE = /(?:^|[\s;&|(])gh\s+pr\s+create\b/;
 function findCreatedPr(output) {
   const texts = [];
@@ -1724,9 +1898,10 @@ function findCreatedPr(output) {
   }
   const prs = /* @__PURE__ */ new Map();
   for (const text of texts) {
-    for (const [, owner, repo, createdPrNumber] of text.matchAll(PR_URL_RE)) {
-      const createdPrRepo = parsePrRepo(`${owner}/${repo}`);
-      prs.set(`${owner}/${repo}#${createdPrNumber}`.toLowerCase(), {
+    for (const [, hostPort, owner, repo, createdPrNumber] of text.matchAll(PR_URL_RE)) {
+      const host = hostPort.replace(/:\d+$/, "");
+      const createdPrRepo = parsePrRepo(`${host}/${owner}/${repo}`);
+      prs.set(`${host}/${owner}/${repo}#${createdPrNumber}`.toLowerCase(), {
         createdPrNumber,
         ...createdPrRepo !== void 0 && { createdPrRepo }
       });
