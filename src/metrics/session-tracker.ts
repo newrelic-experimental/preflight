@@ -8,7 +8,7 @@
 
 import { basename } from 'node:path';
 import type { MetricAggregator } from '../core/index.js';
-import type { ToolCallRecord } from '../storage/types.js';
+import { isAwaitingLatePost, type ToolCallRecord } from '../storage/types.js';
 import {
   DEGENERATE_NAMES,
   shouldReplaceSessionName,
@@ -87,13 +87,6 @@ const MAX_TIMELINE_ENTRIES = 10_000;
 /** A call's key among the counted ones. A tool use id is only promised unique within its session. */
 function countedKey(sessionId: string, toolUseId: string): string {
   return `${sessionId}\u0000${toolUseId}`;
-}
-
-const AMENDABLE_ERROR_TYPES = new Set(['timeout', 'rejected']);
-
-/** A record for a pre that has seen no post yet, which a late post could still amend or count. */
-function isAwaitingLatePost(record: Pick<ToolCallRecord, 'errorType'>): boolean {
-  return record.errorType !== undefined && AMENDABLE_ERROR_TYPES.has(record.errorType);
 }
 
 function addCount<K>(counts: Map<K, number>, key: K, delta: number): void {

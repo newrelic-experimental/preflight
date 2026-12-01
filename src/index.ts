@@ -2965,7 +2965,6 @@ async function main(): Promise<void> {
         if (kind !== 'saved') return kind;
         if (firstSave) rememberFirstSave(sessionId, previous, 'rollup');
         localSessionAggregator.markSaved(sessionId);
-        eventProcessor?.persistCountedIdsOfSavedSessions([sessionId]);
         return 'saved';
       } catch (err) {
         logger.warn('Failed to save observed session', { sessionId, error: String(err) });

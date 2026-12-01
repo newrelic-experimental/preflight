@@ -2300,12 +2300,27 @@ describe('stdio integration', () => {
       return atSwap;
     };
 
-    it("counts another session's call once when a second process drains its post after the swap", async () => {
+    const savedOutcome = (storage: string) => {
+      const timeline = (savedField(storage, 'other-real-session', 'timeline') ?? []) as Array<{
+        toolUseId?: string;
+        success: boolean;
+        errorType?: string;
+      }>;
+      const call = timeline.find((entry) => entry.toolUseId === 'toolu_x');
+      return {
+        rate: savedField(storage, 'other-real-session', 'toolSuccessRate'),
+        success: call?.success,
+        errorType: call?.errorType,
+      };
+    };
+
+    it("counts another session's call once, as its post ended it, when a second process drains the post after the swap", async () => {
       const storage = makeStorage();
       await splitCallAcrossSwap(storage);
 
       expect(savedCalls(storage, 'other-real-session')).toBe(1);
       expect(savedCalls(storage, 'own-real-session') ?? 0).toBe(0);
+      expect(savedOutcome(storage)).toEqual({ rate: 1, success: true, errorType: undefined });
     }, 30000);
 
     const saveCalls = async (storage: string, id: string, count: number): Promise<void> => {
@@ -2325,12 +2340,25 @@ describe('stdio integration', () => {
       expect(savedCalls(storage, 'other-real-session')).toBe(5);
     }, 30000);
 
-    it("counts another session's call in flight once when that session has a file", async () => {
+    it("counts another session's call in flight once, as its post ended it, when that session has a file", async () => {
       const storage = makeStorage();
       await saveCalls(storage, 'other-real-session', 3);
 
       expect(await splitCallAcrossSwap(storage)).toBe(4);
       expect(savedCalls(storage, 'other-real-session')).toBe(4);
+      expect(savedOutcome(storage)).toEqual({ rate: 1, success: true, errorType: undefined });
+    }, 30000);
+
+    it("counts another session's call in flight at the swap once, as a timeout, when no post ever comes", async () => {
+      const storage = makeStorage();
+      await saveCalls(storage, 'other-real-session', 3);
+      const adopted = await startEngine(storage);
+      writeHook(storage, 'other-real-session', 'pre', 'toolu_x');
+      await waitFor(drained(storage, 'other-real-session'));
+      await adoptAndStop(storage, adopted, 'own-real-session');
+
+      expect(savedCalls(storage, 'other-real-session')).toBe(4);
+      expect(savedOutcome(storage)).toEqual({ rate: 0.75, success: false, errorType: 'timeout' });
     }, 30000);
 
     it('counts once a call that another process saved and marked counted after this one drained its post', async () => {
@@ -7634,25 +7662,11 @@ describe('NrIngestManager tier wiring', () => {
 });
 
 describe('--local persisting the sessions it drains', () => {
-  it('marks a call counted only for the sessions it could save', async () => {
+  it('saves how a call ended when a later process drains the post of a pre it timed out', async () => {
     const { spawn } = await import('node:child_process');
-    const storage = mkdtempSync(join(tmpdir(), 'nr-local-counted-'));
-    const sessions = resolve(storage, 'sessions');
-    const ts = Date.now() - 2 * 60 * 60 * 1000;
-    const date = new Date(ts).toISOString().slice(0, 10);
-    for (const sessionId of ['saved-session', 'unsaved-session']) {
-      writeFileSync(
-        resolve(storage, `buffer-${sessionId}.jsonl`),
-        JSON.stringify({
-          mode: 'pre',
-          tool: 'Read',
-          timestamp: ts,
-          sessionId,
-          toolUseId: `toolu_${sessionId}`,
-        }) + '\n',
-      );
-    }
-    mkdirSync(resolve(sessions, `${date}_unsaved-session.json`), { recursive: true });
+    const storage = mkdtempSync(join(tmpdir(), 'nr-local-split-'));
+    const buffer = resolve(storage, 'buffer-split-session.jsonl');
+    const call = { tool: 'Read', timestamp: Date.now(), sessionId: 'split-session' };
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       NEW_RELIC_AI_MCP_STORAGE_PATH: storage,
@@ -7660,33 +7674,44 @@ describe('--local persisting the sessions it drains', () => {
       NR_AI_ALERTS_ENABLED: 'false',
       NR_AI_MODE: 'local',
     };
-    const child = spawn(
-      process.execPath,
-      [resolve(__dirname, '..', 'dist', 'index.js'), '--local'],
-      {
-        env,
-        stdio: ['ignore', 'ignore', 'ignore'],
-      },
-    );
-    try {
-      for (let i = 0; i < 80 && readdirSync(storage).some((f) => f.startsWith('buffer-')); i++) {
-        await new Promise((r) => setTimeout(r, 250));
+    const drainInOwnProcess = async (line: Record<string, unknown>) => {
+      appendToHookBuffer(
+        buffer,
+        JSON.stringify({ ...call, toolUseId: 'toolu_split', ...line }) + '\n',
+      );
+      const child = spawn(
+        process.execPath,
+        [resolve(__dirname, '..', 'dist', 'index.js'), '--local'],
+        {
+          env,
+          stdio: ['ignore', 'ignore', 'ignore'],
+        },
+      );
+      try {
+        for (let i = 0; i < 80 && existsSync(buffer); i++)
+          await new Promise((r) => setTimeout(r, 250));
+        const exited = new Promise((r) => child.once('exit', r));
+        child.kill('SIGTERM');
+        await exited;
+      } finally {
+        child.kill('SIGKILL');
       }
-      const exited = new Promise((r) => child.once('exit', r));
-      child.kill('SIGTERM');
-      await exited;
-      const counted = resolve(storage, 'counted');
-      expect(
-        readdirSync(counted).map((f) => [
-          f.split('.')[0],
-          readFileSync(resolve(counted, f), 'utf-8'),
-        ]),
-      ).toEqual([['saved-session', '["toolu_saved-session"]']]);
+    };
+    try {
+      await drainInOwnProcess({ mode: 'pre' });
+      await drainInOwnProcess({ mode: 'post', success: true });
+
+      const sessions = resolve(storage, 'sessions');
+      const name = readdirSync(sessions).find((f) => f.endsWith('_split-session.json'))!;
+      const saved = JSON.parse(readFileSync(resolve(sessions, name), 'utf-8'));
+      expect(saved).toMatchObject({ toolCallCount: 1, toolSuccessRate: 1 });
+      expect(saved.timeline).toEqual([
+        expect.objectContaining({ toolUseId: 'toolu_split', success: true }),
+      ]);
     } finally {
-      child.kill('SIGKILL');
       rmSync(storage, { recursive: true, force: true });
     }
-  }, 30000);
+  }, 40000);
 
   it('feeds its trackers every session it drains, since it owns none', async () => {
     const { spawn } = await import('node:child_process');
