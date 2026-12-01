@@ -1073,6 +1073,47 @@ export function workUnitToNrEvent(
   return event;
 }
 
+/**
+ * One `AiSkillRunSummary` row per closed skill run: how the run went (failed
+ * calls, retry alerts, anti-patterns). Cost, tokens and duration stay on the
+ * run's `AiWorkUnit` row, and `skill_run_id` joins the two.
+ */
+export function skillRunSummaryToNrEvent(
+  run: ClosedSkillRun,
+  attrs: {
+    developer: string;
+    appName: string;
+    sessionId?: string | null;
+    teamId?: string | null;
+    projectId?: string | null;
+    orgId?: string | null;
+  },
+): NrEventData {
+  const event: NrEventData = {
+    eventType: 'AiSkillRunSummary',
+    event_version: 1,
+    timestamp: run.endedAt,
+    ...skillRunAttributes(run.stamp),
+    started_at: run.startedAt,
+    tool_call_count: run.toolCallCount,
+    error_count: run.errorCount,
+    retry_alert_count: run.retryAlertCount,
+    anti_pattern_count: run.antiPatternCount,
+    developer: attrs.developer,
+    app_name: attrs.appName,
+    platform: run.platform ?? 'claude-code',
+  };
+
+  attachTeamAttribution(event, attrs);
+  if (attrs.sessionId != null) event.session_id = attrs.sessionId;
+  if (run.agentId !== undefined) {
+    event.agent_id = run.agentId;
+    if (attrs.sessionId != null) event.parent_session_id = attrs.sessionId;
+  }
+
+  return event;
+}
+
 // ---------------------------------------------------------------------------
 // Retry classification
 // ---------------------------------------------------------------------------
@@ -1760,6 +1801,18 @@ export class NrIngestManager {
       projectId: this.projectId,
       orgId: this.orgId,
       companionMode: this.companionMode,
+    });
+    this.routeEvent(event);
+  }
+
+  ingestSkillRunSummary(run: ClosedSkillRun): void {
+    const event = skillRunSummaryToNrEvent(run, {
+      developer: this.developer,
+      appName: this.appName,
+      sessionId: run.sessionId ?? this.sessionTraceId,
+      teamId: this.teamId,
+      projectId: this.projectId,
+      orgId: this.orgId,
     });
     this.routeEvent(event);
   }

@@ -10,6 +10,7 @@ export interface SkillRunSink {
     context: { timestamp: number; sessionId: string | null; platform?: string },
   ): void;
   ingestWorkUnit(run: ClosedSkillRun): void;
+  ingestSkillRunSummary(run: ClosedSkillRun): void;
 }
 
 export interface SkillRunEmitterOptions {
@@ -44,11 +45,14 @@ export function createSkillRunEmitter(
   };
 }
 
-/** Builds the `SkillRunLedger` callback that sends each closed run as `AiWorkUnit`. */
+/** Builds the `SkillRunLedger` callback that sends each closed run as `AiWorkUnit` and `AiSkillRunSummary`. */
 export function createWorkUnitEmitter(
   options: SkillRunEmitterOptions,
 ): (run: ClosedSkillRun) => void {
   return (run) => {
-    if (isOwnRun(options, run.sessionId)) options.getSink()?.ingestWorkUnit(run);
+    if (!isOwnRun(options, run.sessionId)) return;
+    const sink = options.getSink();
+    sink?.ingestWorkUnit(run);
+    sink?.ingestSkillRunSummary(run);
   };
 }
