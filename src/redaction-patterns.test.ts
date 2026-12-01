@@ -554,6 +554,13 @@ describe('secret arguments', () => {
     expect(redactSensitive(row[0])).toBe(stored(row));
   });
 
+  it('reads the blanks after Bearer in linear time', () => {
+    const command = `echo "Bearer${' '.repeat(30)}token goes here, see docs"`;
+    const start = performance.now();
+    expect(redactSensitive(command)).toBe(command);
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
+
   describe('processHook()', () => {
     const env = { ...process.env };
     let dir = '';
