@@ -103,6 +103,7 @@ describe('LocalSessionAggregator', () => {
       saveAsWriter(store, summary!);
       saveAsWriter(new SessionStore({ storagePath: dir }), summary!);
       expect(store.loadSession(REAL_ID)?.timeline).toHaveLength(2);
+      expect(store.loadSession(REAL_ID)?.toolCallCount).toBe(2);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
