@@ -8,6 +8,7 @@ import { SessionTracker } from './session-tracker.js';
 import { buildCostTrackerSeed } from './cost-tracker-seed.js';
 import { buildSessionSummary, type FullSessionSummary } from '../storage/session-store.js';
 import { MetricAggregator } from '../core/index.js';
+import { decodeUsageLedger } from './usage-ledger.js';
 import type { ToolCallRecord } from '../storage/types.js';
 
 let stderrSpy: ReturnType<typeof jest.spyOn>;
@@ -696,8 +697,13 @@ describe('CostTracker', () => {
           },
         }),
       );
+      // The live call's stand-in comes from the current pricing table, so it wins.
       expect(tracker.getMetrics().estimatedByModel).toEqual({
-        'claude-opus-5-9': { calls: 4, tokens: 410, estimatedFrom: 'claude-opus-5' },
+        'claude-opus-5-9': {
+          calls: 4,
+          tokens: 410,
+          estimatedFrom: estimatedFromOf('claude-opus-5-9'),
+        },
       });
       tracker.reset('s');
       expect(tracker.getMetrics().estimatedByModel).toEqual({});
@@ -1989,6 +1995,20 @@ describe('byte-estimate ledger', () => {
     expect(Object.values(m.costByDayUsd).reduce((a, b) => a + b, 0)).toBeCloseTo(exact.totalUsd, 9);
   });
 
+  it('retires an estimate the drain records after the turn that replaces it', () => {
+    const tracker = new CostTracker();
+    const toolCallMs = Date.now() - 60_000;
+    // The tool call drained late: its estimate is recorded now, but the turn
+    // that read its result happened right after the call.
+    tracker.recordEstimatedTokens(4_000, 2_000, MODEL, toolCallMs);
+    const exact = tracker.recordTokenUsage(real, MODEL, {
+      ...REPLAY,
+      timestampMs: toolCallMs + 1_000,
+    });
+
+    expect(tracker.getMetrics().sessionTotalCostUsd).toBeCloseTo(exact.totalUsd, 9);
+  });
+
   it('keeps the estimate when no real report ever arrives', () => {
     const tracker = new CostTracker();
     const est = tracker.recordEstimatedTokens(4_000, 2_000, MODEL);
@@ -2384,7 +2404,7 @@ describe('getOwnMetrics()', () => {
     expect(tracker.getMetrics().firstActivityByDayMs).toEqual({});
   });
 
-  it('adds the session total in arrival order, not own plus seed on read', () => {
+  it('totals the seed and its own records, and keeps the seed out of its own share', () => {
     const tracker = new CostTracker();
     tracker.seedFromPersisted(
       makeSeed({ totalCostUsd: 0.1, parentCostUsd: 0.1, totalInputTokens: 1 }),
@@ -2393,8 +2413,8 @@ describe('getOwnMetrics()', () => {
     const first = tracker.recordTokenUsage(small, MODEL).totalUsd;
     const second = tracker.recordTokenUsage(small, MODEL).totalUsd;
 
-    expect(0.1 + first + second).not.toBe(0.1 + (first + second));
-    expect(tracker.getMetrics().sessionTotalCostUsd).toBe(0.1 + first + second);
+    expect(tracker.getMetrics().sessionTotalCostUsd).toBeCloseTo(0.1 + first + second, 12);
+    expect(tracker.getOwnMetrics().sessionTotalCostUsd).toBeCloseTo(first + second, 12);
   });
 
   it('forgets its own cost on reset', () => {
@@ -2403,6 +2423,48 @@ describe('getOwnMetrics()', () => {
     tracker.reset('sess-own');
     expect(tracker.getOwnMetrics().sessionTotalCostUsd).toBeNull();
     expect(tracker.getOwnMetrics().costByModel).toEqual({});
+  });
+});
+
+describe('CostTracker.getOwnUsageLedger()', () => {
+  const MODEL_ID = 'claude-sonnet-4-5-20250929';
+  const ownIds = (tracker: CostTracker): string[] => {
+    const persisted = tracker.getOwnUsageLedger();
+    return persisted ? decodeUsageLedger(persisted).entries.map((e) => e.id) : [];
+  };
+
+  it('holds only the calls this tracker recorded, not a seeded copy of the session', () => {
+    const seeded = new CostTracker();
+    seeded.recordUsage(makeUsage(), MODEL_ID, { usageId: 'msg_seeded' });
+    const tracker = new CostTracker();
+    tracker.seedFromPersisted({
+      ...makeSeed(),
+      ledger: decodeUsageLedger(seeded.getUsageLedger()!),
+    });
+    tracker.recordUsage(makeUsage(), MODEL_ID, { usageId: 'msg_own' });
+    // A call the seed already holds is not this tracker's to save again.
+    tracker.recordUsage(makeUsage(), MODEL_ID, { usageId: 'msg_seeded' });
+
+    expect(ownIds(tracker)).toEqual(['msg_own']);
+  });
+
+  it('leaves out the estimates markRetracted retired, and keeps later ones', () => {
+    jest.useFakeTimers();
+    try {
+      jest.setSystemTime(new Date(2026, 2, 1, 10));
+      const tracker = new CostTracker();
+      tracker.recordEstimatedTokens(4000, 1000, MODEL_ID);
+      jest.setSystemTime(new Date(2026, 2, 1, 10, 1));
+      tracker.markRetracted();
+      jest.setSystemTime(new Date(2026, 2, 1, 10, 2));
+      tracker.recordEstimatedTokens(4000, 1000, MODEL_ID);
+
+      expect(ownIds(tracker)).toHaveLength(1);
+      expect(tracker.getOwnMetrics().byteEstimates?.inputTokens).toBe(1000);
+      expect(tracker.getMetrics().byteEstimates?.inputTokens).toBe(1000);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });
 
