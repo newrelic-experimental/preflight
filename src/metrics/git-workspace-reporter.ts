@@ -221,17 +221,15 @@ export class GitWorkspaceReporter {
     const { scope, since, until, historical, historicalIdentities } = input;
 
     const liveRecords = this.store.query({ since, until });
-    // Dedup `historical` against what's already live, on the same
-    // (workspaceKey, recordId) identity ActivityStore's own dedup uses
-    // internally (a nested Map/Set there, a joined string here — same
-    // identity, different representation): a session started today can
-    // legitimately be replayed twice for the same window — once into this
-    // reporter's own live store at startup (via ingestRecords), and again
-    // here on every request that reads it back from SessionStore for a
-    // historical window — and naive concatenation double-counted every
-    // number for any such overlap.
-    const keyOf = (r: GitActivityRecord): string => r.workspaceKey + '|' + r.recordId;
-    const liveKeys = new Set(liveRecords.map(keyOf));
+    // Dedup `historical` against what's already live, by recordId: a session
+    // can be live or replayed into this reporter's store at startup (via
+    // ingestRecords), and again here on every request that reads it back
+    // from SessionStore, and naive concatenation double-counted every number
+    // for any such overlap. The workspaceKey is left out because it is
+    // resolved from disk when each copy is made: a worktree removed since the
+    // call, or a cwd outside any repo in a session saved under a repo, files
+    // the same call under another key.
+    const liveIds = new Set(liveRecords.map((r) => r.recordId));
     // `historical` is the caller's own replay of whole session timelines, not
     // a store query — nothing upstream of this bounds it to `[since, until)`.
     // A session that started inside the window but ran past `until` would
@@ -239,7 +237,7 @@ export class GitWorkspaceReporter {
     // "explicit time window" correctness this reporter exists to guarantee.
     const inWindow = (r: GitActivityRecord): boolean => r.timestamp >= since && r.timestamp < until;
     const dedupedHistorical = (historical ?? []).filter(
-      (r) => inWindow(r) && !liveKeys.has(keyOf(r)),
+      (r) => inWindow(r) && !liveIds.has(r.recordId),
     );
     const identities = new Map([...(historicalIdentities ?? []), ...this.knownWorkspacesRegistry]);
     adoptResolvedRepoKeys(identities);
@@ -406,15 +404,14 @@ function adoptResolvedRepoKeys(identities: Map<string, WorktreeIdentity>): void 
  * which repo it touched.
  *
  * Implementation: build one synthetic `ToolCallRecord` per timeline entry
- * (mirroring `GitEfficiencyTracker.replayTimeline()`'s own pattern) with a
- * synthetic `toolUseId` of `replay:<sessionId>:<index>`. `GitActivityRecorder`'s
- * `makeRecordId` prefers `toolUseId` when present, so every resulting record
- * gets a `recordId` starting with `replay:<sessionId>:<index>` (plus the same
- * kind-specific discriminator suffix the live path appends, e.g. `:git` or
- * `:edit` — needed because one entry can legitimately produce more than one
- * activity) with zero special-casing. That id is deterministic across replays
- * of the same session, which is what lets a destination store's own recordId
- * dedup make a repeated replay safe.
+ * (mirroring `GitEfficiencyTracker.replayTimeline()`'s own pattern) with the
+ * entry's saved `toolUseId`, or `replay:<sessionId>:<index>` for an entry saved
+ * without one. `GitActivityRecorder`'s `makeRecordId` prefers `toolUseId`, so a
+ * replayed record gets the same `recordId` the live call got (plus the same
+ * kind-specific discriminator suffix, e.g. `:git` or `:edit`, needed because
+ * one entry can produce more than one activity). That id is the same live,
+ * after a save and after a restart, which is what lets a destination store's
+ * recordId dedup count each call once.
  *
  * A private, throwaway `ActivityStore` + `GitActivityRecorder` pair captures
  * whatever the dispatch produces; this function just drains it back out.
@@ -434,7 +431,7 @@ export function replaySessionToActivityRecords(
 
   for (let index = 0; index < timeline.length; index++) {
     const entry = timeline[index];
-    const toolUseId = 'replay:' + session.sessionId + ':' + String(index);
+    const toolUseId = entry.toolUseId ?? 'replay:' + session.sessionId + ':' + String(index);
     const syntheticRecord: ToolCallRecord = {
       id: toolUseId,
       sessionId: session.sessionId,
