@@ -2641,12 +2641,12 @@ describe('collector-script', () => {
   describe('GitHub MCP pull request calls from Cursor and Windsurf hooks', () => {
     type Call = (tool: string, result: unknown) => Record<string, unknown>[];
     const args = { owner: 'acme', repo: 'widgets', pullNumber: 7 };
-    const toolResult = (text: string, isError?: true) => ({
+    const toolResult = (text: string, isError?: boolean) => ({
       content: [{ type: 'text', text }],
-      ...(isError && { isError }),
+      ...(isError !== undefined && { isError }),
     });
     const failed = (text: string) => JSON.stringify(toolResult(text, true));
-    const succeeded = (text: string) => JSON.stringify(toolResult(text));
+    const succeeded = (text: string, isError?: false) => JSON.stringify(toolResult(text, isError));
 
     const cursorCall: Call = (tool, result) => {
       const call = {
@@ -2691,7 +2691,7 @@ describe('collector-script', () => {
         ...call('create_pull_request', failed('422 Validation Failed')),
         ...call('merge_pull_request', failed('405 Pull Request is not mergeable')),
         ...call('create_pull_request', succeeded('https://github.com/acme/widgets/pull/8')),
-        ...call('merge_pull_request', succeeded('Pull request successfully merged')),
+        ...call('merge_pull_request', succeeded('Pull request successfully merged', false)),
       );
 
       expect(counts).toEqual({ created: 1, merged: 1 });

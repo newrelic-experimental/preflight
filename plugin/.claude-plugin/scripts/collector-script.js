@@ -656,6 +656,9 @@ function decodeObject(raw) {
   }
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value : void 0;
 }
+function isMcpErrorResult(result) {
+  return decodeObject(result)?.isError === true;
+}
 function parseSelfReport(args) {
   const fail = (reason) => ({ ok: false, reason });
   const a = decodeObject(args);
@@ -2201,7 +2204,7 @@ function processHook(raw, cliEvent) {
       mode: "post",
       tool: mcpTool,
       timestamp,
-      success: true,
+      success: !isMcpErrorResult(data.result_json),
       outputSize: sizeOf(data.result_json)
     };
     selfReportCall = {
@@ -2307,7 +2310,7 @@ function processHook(raw, cliEvent) {
       mode: "post",
       tool: mcpTool,
       timestamp,
-      success: true,
+      success: !isMcpErrorResult(toolInfo.mcp_result),
       outputSize: sizeOf(toolInfo.mcp_result)
     };
     selfReportCall = {
