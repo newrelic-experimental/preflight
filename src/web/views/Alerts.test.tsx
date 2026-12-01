@@ -25,6 +25,7 @@ function renderAlerts(initialSettings: {
   let settings = initialSettings;
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
     if (url === '/api/budget') return jsonResponse(DEFAULT_BUDGET);
+    if (url === '/api/alerts/rules') return jsonResponse({ rules: [] });
     if (url === '/api/settings' && (!init || init.method === undefined)) {
       return jsonResponse(settings);
     }
@@ -244,5 +245,11 @@ describe('Alerts view — digest preview', () => {
     expect(await screen.findByRole('dialog', { name: 'Digest preview' })).toBeTruthy();
     await screen.findByText(/Could not load the preview|Week /);
     expect(posts).toEqual([]);
+  });
+
+  it('shows the Local Alert Rules card', async () => {
+    renderAlerts(BASE_SETTINGS);
+    expect(await screen.findByText('Local Alert Rules')).toBeInTheDocument();
+    expect(await screen.findByText(/no rules are loaded/)).toBeInTheDocument();
   });
 });

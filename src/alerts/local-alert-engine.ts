@@ -45,6 +45,8 @@ export interface LocalAlertEngineOptions {
   readonly osNotificationsEnabled?: boolean;
 }
 
+export type LocalAlertRuleStatus = LocalAlertRule & { readonly firing: boolean };
+
 function isBudgetRule(
   rule: LocalAlertRule,
 ): rule is BudgetSessionRule | BudgetDailyRule | BudgetWeeklyRule {
@@ -544,6 +546,18 @@ export class LocalAlertEngine {
       this.state.set(ruleId, state);
     }
     return state;
+  }
+
+  /**
+   * Every loaded rule with whether it is firing now, for the dashboard. A
+   * disabled rule is never evaluated, so it never reports firing even when
+   * it was firing before it was disabled.
+   */
+  getRuleStatuses(): readonly LocalAlertRuleStatus[] {
+    return this.rules.map((rule) => ({
+      ...rule,
+      firing: rule.enabled && this.state.get(rule.id)?.status === 'firing',
+    }));
   }
 
   // For tests: read-only view of currently firing rules.

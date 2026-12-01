@@ -122,6 +122,9 @@ import {
   handleSendDigest,
   isDigestWebhookCommandConfigured,
 } from '../../tools/cross-session-tools.js';
+import type { LocalAlertRuleStatus } from '../../alerts/local-alert-engine.js';
+import type { LocalAlertRule } from '../../alerts/local-alert-rule.js';
+import { readRulesFile, validateRulesForSave, writeRulesFile } from '../../alerts/rules-file.js';
 import type { AlertEvent } from '../live-event-bus.js';
 import type {
   AgentCall,
@@ -602,6 +605,12 @@ export interface ApiHandlerDeps {
     computeTeamBaseline: () => { developerCount: number };
   };
   readonly alertLog?: { readRecent: (limit: number) => Promise<AlertEvent[]> };
+  readonly alertEngine?: {
+    getRuleStatuses: () => readonly LocalAlertRuleStatus[];
+    loadRules: (rules: readonly LocalAlertRule[]) => void;
+  };
+  /** The rules file the alert engine loads; routes edit it in place. */
+  readonly alertRulesPath?: string;
   readonly taskDetector?: {
     getCompletedTasks: () => readonly { toolCalls: readonly ToolCallRecord[] }[];
     getCurrentTask: () => { toolCalls: readonly ToolCallRecord[] } | null;
@@ -2953,6 +2962,66 @@ export function createApiHandler(
     }
   });
 
+  routes.set('GET /api/alerts/rules', (_req, res) => {
+    // 404 when the engine is not constructed (cloud-only mode or
+    // alerts.enabled=false), matching /api/alerts/recent.
+    if (!deps.alertEngine) {
+      res.writeHead(404, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'not_found' }));
+      return;
+    }
+    // `rules` is the list a save would rewrite: the file's own rules, so the
+    // editor never starts from an engine that has not picked up the file
+    // (no watcher, or one lost to a rename). Only `firing` comes from the
+    // engine. A file that is not valid JSON has no rules to offer, so the
+    // engine's list stands in, read-only.
+    const statuses = deps.alertEngine.getRuleStatuses();
+    const file = deps.alertRulesPath ? readRulesFile(deps.alertRulesPath) : undefined;
+    const firing = new Set(statuses.filter((r) => r.firing).map((r) => r.id));
+    jsonOk(res, {
+      rules:
+        file && !file.unparseable
+          ? file.rules.map((rule) => ({ ...rule, firing: rule.enabled && firing.has(rule.id) }))
+          : statuses,
+      file: file && {
+        revision: file.revision,
+        invalid: file.invalid,
+        unparseable: file.unparseable,
+      },
+    });
+  });
+
+  // Replaces the whole rule list. `revision` must match the file as it is
+  // now, so a hand edit made after the page loaded is never overwritten.
+  routes.set('POST /api/alerts/rules', async (req, res) => {
+    if (!deps.alertEngine) {
+      res.writeHead(404, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'not_found' }));
+      return;
+    }
+    if (!deps.alertRulesPath) return unavailable(res, 'alertRulesPath');
+    const fail = (status: number, payload: Record<string, unknown>): void => {
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(payload));
+    };
+    let body: { revision?: unknown; rules?: unknown };
+    try {
+      body = JSON.parse(await readBody(req)) as { revision?: unknown; rules?: unknown };
+    } catch {
+      return fail(400, { error: 'invalid_json' });
+    }
+    const { rules, errors } = validateRulesForSave(body.rules);
+    if (errors.length > 0) return fail(400, { error: 'validation_failed', errors });
+    const current = readRulesFile(deps.alertRulesPath);
+    if (current.unparseable || current.invalid.length > 0) {
+      return fail(409, { error: 'file_not_editable' });
+    }
+    if (body.revision !== current.revision) return fail(409, { error: 'stale_revision' });
+    const revision = writeRulesFile(deps.alertRulesPath, rules);
+    deps.alertEngine.loadRules(rules);
+    jsonOk(res, { ok: true, revision });
+  });
+
   routes.set('GET /api/quality-proxy', (_req, res) => {
     if (!deps.qualityProxyTracker) return unavailable(res, 'qualityProxyTracker');
     // Same own-live + persisted-today, excluding-sessions-already-held-live
@@ -3054,6 +3123,8 @@ export function createApiHandler(
       }) as unknown as readonly {
         sessionId: string;
         outcome?: string;
+        endTime?: number;
+        toolCallCount?: number;
         timeline?: readonly ReplayTimelineEntry[];
         repoName?: string | null;
       }[];
