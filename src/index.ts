@@ -2115,6 +2115,7 @@ async function main(): Promise<void> {
           collaborationProfiler,
           alertLog,
           alertEngine,
+          alertRulesPath: config.alerts.rulesPath,
           taskDetector,
           efficiencyScorer,
           qualityProxyTracker,
