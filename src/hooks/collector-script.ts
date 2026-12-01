@@ -26,6 +26,7 @@ import { UNATTRIBUTED_BREADCRUMB_WRITER } from '../platforms/types.js';
 import {
   claimReport,
   hookSelfReportLine,
+  isMcpErrorResult,
   releaseReport,
   SESSION_ID_RE,
   type HookReportCall,
@@ -1294,15 +1295,14 @@ function processHook(raw: string, cliEvent?: string): void {
       inputHash: hashInput(data.tool_input),
     };
   } else if (eventName === 'aftermcpexecution') {
-    // Same identity tool-name treatment and success-by-default convention as
-    // aftershellexecution above — no source confirms this event's exact
-    // success/output fields.
+    // result_json is the "JSON string of the tool response"
+    // (https://cursor.com/docs/agent/hooks), an MCP tool result that carries isError.
     const mcpTool = data.tool_name ?? 'unknown';
     event = {
       mode: 'post' as const,
       tool: mcpTool,
       timestamp,
-      success: true,
+      success: !isMcpErrorResult(data.result_json),
       outputSize: sizeOf(data.result_json),
     };
     // afterMCPExecution names the server from mcp.json (https://cursor.com/docs/agent/hooks).
@@ -1431,11 +1431,14 @@ function processHook(raw: string, cliEvent?: string): void {
   } else if (eventName === 'post_mcp_tool_use') {
     const toolInfo = getWindsurfToolInfo(data);
     const mcpTool = typeof toolInfo.mcp_tool_name === 'string' ? toolInfo.mcp_tool_name : 'unknown';
+    // Windsurf's docs leave mcp_result's shape open
+    // (https://docs.windsurf.com/de/windsurf/cascade/hooks), so only an MCP
+    // tool result with isError reads as a failure.
     event = {
       mode: 'post' as const,
       tool: mcpTool,
       timestamp,
-      success: true,
+      success: !isMcpErrorResult(toolInfo.mcp_result),
       outputSize: sizeOf(toolInfo.mcp_result),
     };
     // tool_info.mcp_server_name names the server (https://docs.windsurf.com/de/windsurf/cascade/hooks).
