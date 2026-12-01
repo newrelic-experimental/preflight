@@ -1321,6 +1321,122 @@ describe('LocalSessionAggregator first spend of a day against a saved file', () 
   );
 });
 
+describe('saved modelBreakdown against the saved usage ledger', () => {
+  const MODEL = 'claude-sonnet-4-5';
+  const OTHER_MODEL = 'claude-opus-4-5';
+  const AT = new Date().setHours(9, 0, 0, 0);
+
+  function writerSaw(
+    calls: ReadonlyArray<{ usageId: string; costUsd: number; model?: string; agentId?: string }>,
+    startAt = AT,
+  ): FullSessionSummary {
+    const agg = new LocalSessionAggregator();
+    for (const [i, call] of calls.entries()) {
+      agg.recordTokenUsage(REAL_ID, {
+        usageId: call.usageId,
+        costUsd: call.costUsd,
+        model: call.model ?? MODEL,
+        inputTokens: 100,
+        outputTokens: 10,
+        timestamp: startAt + i,
+        ...(call.agentId !== undefined && { agentId: call.agentId }),
+      });
+    }
+    const [summary] = summariesOf(agg) as unknown as FullSessionSummary[];
+    return summary!;
+  }
+
+  function breakdownTotals(s: FullSessionSummary): { requests: number; costUsd: number } {
+    const entries = Object.values(s.modelBreakdown);
+    return {
+      requests: entries.reduce((n, e) => n + e.requestCount, 0),
+      costUsd: entries.reduce((n, e) => n + e.totalCostUsd, 0),
+    };
+  }
+
+  it('sums to the saved total when a restart saw different calls of the same model', () => {
+    const before = writerSaw([
+      { usageId: 'msg_1', costUsd: 1 },
+      { usageId: 'msg_2', costUsd: 2 },
+    ]);
+    const afterRestart = writerSaw([{ usageId: 'msg_3', costUsd: 4 }]);
+    const merged = mergeSummaries(before, afterRestart);
+
+    expect(merged.estimatedCostUsd).toBe(7);
+    expect(breakdownTotals(merged).costUsd).toBeCloseTo(7);
+    expect(merged.modelBreakdown[MODEL]).toMatchObject({
+      requestCount: 3,
+      totalInputTokens: 300,
+      totalOutputTokens: 30,
+    });
+  });
+
+  it('counts a call both writers saw once', () => {
+    const before = writerSaw([
+      { usageId: 'msg_1', costUsd: 1 },
+      { usageId: 'msg_2', costUsd: 2 },
+    ]);
+    const afterTakeover = writerSaw([
+      { usageId: 'msg_2', costUsd: 2 },
+      { usageId: 'msg_3', costUsd: 4 },
+    ]);
+    const merged = mergeSummaries(before, afterTakeover);
+
+    expect(merged.estimatedCostUsd).toBe(7);
+    expect(merged.modelBreakdown[MODEL]).toMatchObject({ requestCount: 3, totalCostUsd: 7 });
+  });
+
+  it('keeps a model only one writer saw, and counts subagent calls', () => {
+    const before = writerSaw([{ usageId: 'msg_1', costUsd: 1 }]);
+    const afterRestart = writerSaw([
+      { usageId: 'msg_2', costUsd: 3, model: OTHER_MODEL, agentId: 'agent-1' },
+    ]);
+    const merged = mergeSummaries(before, afterRestart);
+
+    expect(Object.keys(merged.modelBreakdown).sort()).toEqual([OTHER_MODEL, MODEL].sort());
+    expect(breakdownTotals(merged)).toEqual({ requests: 2, costUsd: 4 });
+  });
+
+  it('keeps the requests a pre-ledger file counted and adds the restart on top', () => {
+    const { usageLedger: _dropped, ...preLedger } = writerSaw([
+      { usageId: 'msg_1', costUsd: 1 },
+      { usageId: 'msg_2', costUsd: 2 },
+    ]);
+    const afterRestart = writerSaw([{ usageId: 'msg_3', costUsd: 4 }], AT + 60_000);
+    const merged = mergeSummaries(preLedger as FullSessionSummary, afterRestart);
+
+    expect(merged.estimatedCostUsd).toBe(7);
+    expect(merged.modelBreakdown[MODEL]).toMatchObject({ requestCount: 3, totalCostUsd: 7 });
+  });
+
+  it('counts a call once when a pre-ledger file and a ledger writer both saw it', () => {
+    const { usageLedger: _dropped, ...preLedger } = writerSaw([
+      { usageId: 'msg_1', costUsd: 1 },
+      { usageId: 'msg_2', costUsd: 2 },
+    ]);
+    const afterTakeover = writerSaw(
+      [
+        { usageId: 'msg_2', costUsd: 2 },
+        { usageId: 'msg_3', costUsd: 4 },
+      ],
+      AT + 1,
+    );
+    const merged = mergeSummaries(preLedger as FullSessionSummary, afterTakeover);
+
+    expect(merged.estimatedCostUsd).toBe(7);
+    expect(merged.modelBreakdown[MODEL]).toMatchObject({ requestCount: 3, totalCostUsd: 7 });
+  });
+
+  it('is unchanged by merging the same save in twice', () => {
+    const save = writerSaw([
+      { usageId: 'msg_1', costUsd: 1 },
+      { usageId: 'msg_2', costUsd: 2 },
+    ]);
+    const merged = mergeSummaries(mergeSummaries(save, save), save);
+    expect(merged.modelBreakdown).toEqual(save.modelBreakdown);
+  });
+});
+
 describe('LocalSessionAggregator timeline cap', () => {
   it('keeps the most recent 10,000 timeline entries once the cap is exceeded', () => {
     const agg = new LocalSessionAggregator();
