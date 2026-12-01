@@ -74,6 +74,11 @@ const KEEPS_COMMAND: Row[] = [
     'Q7',
   ],
   ['curl -sHX-Api-Key:S3CRET9;rm -rf /tmp/x', 'X-Api-Key:S3CRET9'],
+  ['curl -H Authorization:\\ Basic\\ S3CRET9 x;rm -rf /tmp/x', 'Authorization:\\ Basic\\ S3CRET9'],
+  [
+    'curl -sSH Authorization:\\ Basic\\ S3CRET9 x;rm -rf /tmp/x',
+    'Authorization:\\ Basic\\ S3CRET9',
+  ],
   [`bash -c "docker login -p\\\n S3\\"CRET9"'" ; rm -rf /tmp/x'`, '-p\\\n S3', 'CRET9'],
   [`bash -c "docker login -p S3\\"CRET9"'" ; rm -rf /tmp/x'`, '-p S3', 'CRET9'],
   [`bash -c "docker login -pS3\\"CRET9"'" ; rm -rf /tmp/x'`, '-pS3', 'CRET9'],
@@ -288,6 +293,42 @@ const REDACTS: Row[] = [
   [JSON.stringify('curl x \\\n-HX-Api-Key:S3CRET9'), 'X-Api-Key:S3CRET9'],
   ['curl --header=X-Api-Key:S3CRET9 x', 'X-Api-Key:S3CRET9'],
   ['curl --proxy-header=Proxy-Authorization:Basic YQ== x', 'Proxy-Authorization:Basic YQ=='],
+  ['curl -H Authorization:Basic\\ S3CRET9 x', 'Authorization:Basic\\ S3CRET9'],
+  ['curl -H Authorization\\ :\\ Basic\\ S3CRET9 x', 'Authorization\\ :\\ Basic\\ S3CRET9'],
+  ['curl -H Authorization:\\\tBasic\\\tS3CRET9 x', 'Authorization:\\\tBasic\\\tS3CRET9'],
+  ['curl -H X-Api-Key\\ S3CRET9 x', 'X-Api-Key\\ S3CRET9'],
+  [
+    'wget --header=Proxy-Authorization:\\ Basic\\ S3CRET9 x',
+    'Proxy-Authorization:\\ Basic\\ S3CRET9',
+  ],
+  [
+    JSON.stringify('curl -H Authorization:\\ Basic\\ S3CRET9 x'),
+    'Authorization:\\\\ Basic\\\\ S3CRET9',
+  ],
+  [
+    JSON.stringify('curl -sSH Authorization:\\ Basic\\ S3CRET9 x'),
+    'Authorization:\\\\ Basic\\\\ S3CRET9',
+  ],
+  [
+    'bash -c "curl -H Authorization:\\\\ Basic\\\\ S3CRET9 x"',
+    'Authorization:\\\\ Basic\\\\ S3CRET9',
+  ],
+  [`bash -c 'curl -H Authorization:\\ Basic\\ S3CRET9 x'`, 'Authorization:\\ Basic\\ S3CRET9'],
+  ['curl -H "Authorization:"\\ Basic\\ S3CRET9 x', '\\ Basic\\ S3CRET9'],
+  [
+    'curl -H Authorization:\\ Bearer\\ S3CRET9abcdefghijklmnop x',
+    'Bearer\\ S3CRET9abcdefghijklmnop',
+  ],
+  [
+    JSON.stringify('curl -H Authorization:\\ Bearer\\ S3CRET9abcdefghijklmnop x'),
+    'Bearer\\\\ S3CRET9abcdefghijklmnop',
+  ],
+  [
+    'curl -H Authorization:\\\tBearer\\\t\\ S3CRET9abcdefghijklmnop x',
+    'Bearer\\\t\\ S3CRET9abcdefghijklmnop',
+  ],
+  ['curl -H Authorization:\\ Basic\\\\\\ x y'],
+  ['curl -H Authorization:\\ Bearer\\\\\\ abcdefghijklmnopqrstuvwx y'],
   ['sort -h api-key.txt'],
   ['du -Hs /tmp'],
   ['grep -H pattern file'],
@@ -561,6 +602,7 @@ describe('secret arguments', () => {
       ['http x Authorization:"Basic YQ=="', '{"command":"http x Authorization:\\"[REDACTED]\\""}'],
       ['curl -HX-Api-Key:S3CRET9 x', '{"command":"curl -H[REDACTED] x"}'],
       ['curl -sSH X-Api-Key:S3CRET9 x', '{"command":"curl -sSH [REDACTED] x"}'],
+      ['curl -H Authorization:\\ Basic\\ S3CRET9 x', '{"command":"curl -H [REDACTED] x"}'],
     ])('records the content of %j with its password redacted', (command, content) => {
       process.env.NEW_RELIC_AI_MCP_RECORD_CONTENT = 'true';
       expect(save(command).inputContent).toBe(content);
