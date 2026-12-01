@@ -428,7 +428,7 @@ export function LocalAlertRulesCard(): JSX.Element {
     <Card padding="md" className="mb-4">
       <SectionHeader
         title="Local Alert Rules"
-        subtitle="Rules Preflight is evaluating on this machine, stored in alerts/rules.json in your storage folder. Saved changes take effect immediately."
+        subtitle="The rules in alerts/rules.json in your storage folder, which Preflight evaluates on this machine. Saved changes take effect immediately."
       />
       {rulesQ.isLoading && <EmptyState icon="clock" variant="loading" title="Loading..." />}
       {rulesQ.isError && (

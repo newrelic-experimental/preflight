@@ -2970,11 +2970,19 @@ export function createApiHandler(
       res.end(JSON.stringify({ error: 'not_found' }));
       return;
     }
-    // `rules` is what the engine runs; `file` describes rules.json so the
-    // editor can tell whether a save would rewrite content it cannot show.
+    // `rules` is the list a save would rewrite: the file's own rules, so the
+    // editor never starts from an engine that has not picked up the file
+    // (no watcher, or one lost to a rename). Only `firing` comes from the
+    // engine. A file that is not valid JSON has no rules to offer, so the
+    // engine's list stands in, read-only.
+    const statuses = deps.alertEngine.getRuleStatuses();
     const file = deps.alertRulesPath ? readRulesFile(deps.alertRulesPath) : undefined;
+    const firing = new Set(statuses.filter((r) => r.firing).map((r) => r.id));
     jsonOk(res, {
-      rules: deps.alertEngine.getRuleStatuses(),
+      rules:
+        file && !file.unparseable
+          ? file.rules.map((rule) => ({ ...rule, firing: rule.enabled && firing.has(rule.id) }))
+          : statuses,
       file: file && {
         revision: file.revision,
         invalid: file.invalid,

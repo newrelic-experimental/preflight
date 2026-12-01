@@ -13,7 +13,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { loadMcpConfig } from '../../config.js';
 import { LocalAlertEngine } from '../../alerts/local-alert-engine.js';
-import { readRulesFile } from '../../alerts/rules-file.js';
+import { readRulesFile, validateRulesForSave } from '../../alerts/rules-file.js';
 import { WeeklySummaryGenerator, getIsoWeekId } from '../../storage/weekly-summary.js';
 import {
   ToolSelectionScorer,
@@ -3155,6 +3155,54 @@ describe('api-handler /api/alerts/rules', () => {
     expect(status).toBe(409);
     expect(json.error).toBe('file_not_editable');
     expect(fs.readFileSync(rulesPath, 'utf-8')).toBe('[ not json');
+  });
+
+  it('GET lists the rules in the file even when the engine never loaded them', async () => {
+    const rulesPath = makeRulesPath(
+      JSON.stringify([RULE, { ...RULE, id: 'hand-b', name: 'Hand B' }]),
+    );
+    const { handler } = makeHandler(rulesPath);
+    const { json } = await call(handler, 'GET');
+    expect((json.rules as Array<{ id: string }>).map((r) => r.id)).toEqual(['daily', 'hand-b']);
+  });
+
+  it('GET marks a file rule firing from the engine by id', async () => {
+    const rulesPath = makeRulesPath(JSON.stringify([RULE]));
+    const { engine, handler } = makeHandler(rulesPath);
+    engine.loadRules(readRulesFile(rulesPath).rules);
+    engine.evaluate(
+      {
+        cost: { sessionUsd: 0, todayUsd: 0, weekUsd: 0 },
+        budgetThresholds: [{ period: 'daily', thresholdPct: 80, spentUsd: 4, budgetUsd: 5 }],
+      } as unknown as Parameters<LocalAlertEngine['evaluate']>[0],
+      1700000000000,
+    );
+    const { json } = await call(handler, 'GET');
+    expect(json.rules).toMatchObject([{ id: 'daily', firing: true }]);
+  });
+
+  it('POST of the list GET returned keeps hand-written rules the engine never loaded', async () => {
+    const rulesPath = makeRulesPath(
+      JSON.stringify([RULE, { ...RULE, id: 'hand-b', name: 'Hand B' }]),
+    );
+    const { handler } = makeHandler(rulesPath);
+    const got = (await call(handler, 'GET')).json as {
+      rules: Array<Record<string, unknown>>;
+      file: { revision: string };
+    };
+    const rules = [...got.rules.map(({ firing: _firing, ...r }) => r), { ...RULE, id: 'added' }];
+    const { status } = await call(handler, 'POST', { revision: got.file.revision, rules });
+    expect(status).toBe(200);
+    expect(readRulesFile(rulesPath).rules.map((r) => r.id)).toEqual(['daily', 'hand-b', 'added']);
+  });
+
+  it('GET falls back to the engine rules when the file is not valid JSON', async () => {
+    const rulesPath = makeRulesPath('[ not json');
+    const { engine, handler } = makeHandler(rulesPath);
+    engine.loadRules(validateRulesForSave([RULE]).rules);
+    const { json } = await call(handler, 'GET');
+    expect(json.rules).toMatchObject([{ id: 'daily' }]);
+    expect(json.file).toMatchObject({ unparseable: true });
   });
 
   it('POST rejects an invalid rule with 400 and field errors, writing nothing', async () => {

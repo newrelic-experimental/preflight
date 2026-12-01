@@ -90,14 +90,26 @@ export function validateRulesForSave(input: unknown): {
  * Writes the rules in place and returns the new revision. The file is
  * rewritten rather than swapped in with a rename: the engine's `fs.watch` is
  * bound to the file's inode, so a rename would silently end live reload for
- * every later hand edit.
+ * every later hand edit. A write truncates first, so when it fails partway
+ * the old bytes are put back rather than leaving the file empty.
+ * `write` exists so a test can fail the write.
  */
-export function writeRulesFile(path: string, rules: readonly LocalAlertRule[]): string {
+export function writeRulesFile(
+  path: string,
+  rules: readonly LocalAlertRule[],
+  write: typeof writeFileSync = writeFileSync,
+): string {
   const dir = dirname(path);
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
   const target = existsSync(path) ? realpathSync(path) : path;
   const text = `${JSON.stringify(rules, null, 2)}\n`;
-  writeFileSync(target, text, { mode: 0o600 });
+  const previous = existsSync(target) ? readFileSync(target) : undefined;
+  try {
+    write(target, text, { mode: 0o600 });
+  } catch (err) {
+    if (previous) writeFileSync(target, previous);
+    throw err;
+  }
   // `mode` applies only when the write creates the file.
   chmodSync(target, 0o600);
   return hashOf(text);

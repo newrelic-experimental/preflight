@@ -92,6 +92,23 @@ describe('writeRulesFile', () => {
     expect(fs.statSync(file).ino).toBe(before);
   });
 
+  it('puts the old bytes back when the write fails after truncating the file', () => {
+    const file = path.join(makeDir(), 'rules.json');
+    const original = JSON.stringify([RULE]);
+    fs.writeFileSync(file, original);
+    const before = fs.statSync(file).ino;
+    // Truncates like a real write, then fails the way a full disk does.
+    const failingWrite = ((target: string) => {
+      fs.writeFileSync(target, '');
+      throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+    }) as unknown as typeof fs.writeFileSync;
+    expect(() =>
+      writeRulesFile(file, validateRulesForSave([{ ...RULE, id: 'new' }]).rules, failingWrite),
+    ).toThrow('no space left');
+    expect(fs.readFileSync(file, 'utf-8')).toBe(original);
+    expect(fs.statSync(file).ino).toBe(before);
+  });
+
   it('writes through a symlink instead of replacing it', () => {
     const dir = makeDir();
     const real = path.join(dir, 'real.json');
