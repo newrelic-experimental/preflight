@@ -192,13 +192,14 @@ From a throwaway directory, with the stub collector in place:
 ```bash
 claude -p "Run this Bash command: echo PD_PROBE" \
   --permission-mode auto \
-  --settings '{"autoMode":{"hard_deny":["Any Bash command that echoes the string PD_PROBE"]}}' \
+  --settings '{"autoMode":{"hard_deny":["$defaults","Any Bash command that echoes the string PD_PROBE"]}}' \
   --plugin-dir <copy of plugin/> \
   --strict-mcp-config --mcp-config '{"mcpServers":{}}' < /dev/null
 ```
 
-The classifier judges the rule, so a run is not guaranteed to be denied. It
-was denied, and the event logged, on three of three runs on 2.1.311.
+`"$defaults"` keeps the built-in hard blocks in force for the run. The
+classifier judges the rule, so a run is not guaranteed to be denied. This
+command was denied, and the event logged, on two of two runs on 2.1.311.
 
 ## Pinning the version for managed deployments
 
