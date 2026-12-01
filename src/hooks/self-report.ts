@@ -84,6 +84,14 @@ function decodeObject(raw: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
+/**
+ * A tool reports its own failure as `isError: true` on its result
+ * (https://modelcontextprotocol.io/specification/2025-06-18/server/tools#error-handling).
+ */
+export function isMcpErrorResult(result: unknown): boolean {
+  return decodeObject(result)?.isError === true;
+}
+
 export function parseSelfReport(args: unknown): ParsedSelfReport {
   const fail = (reason: string): ParsedSelfReport => ({ ok: false, reason });
   const a = decodeObject(args);
