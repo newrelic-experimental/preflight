@@ -12,6 +12,7 @@ import {
   exactTotalsOf,
   subtractCallUsageParts,
   subtractSummaries,
+  withSharedLedgerCost,
   warnOnce,
   type FullSessionSummary,
   type SerializedFullSessionSummary,
@@ -118,21 +119,24 @@ const NO_ESTIMATES: ByteEstimateLedger = {
  * so the result does not depend on the order they are listed in. One call two
  * writers both hold counts once, in the counts and the success rate, where both
  * timelines carry it: by its toolUseId, else by its timestamp and tool name.
- * Retraction is a fact about the session, so one retracted writer drops every
- * writer's estimates.
+ * Retraction is a fact about the session, so one retracted writer without a
+ * usage ledger drops every writer's estimates (see `retracts`).
  */
 export function foldWriterContributions(
   contributions: readonly [WriterContribution, ...WriterContribution[]],
 ): FullSessionSummary {
-  const retracted = contributions.some((c) => c.retracted);
+  const retracted = contributions.some(retracts);
   const summaries = contributions
     .map((c) => (retracted ? withoutEstimates(c.summary) : c.summary))
     .sort(byWriteOrder);
   const repeatsOf = repeatedCalls(summaries);
   const sum = {
-    ...summaries
-      .map((s, i) => withoutTimelineEntries(s, repeatsOf[i]))
-      .reduce((a, b) => addSummaries(a, b)),
+    ...withSharedLedgerCost(
+      summaries
+        .map((s, i) => withoutTimelineEntries(s, repeatsOf[i]))
+        .reduce((a, b) => addSummaries(a, b)),
+      summaries,
+    ),
     ...standingOutcome(summaries),
     toolSuccessRate: foldedToolSuccessRate(summaries),
   };
@@ -331,8 +335,17 @@ export function foldSessionFiles(
   const parts = legacy.length > 0 ? [...files.writers, combineCaptures(legacy)] : files.writers;
   return {
     summary: foldWriterContributions(parts as [WriterContribution]),
-    retracted: parts.some((p) => p.retracted),
+    retracted: parts.some(retracts),
   };
+}
+
+/**
+ * Whether a share retracts the session's estimates. One that carries a usage
+ * ledger does not: the report that retired its estimates is in that ledger,
+ * and the union retires each writer's estimates made before it, not after.
+ */
+function retracts(c: WriterContribution): boolean {
+  return c.retracted && c.summary.usageLedger === undefined;
 }
 
 /**

@@ -33,7 +33,7 @@ import { DEFAULT_MAX_PENDING, HookEventProcessor } from './hooks/index.js';
 import { isPlatformDetectionFellBack } from './hooks/platform-detection-health.js';
 import { ParentTranscriptWatcher } from './hooks/parent-transcript-watcher.js';
 import { BilledTurnLedger, pruneBilledTurns } from './hooks/billed-turn-ledger.js';
-import { pruneSelfReportClaims } from './hooks/self-report.js';
+import { pruneSelfReportClaims, reportKey } from './hooks/self-report.js';
 import {
   isSyntheticSessionId,
   readJobState,
@@ -120,7 +120,7 @@ import { ToolSelectionScorer } from './metrics/tool-selection-scorer.js';
 import { TranscriptMessageTracker } from './metrics/transcript-message-tracker.js';
 import { TrendAnalyzer } from './metrics/trend-analyzer.js';
 import { startModelRecommendationPublisher } from './metrics/model-recommendation-publisher.js';
-import { tokenUsageFromSubagentTurn, tokenUsageFromTokenEvent } from './metrics/token-usage.js';
+import { recordSubagentTurnUsage, recordTokenEventUsage } from './metrics/usage-recording.js';
 import { TurnCostAttributor } from './metrics/turn-cost-attributor.js';
 import { TurnTracker } from './metrics/turn-tracker.js';
 import { WorkflowRunTracker } from './metrics/workflow-run-tracker.js';
@@ -133,7 +133,6 @@ import { ProxyManager } from './proxy/index.js';
 import { AuditTrailManager } from './security/audit-trail.js';
 import { createArtifactIndex } from './artifacts/artifact-index.js';
 import { createServer } from './server.js';
-import type { CostBreakdown } from './core/index.js';
 import { createLogger } from './core/index.js';
 import { LocalStore } from './storage/index.js';
 import { hasLiveOwningEngine } from './storage/local-store.js';
@@ -1490,6 +1489,7 @@ async function main(): Promise<void> {
     // sessions it observes are never written to disk at all. See
     // local-session-aggregator.ts for why that hits Copilot but not Claude Code.
     const localSessionAggregator = new LocalSessionAggregator();
+    const usageSinks = { costTracker, modelUsageTracker, localSessionAggregator };
     const markOwnTaskBoundary = (timestamp: number): void =>
       localSessionAggregator.markTaskBoundary(
         sessionTracker?.getMetrics().sessionId ?? null,
@@ -2633,6 +2633,7 @@ async function main(): Promise<void> {
             record.inputSizeBytes ?? 0,
             record.outputSizeBytes ?? 0,
             estimateModel,
+            record.timestamp,
           );
         }
 
@@ -2656,32 +2657,10 @@ async function main(): Promise<void> {
           if (isOwnEvent) capturedNrIngest?.ingestTurnCost(closedTurn);
         });
         seedLocalTrackersFromFile(tokenEvent.sessionId);
-        const usage = tokenUsageFromTokenEvent(tokenEvent);
-        let breakdown: CostBreakdown;
-        if (!isOwnEvent) {
-          breakdown = costTracker.priceUsage(usage, tokenEvent.model);
-        } else {
-          breakdown = costTracker.recordTokenUsage(usage, tokenEvent.model, {
-            timestampMs: tokenEvent.timestamp,
-            replacesEstimates: true,
-            ...(tokenEvent.responseMs !== undefined && { responseMs: tokenEvent.responseMs }),
-          });
-          modelUsageTracker.recordUsage(tokenEvent.model, usage, breakdown.totalUsd);
-          // A token-only session never reaches touch(), but the live trackers
-          // now hold its usage, so its persisted copy must be skipped.
-          if (tokenEvent.sessionId) liveSessionRegistry?.hold(tokenEvent.sessionId);
-          holdLocalCost(tokenEvent.sessionId, breakdown.totalUsd, tokenEvent.timestamp);
-        }
-        localSessionAggregator.recordTokenUsage(tokenEvent.sessionId, {
-          timestamp: tokenEvent.timestamp,
-          costUsd: breakdown.totalUsd,
-          model: tokenEvent.model,
-          inputTokens: tokenEvent.inputTokens,
-          outputTokens: tokenEvent.outputTokens,
-          cacheReadTokens: tokenEvent.cacheReadTokens,
-          cacheCreationTokens: tokenEvent.cacheCreationTokens,
-          cacheSavingsUsd: breakdown.savingsFromCacheUsd,
-        });
+        recordTokenEventUsage({ ...usageSinks, onRecorded: holdLocalCost }, tokenEvent, isOwnEvent);
+        // A token-only session never reaches touch(), but the live trackers
+        // now hold its usage, so its persisted copy must be skipped.
+        if (isOwnEvent && tokenEvent.sessionId) liveSessionRegistry?.hold(tokenEvent.sessionId);
         contextCompositionTracker.recordTokenEvent(tokenEvent);
 
         const ctxSnapshot = contextTracker.recordTurn(tokenEvent);
@@ -2723,16 +2702,21 @@ async function main(): Promise<void> {
           cacheCreationTokens: report.cacheCreationTokens,
           totalTokens: report.inputTokens + report.outputTokens + report.thinkingTokens,
         };
+        // A retry of a report repeats its report_id and counts, so the key
+        // dedupes it across restarts, as a transcript's message id does.
+        const usageId = `self-report:${reportKey(report)}`;
         if (report.sessionId === sessionTraceId) {
-          const breakdown = costTracker.recordTokenUsage(usage, report.model, {
+          const { breakdown, recorded } = costTracker.recordUsage(usage, report.model, {
             timestampMs: report.timestamp,
+            usageId,
           });
-          modelUsageTracker.recordUsage(report.model, usage, breakdown.totalUsd);
+          if (recorded) modelUsageTracker.recordUsage(report.model, usage, breakdown.totalUsd);
           publishCost();
           return;
         }
         localSessionAggregator.recordTokenUsage(report.sessionId, {
           ...usage,
+          usageId,
           timestamp: report.timestamp,
           costUsd: costTracker.priceUsage(usage, report.model).totalUsd,
           model: report.model,
@@ -2773,43 +2757,18 @@ async function main(): Promise<void> {
         subagentAttribution.recordSubagentTurn(turn);
         const agentType = subagentAttribution.agentTypeFor(turn.agentId);
         seedLocalTrackersFromFile(turn.parentSessionId);
-        const usage = tokenUsageFromSubagentTurn(turn);
         const isOwnTurn = isForThisProcess({
           stdio: options.stdio === true,
           sessionId: turn.parentSessionId || null,
           ownSessionId: sessionTraceId,
         });
-        const breakdown = isOwnTurn
-          ? costTracker.recordTokenUsage(usage, turn.model, {
-              timestampMs: turn.timestampMs,
-              workflowRunId: turn.workflowRunId,
-              agentId: turn.agentId,
-              agentType,
-            })
-          : costTracker.priceUsage(usage, turn.model);
-        // Subagent turns are real model requests and cost real money, so they
-        // belong in the model breakdown too — recording them only in the cost
-        // tracker left Model Usage blind to every subagent-only session.
-        if (isOwnTurn) modelUsageTracker.recordUsage(turn.model, usage, breakdown.totalUsd);
+        const breakdown = recordSubagentTurnUsage(
+          { ...usageSinks, onRecorded: holdLocalCost },
+          turn,
+          agentType,
+          isOwnTurn,
+        );
         if (turn.parentSessionId) liveSessionRegistry?.hold(turn.parentSessionId);
-        holdLocalCost(turn.parentSessionId, breakdown.totalUsd, turn.timestampMs);
-        // The only line that makes an orphan session's subagent spend durable:
-        // without it, an unscoped process's aggregator never learns about this
-        // session's subagent cost and persistSession() has nothing to write.
-        // `agentId` is the same discriminator costTracker.recordTokenUsage
-        // splits parent-vs-subagent on above, so the two trackers can't drift.
-        localSessionAggregator.recordTokenUsage(turn.parentSessionId, {
-          timestamp: turn.timestampMs,
-          costUsd: breakdown.totalUsd,
-          model: turn.model,
-          inputTokens: turn.inputTokens,
-          outputTokens: turn.outputTokens,
-          cacheReadTokens: turn.cacheReadTokens,
-          cacheCreationTokens: turn.cacheCreationTokens,
-          thinkingTokens: turn.reasoningTokens,
-          cacheSavingsUsd: breakdown.savingsFromCacheUsd,
-          agentId: turn.agentId,
-        });
         // Pricing miss → usd:null on the wire; we recompute here so
         // the breakdown view distinguishes "0 because pricing absent" from
         // "0 because the turn truly had zero cost".
