@@ -526,7 +526,7 @@ Local-mode users get threshold alerting evaluated in-process, with no New Relic 
 
 **Live reload.** Editing `rules.json` reloads the rule set within ~200ms — no server restart needed. One malformed rule is logged and skipped; the rest keeps evaluating.
 
-**Viewing rules.** The dashboard's Alerts view has a read-only Local Alert Rules panel listing each loaded rule with its threshold, severity, channels, and whether it is firing or disabled. It reads `GET /api/alerts/rules`, which answers 404 when local alerts are off. Rules are still edited in `rules.json`.
+**Viewing and editing rules.** The dashboard's Alerts view has a Local Alert Rules panel listing each loaded rule with its threshold, severity, channels, and whether it is firing or disabled. You can enable or disable rules, edit their fields, add rules by type, and delete them, then save the whole list; the engine picks it up immediately. The panel reads `GET /api/alerts/rules` (404 when local alerts are off) and saves with `POST /api/alerts/rules`, which replaces the list after validating every rule. A save is refused if `rules.json` changed on disk since the page loaded, or if the file holds an invalid rule or is not valid JSON, so a save never drops rules you wrote by hand; in those cases the panel is read-only until you fix the file. Saving rewrites the file as plain JSON, so hand-formatting is not preserved.
 
 **Configuration knobs** (under `alerts` in the config file or via env vars):
 
