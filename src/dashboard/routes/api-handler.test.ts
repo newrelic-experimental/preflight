@@ -5267,6 +5267,104 @@ describe('api-handler GET /api/sessions/today/aggregate', () => {
     });
   });
 
+  describe('a PR closed without merging', () => {
+    let root: string;
+    beforeEach(() => {
+      root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pr-close-')));
+      const env = { ...process.env, GIT_DIR: undefined, GIT_WORK_TREE: undefined };
+      spawnSync('git', ['init', '-q'], { cwd: root, env, stdio: 'ignore' });
+      spawnSync('git', ['remote', 'add', 'origin', 'https://github.com/acme/app.git'], {
+        cwd: root,
+        env,
+        stdio: 'ignore',
+      });
+    });
+    afterEach(() => {
+      fs.rmSync(root, { recursive: true, force: true });
+    });
+    type Step = string | [string, { success?: boolean; runInBackground?: boolean; cwd?: string }];
+    const readyAfter = async (
+      steps: Step[],
+      createAtMs = 10_000,
+      createdPrRepo: string | null = 'acme/app',
+    ): Promise<readonly string[]> => {
+      const parsed = await statusFor([
+        prSession('creator', createAtMs, 'gh pr create --fill', {
+          cwd: root,
+          createdPrNumber: '42',
+          createdPrRepo: createdPrRepo ?? undefined,
+        }),
+        ...steps.map((step, i) => {
+          const [command, extra] = typeof step === 'string' ? [step, {}] : step;
+          return prSession(`step-${i}`, 20_000 + i * 1_000, command, { cwd: root, ...extra });
+        }),
+      ]);
+      return parsed.sessionStatus.sessionIds.ready_for_review;
+    };
+
+    it.each([
+      'gh pr close 42',
+      'gh pr close https://github.com/acme/app/pull/42',
+      'gh pr close 42 --delete-branch',
+      'gh pr close 42 -c "superseded by #43"',
+      'gh pr close 42 -c "merge #43 with --auto instead"',
+      'git fetch origin && gh pr close 42',
+      'gh pr close 42 -R acme/app',
+      'gh pr merge https://github.com/acme/app/pull/42 --squash',
+    ])('clears ready_for_review after `%s`', async (command) => {
+      expect(await readyAfter([command])).toEqual([]);
+    });
+
+    it.each<[string, Step]>([
+      ['failed', ['gh pr close 42', { success: false }]],
+      ['ran in the background', ['gh pr close 42', { runInBackground: true }]],
+      ['exit status is hidden by a pipe', 'gh pr close 42 | tail -1'],
+      ['named another repo', 'gh pr close 42 -R acme/other'],
+      ['URL named another repo', 'gh pr close https://github.com/acme/other/pull/42'],
+    ])('keeps ready_for_review when the close %s', async (_name, step) => {
+      expect(await readyAfter([step])).toEqual(['creator']);
+    });
+
+    it('clears ready_for_review when the close names the PR by URL from outside any clone', async () => {
+      const url = 'https://github.com/acme/app/pull/42';
+      expect(await readyAfter([[`gh pr close ${url}`, { cwd: os.tmpdir() }]])).toEqual([]);
+    });
+
+    it('matches a close by URL to a create saved before its repo was recorded only when the URL names the clone', async () => {
+      const close = (repo: string) => `gh pr close https://github.com/${repo}/pull/42`;
+      expect(await readyAfter([close('acme/app')], 10_000, null)).toEqual([]);
+      expect(await readyAfter([close('acme/other')], 10_000, null)).toEqual(['creator']);
+    });
+
+    it('counts a close from another clone saved in the same millisecond as the create', async () => {
+      const parsed = await statusFor([
+        prSession('closer', 10_000, 'gh pr close https://github.com/acme/app/pull/42', {
+          cwd: os.tmpdir(),
+        }),
+        prSession('creator', 10_000, 'gh pr create --fill', {
+          cwd: root,
+          createdPrNumber: '42',
+          createdPrRepo: 'acme/app',
+        }),
+      ]);
+      expect(parsed.sessionStatus.sessionIds.ready_for_review).toEqual([]);
+    });
+
+    it('keeps ready_for_review when the close came before the PR was created', async () => {
+      expect(await readyAfter(['gh pr close 42'], 30_000)).toEqual(['creator']);
+    });
+
+    it('puts the PR back in ready_for_review once it is reopened', async () => {
+      expect(await readyAfter(['gh pr close 42', 'gh pr reopen 42'])).toEqual(['creator']);
+      expect(await readyAfter(['gh pr close 42 && gh pr reopen 42'])).toEqual(['creator']);
+    });
+
+    it('clears it again when the reopened PR is closed or merged', async () => {
+      expect(await readyAfter(['gh pr close 42', 'gh pr reopen 42', 'gh pr close 42'])).toEqual([]);
+      expect(await readyAfter(['gh pr close 42 && gh pr reopen 42 && gh pr merge 42'])).toEqual([]);
+    });
+  });
+
   describe('sessions that started before today', () => {
     const statusWithEarlierSessions = async (
       today: unknown[],

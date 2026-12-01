@@ -836,6 +836,15 @@ describe('GitActivityRecorder', () => {
       });
     });
 
+    it.each([
+      ['gh pr close 7 --delete-branch', 'close', '7'],
+      ['gh pr reopen 7', 'reopen', '7'],
+      ['gh pr close https://github.com/acme/app/pull/7', 'close', '7'],
+      ['gh pr merge https://ghe.example.com/acme/app/pull/7 --squash', 'merge', '7'],
+    ])('reads `%s` as a %s of PR %s', (command, action, prNumber) => {
+      expect(processGhCommand(command, 1000)).toEqual({ timestamp: 1000, action, prNumber });
+    });
+
     it('returns null for unrecognized gh commands', () => {
       const event = processGhCommand('gh issue create', 1000);
       expect(event).toBeNull();
