@@ -136,7 +136,7 @@ export interface PullRequestMetrics {
 
 export interface PrEvent {
   readonly timestamp: number;
-  readonly action: 'create' | 'merge' | 'view' | 'edit' | 'ready' | 'checks';
+  readonly action: 'create' | 'merge' | 'close' | 'reopen' | 'view' | 'edit' | 'ready' | 'checks';
   readonly prNumber: string | null;
 }
 

@@ -10,7 +10,7 @@ export interface SessionStatusInput {
   readonly live: boolean;
   /** The session's most recent tool call, across buffer and persisted timeline. Null when neither has one. */
   readonly lastToolName: string | null;
-  /** PR 'create' events with no later 'merge' of the same PR from any session: the same `owner/repo#N` when both name one, else the same number in the same clone (a null prNumber always counts as open). */
+  /** PR 'create' events whose PR no later close or merge from any session ended, unless a reopen followed the close. A later event matches on the same `owner/repo#N` when both name one, else on the same number in the same clone (a null prNumber always counts as open). */
   readonly openPrCount: number;
 }
 

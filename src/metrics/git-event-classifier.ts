@@ -1,6 +1,7 @@
 import { redactSensitive } from '../config.js';
 import type { ToolCallRecord } from '../storage/types.js';
 import { gitCommandTargetDir } from './local-session-aggregator.js';
+import { parsePrRepo } from './pr-ref.js';
 import { readShell, type ShellReading } from './shell-lexer.js';
 import type { PrEvent } from './git-efficiency-tracker.js';
 
@@ -260,20 +261,34 @@ const GIT_SEGMENT_RE = new RegExp(String.raw`^\s*${ENV_PREFIX}(?:\S*\/)?git\s+`)
 // Anchored the same way so a segment that only mentions "gh pr create"
 // partway through (a piped JSON fixture, a `gh pr comment` body, a commit
 // message) never matches.
-// The number must end its word, so `gh pr merge 123-fix-login` names a
-// branch, not #123; a `)` closing a subshell also ends it.
+// The PR is a number or a PR URL, and must end its word, so `gh pr merge
+// 123-fix-login` names a branch, not #123; a `)` closing a subshell also ends
+// it.
 const GH_PR_COMMAND_RE = new RegExp(
-  String.raw`^\s*${ENV_PREFIX}gh\s+pr\s+(\w+)\b(?:\s+(\d+)(?=[\s)]|$))?`,
+  String.raw`^\s*${ENV_PREFIX}gh\s+pr\s+(\w+)\b(?:\s+(?:(\d+)|https?:\/\/([^\s/]+\/[^\s/]+\/[^\s/]+)\/pull\/(\d+))(?=[\s)]|$))?`,
 );
 
 /** `gh pr <verb>` actions this tracks; any other verb returns null. */
 const GH_PR_VERB_ACTION: Record<string, PrEvent['action']> = {
   create: 'create',
   merge: 'merge',
+  close: 'close',
+  reopen: 'reopen',
   checks: 'checks',
   ready: 'ready',
   edit: 'edit',
   view: 'view',
+};
+
+export type PrState = 'open' | 'closed' | 'merged';
+
+/** The state each action that changes a PR's state leaves it in. The other
+ *  actions only read or edit it. */
+export const PR_STATE_AFTER: Readonly<Partial<Record<PrEvent['action'], PrState>>> = {
+  create: 'open',
+  reopen: 'open',
+  close: 'closed',
+  merge: 'merged',
 };
 
 /** What decides whether a segment's success follows the command's. */
@@ -285,7 +300,13 @@ export function processGhCommand(command: string, timestamp: number): PrEvent | 
   if (!match) return null;
   const action = GH_PR_VERB_ACTION[match[1]];
   if (!action) return null;
-  return { timestamp, action, prNumber: match[2] ?? null };
+  return { timestamp, action, prNumber: match[2] ?? match[4] ?? null };
+}
+
+/** The `[host/]owner/repo` of the PR URL a `gh pr <verb>` segment names, or
+ *  null when it names the PR some other way. */
+export function ghPrUrlRepo(segment: string): string | null {
+  return parsePrRepo(GH_PR_COMMAND_RE.exec(segment)?.[3]) ?? null;
 }
 
 // `--auto` queues a merge until its requirements pass and `--disable-auto`

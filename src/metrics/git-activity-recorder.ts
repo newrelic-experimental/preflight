@@ -8,6 +8,8 @@ import {
   cdSegmentTarget,
   classifyGitSegments,
   ghPrMergeTogglesAuto,
+  ghPrUrlRepo,
+  PR_STATE_AFTER,
   processGhCommand,
   segmentAssignsGhRepo,
   segmentSuccessFollowsCommand,
@@ -150,22 +152,24 @@ export class GitActivityRecorder {
       const segment = segments[i].trim();
       const parsed = ghEvents[i];
       if (!parsed) continue;
-      // A failed `gh pr create` made no PR and a failed `gh pr merge` merged
-      // nothing, so neither counts; nor does a merge that only toggles
-      // auto-merge, or one whose outcome the command's exit status doesn't
-      // show (`gh pr merge 5 | tail`, or a Bash call run in the background,
-      // which reports success as soon as it starts). A heredoc that never
-      // closed hid the rest of the command, and a `<<` whose reading depends
-      // on quotes may have, so what follows the merge is unknown. Every other
-      // verb stays real even on failure: `gh pr checks` exits non-zero when
-      // checks are failing, and that's still a genuine checks view.
-      const changesPr = parsed.action === 'create' || parsed.action === 'merge';
-      if (changesPr && record.success === false) continue;
+      // A failed `gh pr create`, `merge`, `close` or `reopen` changed
+      // nothing, so it doesn't count; nor does a merge that only toggles
+      // auto-merge, or a merge, close or reopen whose outcome the command's
+      // exit status doesn't show (`gh pr close 5 | tail`, or a Bash call run
+      // in the background, which reports success as soon as it starts). A
+      // heredoc that never closed hid the rest of the command, and a `<<`
+      // whose reading depends on quotes may have, so what follows it is
+      // unknown. Every other verb stays real even on failure: `gh pr checks`
+      // exits non-zero when checks are failing, and that's still a genuine
+      // checks view.
+      const state = PR_STATE_AFTER[parsed.action];
+      if (state !== undefined && record.success === false) continue;
       if (
-        parsed.action === 'merge' &&
+        state !== undefined &&
+        parsed.action !== 'create' &&
         (record.runInBackground === true ||
           heredocsUncertain ||
-          ghPrMergeTogglesAuto(segment) ||
+          (parsed.action === 'merge' && ghPrMergeTogglesAuto(segment)) ||
           !segmentSuccessFollowsCommand(reading, i))
       ) {
         continue;
@@ -176,8 +180,10 @@ export class GitActivityRecorder {
       const captured =
         parsed.action === 'create' && soleCreate ? record.createdPrNumber : undefined;
       const number = parsed.prNumber ?? captured ?? null;
+      const urlRepo = ghPrUrlRepo(segment);
       const inCwdRepo =
         number !== null &&
+        !(urlRepo !== null && this.namesOtherRepo(urlRepo, cwd)) &&
         !ghSegmentNamesRepo(segment) &&
         !segments.slice(0, i).some((earlier) => this.mayLeaveCwdRepo(earlier.trim(), cwd));
       const prEvent = { ...parsed, prNumber: inCwdRepo ? number : null };
@@ -185,14 +191,16 @@ export class GitActivityRecorder {
         sessionId: record.sessionId ?? 'unknown',
         kind: 'pr',
         prEvent,
-        // A create's URL names its repo outright; a merge's repo is the one
-        // the segment names, else the one gh picks in the cwd's repo.
+        // A create's URL names its repo outright; a merge, close or reopen's
+        // repo is the one its PR URL or the segment names, else the one gh
+        // picks in the cwd's repo.
         prRef:
           parsed.action === 'create'
             ? prRefOf(record.createdPrRepo, number)
-            : parsed.action === 'merge'
+            : state !== undefined
               ? prRefOf(
-                  ghSegmentRepo(segment) ??
+                  urlRepo ??
+                    ghSegmentRepo(segment) ??
                     (inCwdRepo ? this.identityResolver.ghBaseRepoName(cwd) : null),
                   number,
                 )
