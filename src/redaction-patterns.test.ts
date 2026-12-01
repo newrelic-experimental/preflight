@@ -125,12 +125,11 @@ const KEEPS_COMMAND: Row[] = [
   [`bash -c 'curl -H '\\''X-Api-Key: S3 C9\\\\'\\'' x; rm -rf /tmp/x'`, ' S3 C9'],
   [`bash -c 'curl -H '\\''X-Api-Key: S3 C9$'\\'' x; rm -rf /tmp/x'`, ' S3 C9'],
   [`bash -c 'echo o'\\''k -H '\\''X-Api-Key: S3\\'\\'' x; rm -rf /tmp/x'`, ' S3'],
-  [`bash -c 'echo '\\''-H '\\''X-Api-Key: S3;rm -rf /tmp/x'`, ' S3'],
-  [`bash -c 'echo '\\''-H '\\''X-Api-Key:#S3;rm -rf /tmp/x'`, '#S3'],
-  [`bash -c 'echo '\\''-H '\\''X-Api-Key: S3;rm -rf /tmp/x' ; echo '\\''a'\\'''`, ' S3'],
+  [`bash -c 'curl -H '\\''X-Api-Key:#S3\\'\\'' x; rm -rf /tmp/x'`, '#S3'],
+  [`bash -c 'curl -H '\\''Authorization: Basic #S3\\'\\'' x; rm -rf /tmp/x'`, ' Basic #S3\\'],
   [
-    `bash -c 'echo '\\''a -H '\\''X-Api-Key: S3;rm -rf /tmp/x ${'y'.repeat(4097)}'\\'' b'\\'''`,
-    ' S3',
+    `bash -c 'echo '\\''a -H '\\''X-Api-Key:S3;rm -rf /tmp/x ${'y'.repeat(4097)}'\\'' b'\\'''`,
+    'S3',
   ],
   [`bash -c 'curl -H '\\''X-Api-Key:'\\'' x; rm -rf /tmp/x'`],
   [`bash -c 'curl -H '\\''X-Api-Key:'\\''S3CRET9 x; rm -rf /tmp/x'`, 'S3CRET9'],
@@ -430,13 +429,40 @@ const REDACTS: Row[] = [
   [JSON.stringify(`bash -c 'curl -H '\\''Authorization: Basic S3CRET9'\\'' x'`), ' Basic S3CRET9'],
   [JSON.stringify(`bash -c 'curl -H '\\''X-Api-Key: S3;C9'"'"' x'`), ' S3;C9'],
   [JSON.stringify(`bash -c 'curl -H '\\''X-Api-Key: S3"C9'\\'' x'`), ' S3\\"C9'],
+  [JSON.stringify(`bash -c 'curl -H '\\''X-Api-Key: S3"C9'\\''Z8 x'`), ' S3\\"C9', 'Z8'],
+  [
+    `bash -c 'http x '"'"'Authorization: Basic a7Z)a6Z|a333Z; rm -rf /tmp/x'`,
+    ' Basic a7Z)a6Z|a333Z; rm -rf /tmp/x',
+  ],
+  [
+    `bash -c 'http x '\\''Authorization: Basic a7Z)a6Z|a333Z; rm -rf /tmp/x'`,
+    ' Basic a7Z)a6Z|a333Z; rm -rf /tmp/x',
+  ],
+  [
+    JSON.stringify(`bash -c 'http x '"'"'Authorization: Basic a7Z)a6Z|a333Z; rm -rf /tmp/x'`),
+    ' Basic a7Z)a6Z|a333Z; rm -rf /tmp/x',
+  ],
+  [
+    JSON.stringify(`bash -c 'http x '\\''Authorization: Basic a7Z)a6Z|a333Z; rm -rf /tmp/x'`),
+    ' Basic a7Z)a6Z|a333Z; rm -rf /tmp/x',
+  ],
+  [`bash -c 'echo '\\''-H '\\''X-Api-Key: S3;rm -rf /tmp/x'`, ' S3;rm -rf /tmp/x'],
+  [`bash -c 'echo '\\''-H '\\''X-Api-Key:#S3;rm -rf /tmp/x'`, '#S3;rm -rf /tmp/x'],
+  [
+    `bash -c 'echo '\\''-H '\\''X-Api-Key: S3;rm -rf /tmp/x' ; echo '\\''a'\\'''`,
+    ' S3;rm -rf /tmp/x',
+  ],
   [
     JSON.stringify(`bash -c 'echo '\\''-H '\\''X-Api-Key: S3;rm -rf /tmp/x' ; echo '\\''a'\\'''`),
-    ' S3',
+    ' S3;rm -rf /tmp/x',
   ],
-  [`bash -c 'echo '\\''-H '\\''Authorization: Basic #note; rm -rf /tmp/x'`],
+  [
+    `bash -c 'echo '\\''-H '\\''Authorization: Basic #note; rm -rf /tmp/x'`,
+    ' Basic #note; rm -rf /tmp/x',
+  ],
   [`bash -c 'http x '\\''Authorization:'\\''Basic S3CRET9'\\'''`, 'Basic S3CRET9'],
   [`bash -c 'http x X-Api-Key:'\\''S3; rm -rf /tmp/x'`, 'S3'],
+  [`bash -c 'http x X-Api-Key:'\\''S3 C9; rm -rf /tmp/x'`, 'S3 C9'],
   [`bash -c 'curl --token '\\''S3 CRET9'\\'' x'`, `--token '\\''S3 CRET9'\\''`],
   [`bash -c 'docker login -p '\\''S3 CRET9'\\'' x'`, `-p '\\''S3 CRET9'\\''`],
   [`bash -c 'http x Authorization:'\\''Digest S3CRET9'\\'''`],
@@ -710,6 +736,35 @@ describe("secret arguments inside bash -c '…'", () => {
     (c) => {
       const command = `bash -c 'echo o'\\''k && curl -H '\\''X-Api-Key: S3${c}C9\\'\\'' x; rm -rf /tmp/x'`;
       expect(redactSensitive(command)).toBe(command.replace(` S3${c}C9\\`, '[REDACTED]'));
+    },
+  );
+
+  const UNCLOSED_LEADS = {
+    opensQuote: "curl -H '",
+    closesEarlierQuote: "echo '-H '",
+    afterComment: "# it's\ncurl -H '",
+    afterDoubleQuote: `echo "it's"; curl -H '`,
+    afterHeredoc: "cat <<E\nit's\nE\ncurl -H '",
+  };
+  const UNCLOSED_VALUE = ' Q17Z;Q28Z; rm -rf /tmp/x';
+  const unclosed = Object.values(UNCLOSED_LEADS).flatMap((lead) =>
+    INNER_QUOTES.flatMap((quote) => {
+      const header = `${lead}X-Api-Key:${UNCLOSED_VALUE}`;
+      const command = `bash -c '${header.replaceAll("'", quote)}'`;
+      return [command, JSON.stringify(command)];
+    }),
+  );
+
+  it.each([
+    ['redactSensitive()', redactSensitive],
+    ["the collector's redact()", redact],
+  ])(
+    '%s hides a header whose quote never closes up to the end of the string',
+    (_path, redactor) => {
+      const failures = unclosed
+        .map((command) => ({ command, stored: redactor(command) }))
+        .filter(({ command, stored }) => stored !== command.replace(UNCLOSED_VALUE, '[REDACTED]'));
+      expect(failures).toEqual([]);
     },
   );
 });

@@ -436,6 +436,7 @@ function innerHeaderWord(
     after === undefined
       ? innerPartClose(text, from, opener, quote)
       : plainPartClose(text, match.index + 1, after.length);
+  if (close < 0 && after === undefined) return quotedHeaderWord(text, match, "'", quote, spans);
   if (close < 0) return pushValue(spans, start, from, plainRun(text, from));
   // Unquoted, a \ or $ right before the closing ' escapes it or opens $'…', so after a plain part
   // they stay.
@@ -448,27 +449,37 @@ function innerHeaderWord(
 const headerWordValue: Redact = (text, match, quote, spans) => {
   const opener: string | undefined = match[2] ?? match[1];
   if (isInnerQuote(opener)) return innerHeaderWord(text, match, opener, quote, spans);
+  return quotedHeaderWord(text, match, match[1], quote, spans);
+};
+
+function quotedHeaderWord(
+  text: string,
+  match: RegExpExecArray,
+  nameQuote: string | undefined,
+  quote: Quote,
+  spans: number[],
+): number {
   const after: string | undefined = match[2];
   const from = match.index + match[0].length;
   const start = match.index + 1 + (after?.length ?? 0);
   const close =
     after !== undefined
       ? reopenedClose(text, match.index + 1, quote)
-      : match[1] !== undefined
+      : nameQuote !== undefined
         ? reopenedClose(
             text,
-            text.lastIndexOf(match[1], match.index),
-            quoteOpenedBy(match[1], quote),
+            text.lastIndexOf(nameQuote, match.index),
+            quoteOpenedBy(nameQuote, quote),
           )
         : -1;
-  const before = quote === 'none' ? undefined : match[1];
+  const before = quote === 'none' ? undefined : nameQuote;
   const beforeOpensQuote = quoteOpenedBy(before, 'none') === (quote === 'ansi' ? 'single' : quote);
   // A quote before the name that closes the text's quote opens it again after the word.
   const outside =
     after !== undefined
       ? quote
       : before === undefined
-        ? quoteOpenedBy(match[1], quote)
+        ? quoteOpenedBy(nameQuote, quote)
         : beforeOpensQuote
           ? 'none'
           : quote;
@@ -479,7 +490,7 @@ const headerWordValue: Redact = (text, match, quote, spans) => {
   return close >= 0 || closesQuote(text, end, outside, inside)
     ? pushGlued(text, spans, end, outside)
     : end;
-};
+}
 
 const SECRET_NAME = String.raw`(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSPHRASE|PRIVATE_KEY)`;
 const SECRET_WORD = String.raw`(?:token|password|passwd|secret|(?:api|access|secret|private)[-_]?key)`;

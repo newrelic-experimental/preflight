@@ -318,6 +318,7 @@ function innerHeaderWord(text, match, opener, quote, spans) {
     return pushGlued(text, spans, match.index + 1, quote, after.length);
   }
   const close = after === void 0 ? innerPartClose(text, from, opener, quote) : plainPartClose(text, match.index + 1, after.length);
+  if (close < 0 && after === void 0) return quotedHeaderWord(text, match, "'", quote, spans);
   if (close < 0) return pushValue(spans, start, from, plainRun(text, from));
   const plain = plainRun(text, from);
   const end = /^[\\$]+$/.test(text.slice(plain, close)) ? plain : close;
@@ -327,23 +328,26 @@ function innerHeaderWord(text, match, opener, quote, spans) {
 var headerWordValue = (text, match, quote, spans) => {
   const opener = match[2] ?? match[1];
   if (isInnerQuote(opener)) return innerHeaderWord(text, match, opener, quote, spans);
+  return quotedHeaderWord(text, match, match[1], quote, spans);
+};
+function quotedHeaderWord(text, match, nameQuote, quote, spans) {
   const after = match[2];
   const from = match.index + match[0].length;
   const start = match.index + 1 + (after?.length ?? 0);
-  const close = after !== void 0 ? reopenedClose(text, match.index + 1, quote) : match[1] !== void 0 ? reopenedClose(
+  const close = after !== void 0 ? reopenedClose(text, match.index + 1, quote) : nameQuote !== void 0 ? reopenedClose(
     text,
-    text.lastIndexOf(match[1], match.index),
-    quoteOpenedBy(match[1], quote)
+    text.lastIndexOf(nameQuote, match.index),
+    quoteOpenedBy(nameQuote, quote)
   ) : -1;
-  const before = quote === "none" ? void 0 : match[1];
+  const before = quote === "none" ? void 0 : nameQuote;
   const beforeOpensQuote = quoteOpenedBy(before, "none") === (quote === "ansi" ? "single" : quote);
-  const outside = after !== void 0 ? quote : before === void 0 ? quoteOpenedBy(match[1], quote) : beforeOpensQuote ? "none" : quote;
+  const outside = after !== void 0 ? quote : before === void 0 ? quoteOpenedBy(nameQuote, quote) : beforeOpensQuote ? "none" : quote;
   const inside = quoteOpenedBy(after ?? before, outside);
   if (close < 0 && inside === "none") return from;
   const end = close >= 0 ? close : readValue(text, from, outside, inside);
   pushValue(spans, start, from, end);
   return close >= 0 || closesQuote(text, end, outside, inside) ? pushGlued(text, spans, end, outside) : end;
-};
+}
 var SECRET_NAME = String.raw`(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSPHRASE|PRIVATE_KEY)`;
 var SECRET_WORD = String.raw`(?:token|password|passwd|secret|(?:api|access|secret|private)[-_]?key)`;
 var SECRET_KEY = new RegExp(
