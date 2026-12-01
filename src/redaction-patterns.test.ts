@@ -98,7 +98,7 @@ const KEEPS_COMMAND: Row[] = [
   [`bash -c 'http x Proxy-Authorization:'\\''Basic S3 CRET9'\\'';rm -rf /tmp/x'`, 'Basic S3 CRET9'],
   [`bash -c 'http x X-Api-Key:'"'"'S3 CRET9'"'"' ; rm -rf /tmp/x'`, 'S3 CRET9'],
   [`bash -c 'http x X-Api-Key:'\\''S3 CRET9'\\''"a b"; rm -rf /tmp/x'`, 'S3 CRET9', '"a b"'],
-  [`bash -c 'curl -H '\\''X-Api-Key: S3 CRET9'\\'' x; rm -rf /tmp/x'`, 'X-Api-Key: S3 CRET9'],
+  [`bash -c 'curl -H '\\''X-Api-Key: S3 CRET9'\\'' x; rm -rf /tmp/x'`, ' S3 CRET9'],
   [`bash -c 'curl -u '\\''me:S3 CRET9'\\'' x; rm -rf /tmp/x'`, `-u '\\''me:S3 CRET9'\\''`],
   [`bash -c 'TOKEN='\\''S3 CRET9'\\'' x; rm -rf /tmp/x'`, `TOKEN='\\''S3 CRET9'\\''`],
   [`bash -c 'http x Authorization:'\\''Digest S3CRET9'\\'' ; rm -rf /tmp/x'`],
@@ -111,9 +111,29 @@ const KEEPS_COMMAND: Row[] = [
   [`bash -c 'curl --user S3\\\\'\\''x y'\\''; rm -rf /tmp/x'`, `--user S3\\\\'\\''x y'\\''`],
   [`bash -c 'curl -u '\\''S3'\\''$'\\''a\\'\\''b'\\'' x ; rm -rf /tmp/x'`, `-u '\\''S3'\\''`],
   [`bash -c 'http x X-Api-Key:'\\''S3"a b"'\\''; rm -rf /tmp/x'`, 'S3'],
-  [`bash -c 'http x '\\''X-Api-Key: S3"a b"'\\''; rm -rf /tmp/x'`, ' S3'],
-  [`bash -c 'curl -H '\\''X-Api-Key: S3 C9"a b"'\\'' x; rm -rf /tmp/x'`, 'X-Api-Key: S3 C9'],
-  [`bash -c 'curl -H '\\''X-Api-Key: S3 C9'\\''Z8 x; rm -rf /tmp/x'`, 'X-Api-Key: S3 C9', 'Z8'],
+  [`bash -c 'http x '\\''X-Api-Key: S3"a b"'\\''; rm -rf /tmp/x'`, ' S3"a b"'],
+  [`bash -c 'curl -H '\\''X-Api-Key: S3 C9"a b"'\\'' x; rm -rf /tmp/x'`, ' S3 C9"a b"'],
+  [`bash -c 'curl -H '\\''X-Api-Key: S3 C9'\\''Z8 x; rm -rf /tmp/x'`, ' S3 C9', 'Z8'],
+  [`bash -c 'curl -H '\\''X-Api-Key: hunter;2'\\'' https://x; rm -rf /tmp/x'`, ' hunter;2'],
+  [
+    `bash -c 'curl -H '\\''Authorization: Basic S3|C9'\\'' https://x; rm -rf /tmp/x'`,
+    ' Basic S3|C9',
+  ],
+  [`bash -c 'http x '"'"'X-Api-Key: #21253'"'"' x; rm -rf /tmp/x'`, ' #21253'],
+  [`bash -c 'curl -H '\\''X-Api-Key: S3;C9'"'"'Z8 x; rm -rf /tmp/x'`, ' S3;C9', 'Z8'],
+  [`bash -c 'curl -H '\\''X-Api-Key: S3;C9\\'\\'' x; rm -rf /tmp/x'`, ' S3;C9\\'],
+  [`bash -c 'curl -H '\\''X-Api-Key: S3 C9\\\\'\\'' x; rm -rf /tmp/x'`, ' S3 C9'],
+  [`bash -c 'curl -H '\\''X-Api-Key: S3 C9$'\\'' x; rm -rf /tmp/x'`, ' S3 C9'],
+  [`bash -c 'echo o'\\''k -H '\\''X-Api-Key: S3\\'\\'' x; rm -rf /tmp/x'`, ' S3'],
+  [`bash -c 'echo '\\''-H '\\''X-Api-Key: S3;rm -rf /tmp/x'`, ' S3'],
+  [`bash -c 'echo '\\''-H '\\''X-Api-Key:#S3;rm -rf /tmp/x'`, '#S3'],
+  [`bash -c 'echo '\\''-H '\\''X-Api-Key: S3;rm -rf /tmp/x' ; echo '\\''a'\\'''`, ' S3'],
+  [
+    `bash -c 'echo '\\''a -H '\\''X-Api-Key: S3;rm -rf /tmp/x ${'y'.repeat(4097)}'\\'' b'\\'''`,
+    ' S3',
+  ],
+  [`bash -c 'curl -H '\\''X-Api-Key:'\\'' x; rm -rf /tmp/x'`],
+  [`bash -c 'curl -H '\\''X-Api-Key:'\\''S3CRET9 x; rm -rf /tmp/x'`, 'S3CRET9'],
 ];
 
 const REDACTS: Row[] = [
@@ -406,11 +426,16 @@ const REDACTS: Row[] = [
   [`bash -c 'curl -u '"'"'S3'"'"'$a x'`, `-u '"'"'S3'"'"'$a`],
   [`bash -c 'curl --token S3\\ C9$Q8 x'`, '--token S3\\ C9$Q8'],
   [`curl --token S3\\'\\''C9' x`, `--token S3\\'\\''C9'`],
-  [`bash -c 'curl -H '\\''Authorization: Basic S3CRET9'\\'' x'`, 'Authorization: Basic S3CRET9'],
+  [`bash -c 'curl -H '\\''Authorization: Basic S3CRET9'\\'' x'`, ' Basic S3CRET9'],
+  [JSON.stringify(`bash -c 'curl -H '\\''Authorization: Basic S3CRET9'\\'' x'`), ' Basic S3CRET9'],
+  [JSON.stringify(`bash -c 'curl -H '\\''X-Api-Key: S3;C9'"'"' x'`), ' S3;C9'],
+  [JSON.stringify(`bash -c 'curl -H '\\''X-Api-Key: S3"C9'\\'' x'`), ' S3\\"C9'],
   [
-    JSON.stringify(`bash -c 'curl -H '\\''Authorization: Basic S3CRET9'\\'' x'`),
-    'Authorization: Basic S3CRET9',
+    JSON.stringify(`bash -c 'echo '\\''-H '\\''X-Api-Key: S3;rm -rf /tmp/x' ; echo '\\''a'\\'''`),
+    ' S3',
   ],
+  [`bash -c 'echo '\\''-H '\\''Authorization: Basic #note; rm -rf /tmp/x'`],
+  [`bash -c 'http x '\\''Authorization:'\\''Basic S3CRET9'\\'''`, 'Basic S3CRET9'],
   [`bash -c 'http x X-Api-Key:'\\''S3; rm -rf /tmp/x'`, 'S3'],
   [`bash -c 'curl --token '\\''S3 CRET9'\\'' x'`, `--token '\\''S3 CRET9'\\''`],
   [`bash -c 'docker login -p '\\''S3 CRET9'\\'' x'`, `-p '\\''S3 CRET9'\\''`],
@@ -657,6 +682,36 @@ describe("secret arguments inside bash -c '…'", () => {
       .filter(({ stored }) => /\d/.test(stored) || !classifyBash(stored).isDestructive);
     expect(failures).toEqual([]);
   });
+
+  const METACHARACTERS = [';', '|', '&', '(', ')', '<', '>', '`', '"', '$', '\\', ' #', '#'];
+  const HEADERS = [
+    "curl -H 'X-Api-Key: @'",
+    "curl -H 'Authorization: Basic @'",
+    "http x 'X-Api-Key: @'",
+  ];
+  const headers = METACHARACTERS.flatMap((c, k) =>
+    HEADERS.flatMap((header) =>
+      INNER_QUOTES.map((quote) => {
+        const secret = header.replace('@', `Q${k}7Z${c}Q${k}8Z`);
+        return `bash -c '${`${secret} x; rm -rf /tmp/x`.replaceAll("'", quote)}'`;
+      }),
+    ),
+  );
+
+  it('hides a header value that holds a shell metacharacter and keeps the rm after it', () => {
+    const failures = headers
+      .map((command) => ({ command, stored: redactSensitive(command) }))
+      .filter(({ stored }) => /\d/.test(stored) || !classifyBash(stored).isDestructive);
+    expect(failures).toEqual([]);
+  });
+
+  it.each(['"', '`', '$', ' #', ';', '\\'])(
+    "hides the \\ before the command's quote after a part that holds %s",
+    (c) => {
+      const command = `bash -c 'echo o'\\''k && curl -H '\\''X-Api-Key: S3${c}C9\\'\\'' x; rm -rf /tmp/x'`;
+      expect(redactSensitive(command)).toBe(command.replace(` S3${c}C9\\`, '[REDACTED]'));
+    },
+  );
 });
 
 // The reviewer's shapes. The secret is the digits in each Q…Z, after a flag, a mysql -p, a header
