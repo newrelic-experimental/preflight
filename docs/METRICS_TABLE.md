@@ -569,22 +569,22 @@ Source: `src/transport/nr-ingest.ts` — `turnCostToNrEvents()` and `ingestTurnC
 
 Emitted once, when a skill run opens, for every run. A run opens on a named `Skill` call or on a `/<skill>` prompt. A `slash` run is any prompt Claude Code receives that starts with `/`, so it also covers built-in commands that send a prompt to the model, such as `/init`. Built-ins Claude Code handles locally (`/clear`, `/compact`, `/context`, `/cost`) and unknown commands never reach Preflight. A run whose replies made no tool calls has no `AiToolCall` rows, so this event is what counts it. Its replies produce `AiTurnCost` response rows that carry the run's `skill_name` and `skill_run_id`, so their cost is attributed to the skill. Runs are counted across both event types with `FROM AiToolCall, AiSkillRun SELECT uniqueCount(skill_run_id)`. The event carries no tool, duration, or cost data. Those stay on `AiToolCall` and `AiTurnCost`, which carry the same `skill_run_id` for runs with tool calls.
 
-| Field                 | Type   | Description                                                                                                        |
-| --------------------- | ------ | ------------------------------------------------------------------------------------------------------------------ |
-| `eventType`           | string | Always `"AiSkillRun"`                                                                                              |
-| `event_version`       | number | Always `1`                                                                                                         |
-| `timestamp`           | number | Unix epoch milliseconds when the run opened (the `Skill` call's record time, or the prompt's time for a slash run) |
-| `skill_name`          | string | Skill whose run this is (redacted, as on `AiToolCall`)                                                             |
-| `skill_source`        | string | `tool` or `slash`                                                                                                  |
-| `skill_run_id`        | string | One id per run; matches `skill_run_id` on the run's `AiToolCall` and `AiTurnCost` rows                             |
-| `skill_parent_run_id` | string | The run that was open when this one started; absent when none was                                                  |
-| `developer`           | string | Developer identifier                                                                                               |
-| `app_name`            | string | Application name                                                                                                   |
-| `platform`            | string | Originating platform of the `Skill` call; `"claude-code"` for a `/<skill>` prompt or a call with none              |
-| `session_id`          | string | Session the run belongs to; falls back to the engine's session when the run has none                               |
-| `team_id`             | string | User-defined team label (if configured)                                                                            |
-| `project_id`          | string | Project identifier (if configured)                                                                                 |
-| `org_id`              | string | Organization identifier (if configured)                                                                            |
+| Field                 | Type   | Description                                                                                                               |
+| --------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------- |
+| `eventType`           | string | Always `"AiSkillRun"`                                                                                                     |
+| `event_version`       | number | Always `1`                                                                                                                |
+| `timestamp`           | number | Unix epoch milliseconds when the run opened (the `Skill` call's record time, or the prompt's time for a slash run)        |
+| `skill_name`          | string | Skill whose run this is (redacted, as on `AiToolCall`)                                                                    |
+| `skill_source`        | string | `tool` or `slash`                                                                                                         |
+| `skill_run_id`        | string | One id per run; matches `skill_run_id` on the run's `AiToolCall`, `AiTurnCost`, `AiWorkUnit` and `AiSkillRunSummary` rows |
+| `skill_parent_run_id` | string | The run that was open when this one started; absent when none was                                                         |
+| `developer`           | string | Developer identifier                                                                                                      |
+| `app_name`            | string | Application name                                                                                                          |
+| `platform`            | string | Originating platform of the `Skill` call; `"claude-code"` for a `/<skill>` prompt or a call with none                     |
+| `session_id`          | string | Session the run belongs to; falls back to the engine's session when the run has none                                      |
+| `team_id`             | string | User-defined team label (if configured)                                                                                   |
+| `project_id`          | string | Project identifier (if configured)                                                                                        |
+| `org_id`              | string | Organization identifier (if configured)                                                                                   |
 
 Source: `src/transport/nr-ingest.ts` — `skillRunToNrEvent()` and `ingestSkillRun()`
 
@@ -604,7 +604,7 @@ Cost and tokens are the sums of the run's `AiTurnCost` tool rows, so they cover 
 | `unit_kind`             | string | Always `skill_run`                                                                                                                     |
 | `skill_name`            | string | Skill whose run this is (redacted, as on `AiToolCall`)                                                                                 |
 | `skill_source`          | string | `tool` or `slash`                                                                                                                      |
-| `skill_run_id`          | string | Matches `skill_run_id` on the run's `AiSkillRun`, `AiToolCall` and `AiTurnCost` rows                                                   |
+| `skill_run_id`          | string | Matches `skill_run_id` on the run's `AiSkillRun`, `AiToolCall`, `AiTurnCost` and `AiSkillRunSummary` rows                              |
 | `skill_parent_run_id`   | string | The run that was open when this one started; absent when none was                                                                      |
 | `started_at`            | number | Unix epoch milliseconds when the run opened, the same as its `AiSkillRun` `timestamp`                                                  |
 | `duration_ms`           | number | From open to the run's last activity: its last tool call's end, its turn's `Stop` for a main-agent run, or the next skill in its agent |
@@ -629,6 +629,46 @@ Cost and tokens are the sums of the run's `AiTurnCost` tool rows, so they cover 
 Cost and duration per run by skill: `FROM AiWorkUnit SELECT average(cost_usd), percentile(duration_ms, 50, 90), count(*) FACET skill_name SINCE 30 days ago`.
 
 Source: `src/metrics/skill-run-ledger.ts` and `src/transport/nr-ingest.ts`, `workUnitToNrEvent()` and `ingestWorkUnit()`
+
+#### `AiSkillRunSummary`
+
+**What it is:** One record for each skill run once it ends, with how the run went: how many of its calls failed, how many retry alerts it raised and how many anti-patterns it hit. Use it to see which skills run clean and which fail or loop. It carries no cost, tokens or duration. Those are on the run's `AiWorkUnit` row, and `skill_run_id` joins the two.
+
+It is emitted at the same moment as the run's `AiWorkUnit` row, for the same runs, so it has the same timing and the same gaps as `AiWorkUnit`. A text-only `/<skill>` run has a row with zero counts. A run that an idle gap closes has one. A run is sent once. The row is not cost-bearing, so companion mode does not tag it.
+
+The counts cover the run's own calls, which are the calls stamped with its `skill_run_id` that were recorded before the row was sent. A call recorded after that is on `AiToolCall` and `AiTurnCost` only, as for `AiWorkUnit`:
+
+- `error_count` counts the calls recorded as unsuccessful, including calls the user denied or interrupted, the same way the session's error count does. It follows a call whose outcome changes after it was recorded, such as an orphan whose late result shows it succeeded.
+- `retry_alert_count` counts the retry or thrash alerts raised by a call in the run. Each alert is also an `AiRetryAlert` row.
+- `anti_pattern_count` counts the anti-patterns found by running the anti-pattern detector over the run's calls alone, up to its first 500 calls. It can differ from the `AiAntiPattern` rows of the task the run sits in, since a task and a run close at different times and cover different calls. A run that a subagent opens counts only the subagent's calls.
+
+| Field                 | Type   | Description                                                                                             |
+| --------------------- | ------ | ------------------------------------------------------------------------------------------------------- |
+| `eventType`           | string | Always `"AiSkillRunSummary"`                                                                            |
+| `event_version`       | number | Always `1`                                                                                              |
+| `timestamp`           | number | Unix epoch milliseconds when the run ended                                                              |
+| `skill_name`          | string | Skill whose run this is (redacted, as on `AiToolCall`)                                                  |
+| `skill_source`        | string | `tool` or `slash`                                                                                       |
+| `skill_run_id`        | string | Matches `skill_run_id` on the run's `AiSkillRun`, `AiWorkUnit`, `AiToolCall` and `AiTurnCost` rows      |
+| `skill_parent_run_id` | string | The run that was open when this one started; absent when none was                                       |
+| `started_at`          | number | Unix epoch milliseconds when the run opened, the same as its `AiSkillRun` `timestamp`                   |
+| `tool_call_count`     | number | Tool calls made inside the run, the denominator for the counts below                                    |
+| `error_count`         | number | Of those, the calls that failed                                                                         |
+| `retry_alert_count`   | number | Retry or thrash alerts raised by a call in the run                                                      |
+| `anti_pattern_count`  | number | Anti-patterns found in the run's own calls                                                              |
+| `session_id`          | string | Session the run belongs to; falls back to the engine's session when the run has none                    |
+| `agent_id`            | string | Subagent that opened the run; absent when the main agent did                                            |
+| `parent_session_id`   | string | Equals `session_id` when set, since a subagent shares its parent's session; absent for a main-agent run |
+| `developer`           | string | Developer identifier                                                                                    |
+| `app_name`            | string | Application name                                                                                        |
+| `platform`            | string | Same as `AiWorkUnit`; `"claude-code"` when neither the opening call nor the first priced turn has one   |
+| `team_id`             | string | User-defined team label (if configured)                                                                 |
+| `project_id`          | string | Project identifier (if configured)                                                                      |
+| `org_id`              | string | Organization identifier (if configured)                                                                 |
+
+How each skill goes: `FROM AiSkillRunSummary SELECT count(*) AS runs, percentage(count(*), WHERE error_count > 0) AS 'runs with a failed call', percentage(count(*), WHERE retry_alert_count > 0 OR anti_pattern_count > 0) AS 'runs with retries or anti-patterns', average(tool_call_count) FACET skill_name SINCE 30 days ago`. What each skill costs: `FROM AiWorkUnit SELECT average(cost_usd), percentile(duration_ms, 50, 90) FACET skill_name SINCE 30 days ago`. Join the two on `skill_run_id` to put cost beside failures for the same run.
+
+Source: `src/metrics/skill-run-ledger.ts` and `src/transport/nr-ingest.ts`, `skillRunSummaryToNrEvent()` and `ingestSkillRunSummary()`
 
 ### Setup Validation
 
@@ -692,6 +732,10 @@ Source: `src/transport/nr-ingest.ts` — `emitSessionGauges()`, reading `ProxyMe
 ### MCP Server — Cost Metrics
 
 Emitted every 60 seconds alongside session gauges (only when a `CostTracker` is wired in, and not when `companionMode` is enabled). All metrics include `{developer, session_id?, team_id?, project_id?, org_id?, repo_url?}` attributes plus `{model?, provider?}` when a current model is known — `provider` (`anthropic`/`google`/`openai`/`mistral`/`cohere`/`bedrock`) is derived from `model` via `classifyProvider()`.
+
+The `ai.cost.*` gauges below are cumulative per session: every 60 seconds the session's running total is sent again as a new data point. Do not `sum()` them across a time window, because that adds the same session's total once per minute. Take the session's value with `max()` (not `latest()`, which returns null on these summary metrics), then add across sessions: `FROM (FROM Metric SELECT max(ai.cost.session_total_usd) AS cost FACET session_id LIMIT MAX) SELECT sum(cost)`. A ratio of two summed gauges, such as cache hit rate, stays close to the right value because the repetition mostly cancels.
+
+The `ai.git.*` gauges in [Git Metrics](#mcp-server--git-metrics) are cumulative per process per day, not per session. A session that starts after another one the same day replays that earlier activity and reports it under its own `session_id`, so adding `max()` per session across sessions counts the same pull request once per later session. Read them with `max()` per developer and day, and do not divide a cost total by a count added across sessions.
 
 | Metric Name                      | Value | How Computed                                                                                     | What it tells you                                                                                                                                 |
 | -------------------------------- | ----- | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |

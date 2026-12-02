@@ -24,6 +24,7 @@ import { recordTokenEventUsage } from '../metrics/usage-recording.js';
 import { LocalStore } from '../storage/local-store.js';
 import { SessionStore, buildSessionSummary } from '../storage/session-store.js';
 import { CopilotAppUsageWatcher } from './copilot-app-usage-watcher.js';
+import { saveAsWriter } from '../__test-utils__/save-as-writer.js';
 import { HookEventProcessor } from './event-processor.js';
 
 const SESSION_ID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
@@ -84,9 +85,11 @@ class Engine {
   private readonly models = new ModelUsageTracker();
   private readonly processor: HookEventProcessor;
   private readonly store: LocalStore;
+  private readonly sessions: SessionStore;
 
-  constructor(private readonly storagePath: string) {
-    const persisted = new SessionStore({ storagePath }).loadSession(SESSION_ID);
+  constructor(storagePath: string) {
+    this.sessions = new SessionStore({ storagePath });
+    const persisted = this.sessions.loadSession(SESSION_ID);
     if (persisted) this.cost.seedFromPersisted(costSeedOf(persisted).costTracker);
     this.store = new LocalStore(storagePath, SESSION_ID);
     const sinks = {
@@ -108,7 +111,8 @@ class Engine {
   }
 
   save(): void {
-    new SessionStore({ storagePath: this.storagePath }).saveSession(
+    saveAsWriter(
+      this.sessions,
       buildSessionSummary({
         sessionTracker: sessionTracker(),
         costTracker: this.cost,

@@ -8,10 +8,15 @@ import {
 } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { localDateKey } from '../lib/date.js';
-import { mergeSummaries, SessionStore } from '../storage/session-store.js';
+import {
+  deserializeFullSessionSummary,
+  mergeSummaries,
+  SessionStore,
+} from '../storage/session-store.js';
+import { foldWriterContributions } from '../storage/session-writers.js';
 import type { FullSessionSummary } from '../storage/session-store.js';
 import {
   collectCommitsAcrossRepos,
@@ -20,6 +25,7 @@ import {
 } from './local-session-aggregator.js';
 import { backfillAgentId } from './agent-partition.js';
 import { ToolSelectionScorer } from './tool-selection-scorer.js';
+import { saveAsWriter } from '../__test-utils__/save-as-writer.js';
 
 // git sets GIT_DIR/GIT_WORK_TREE for hook subprocesses, which override `-C
 // <dir>` and would silently redirect these calls to the real repo instead of
@@ -104,9 +110,10 @@ describe('LocalSessionAggregator', () => {
       expect(summary?.timeline).toHaveLength(2);
 
       const store = new SessionStore({ storagePath: dir });
-      store.saveSession(summary!);
-      store.saveSession(summary!);
+      saveAsWriter(store, summary!);
+      saveAsWriter(new SessionStore({ storagePath: dir }), summary!);
       expect(store.loadSession(REAL_ID)?.timeline).toHaveLength(2);
+      expect(store.loadSession(REAL_ID)?.toolCallCount).toBe(2);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -989,8 +996,15 @@ describe('LocalSessionAggregator usage ids and the session file', () => {
     return new SessionStore({ storagePath: dir });
   }
 
+  const processes = new WeakMap<LocalSessionAggregator, SessionStore>();
+
   function save(store: SessionStore, agg: LocalSessionAggregator): void {
-    for (const s of summariesOf(agg)) store.saveSession(s as unknown as FullSessionSummary);
+    let own = processes.get(agg);
+    if (!own) {
+      own = new SessionStore({ storagePath: dirname(store.getSessionsDir()) });
+      processes.set(agg, own);
+    }
+    for (const s of summariesOf(agg)) saveAsWriter(own, s as unknown as FullSessionSummary);
   }
 
   it('adds nothing for a usage id it already recorded', () => {
@@ -1167,7 +1181,7 @@ describe('LocalSessionAggregator saving into a pre-ledger file with byte estimat
     const dir = mkdtempSync(join(tmpdir(), 'ledger-fold-'));
     try {
       const store = new SessionStore({ storagePath: dir });
-      store.saveSession({
+      saveAsWriter(store, {
         ...makeSavedFileWithLedger('stored'),
         toolCallCount: 4,
       });
@@ -1175,12 +1189,7 @@ describe('LocalSessionAggregator saving into a pre-ledger file with byte estimat
       agg.recordToolCall({ sessionId: REAL_ID, toolName: 'Read', timestamp: LATER, success: true });
       agg.recordTokenUsage(REAL_ID, { costUsd: 0.25, timestamp: LATER, agentId: 'agent-1' });
       const [rollup] = summariesOf(agg);
-      const prior = store.loadSession(REAL_ID)!.toolCallCount;
-      const kept = rollup!;
-      store.saveSession({
-        ...kept,
-        toolCallCount: prior + Number(kept.toolCallCount),
-      } as unknown as FullSessionSummary);
+      saveAsWriter(new SessionStore({ storagePath: dir }), rollup as unknown as FullSessionSummary);
       expect(store.loadSession(REAL_ID)).toMatchObject({
         toolCallCount: 5,
         estimatedCostUsd: 1.75,
@@ -1319,6 +1328,197 @@ describe('LocalSessionAggregator first spend of a day against a saved file', () 
       expect(merged.firstActivityByDayMs).toEqual(saved);
     },
   );
+});
+
+describe('saved modelBreakdown against the saved usage ledger', () => {
+  const MODEL = 'claude-sonnet-4-5';
+  const OTHER_MODEL = 'claude-opus-4-5';
+  const AT = new Date().setHours(9, 0, 0, 0);
+
+  function writerSaw(
+    calls: ReadonlyArray<{ usageId: string; costUsd: number; model?: string; agentId?: string }>,
+    startAt = AT,
+  ): FullSessionSummary {
+    const agg = new LocalSessionAggregator();
+    for (const [i, call] of calls.entries()) {
+      agg.recordTokenUsage(REAL_ID, {
+        usageId: call.usageId,
+        costUsd: call.costUsd,
+        model: call.model ?? MODEL,
+        inputTokens: 100,
+        outputTokens: 10,
+        timestamp: startAt + i,
+        ...(call.agentId !== undefined && { agentId: call.agentId }),
+      });
+    }
+    const [summary] = summariesOf(agg) as unknown as FullSessionSummary[];
+    return summary!;
+  }
+
+  function breakdownTotals(s: FullSessionSummary): { requests: number; costUsd: number } {
+    const entries = Object.values(s.modelBreakdown);
+    return {
+      requests: entries.reduce((n, e) => n + e.requestCount, 0),
+      costUsd: entries.reduce((n, e) => n + e.totalCostUsd, 0),
+    };
+  }
+
+  it('sums to the saved total when a restart saw different calls of the same model', () => {
+    const before = writerSaw([
+      { usageId: 'msg_1', costUsd: 1 },
+      { usageId: 'msg_2', costUsd: 2 },
+    ]);
+    const afterRestart = writerSaw([{ usageId: 'msg_3', costUsd: 4 }]);
+    const merged = mergeSummaries(before, afterRestart);
+
+    expect(merged.estimatedCostUsd).toBe(7);
+    expect(breakdownTotals(merged).costUsd).toBeCloseTo(7);
+    expect(merged.modelBreakdown[MODEL]).toMatchObject({
+      requestCount: 3,
+      totalInputTokens: 300,
+      totalOutputTokens: 30,
+    });
+  });
+
+  it('counts a call both writers saw once', () => {
+    const before = writerSaw([
+      { usageId: 'msg_1', costUsd: 1 },
+      { usageId: 'msg_2', costUsd: 2 },
+    ]);
+    const afterTakeover = writerSaw([
+      { usageId: 'msg_2', costUsd: 2 },
+      { usageId: 'msg_3', costUsd: 4 },
+    ]);
+    const merged = mergeSummaries(before, afterTakeover);
+
+    expect(merged.estimatedCostUsd).toBe(7);
+    expect(merged.modelBreakdown[MODEL]).toMatchObject({ requestCount: 3, totalCostUsd: 7 });
+  });
+
+  it('keeps a model only one writer saw, and counts subagent calls', () => {
+    const before = writerSaw([{ usageId: 'msg_1', costUsd: 1 }]);
+    const afterRestart = writerSaw([
+      { usageId: 'msg_2', costUsd: 3, model: OTHER_MODEL, agentId: 'agent-1' },
+    ]);
+    const merged = mergeSummaries(before, afterRestart);
+
+    expect(Object.keys(merged.modelBreakdown).sort()).toEqual([OTHER_MODEL, MODEL].sort());
+    expect(breakdownTotals(merged)).toEqual({ requests: 2, costUsd: 4 });
+  });
+
+  it('keeps the requests a pre-ledger file counted and adds the restart on top', () => {
+    const { usageLedger: _dropped, ...preLedger } = writerSaw([
+      { usageId: 'msg_1', costUsd: 1 },
+      { usageId: 'msg_2', costUsd: 2 },
+    ]);
+    const afterRestart = writerSaw([{ usageId: 'msg_3', costUsd: 4 }], AT + 60_000);
+    const merged = mergeSummaries(preLedger as FullSessionSummary, afterRestart);
+
+    expect(merged.estimatedCostUsd).toBe(7);
+    expect(merged.modelBreakdown[MODEL]).toMatchObject({ requestCount: 3, totalCostUsd: 7 });
+  });
+
+  it('counts a call once when a pre-ledger file and a ledger writer both saw it', () => {
+    const { usageLedger: _dropped, ...preLedger } = writerSaw([
+      { usageId: 'msg_1', costUsd: 1 },
+      { usageId: 'msg_2', costUsd: 2 },
+    ]);
+    const afterTakeover = writerSaw(
+      [
+        { usageId: 'msg_2', costUsd: 2 },
+        { usageId: 'msg_3', costUsd: 4 },
+      ],
+      AT + 1,
+    );
+    const merged = mergeSummaries(preLedger as FullSessionSummary, afterTakeover);
+
+    expect(merged.estimatedCostUsd).toBe(7);
+    expect(merged.modelBreakdown[MODEL]).toMatchObject({ requestCount: 3, totalCostUsd: 7 });
+  });
+
+  it('is unchanged by merging the same save in twice', () => {
+    const save = writerSaw([
+      { usageId: 'msg_1', costUsd: 1 },
+      { usageId: 'msg_2', costUsd: 2 },
+    ]);
+    const merged = mergeSummaries(mergeSummaries(save, save), save);
+    expect(merged.modelBreakdown).toEqual(save.modelBreakdown);
+  });
+});
+
+describe('folded writer shares model breakdown', () => {
+  const MODEL = 'claude-sonnet-4-5';
+  const AT = new Date().setHours(9, 0, 0, 0);
+
+  /** A writer's own share, as it comes back from its file. */
+  function shareOf(calls: ReadonlyArray<[string, number]>, startAt = AT): FullSessionSummary {
+    const agg = new LocalSessionAggregator();
+    agg.recordToolCall({ sessionId: REAL_ID, toolName: 'Read', timestamp: startAt, success: true });
+    for (const [i, [usageId, costUsd]] of calls.entries()) {
+      agg.recordTokenUsage(REAL_ID, {
+        usageId,
+        costUsd,
+        model: MODEL,
+        inputTokens: 100,
+        outputTokens: 10,
+        timestamp: startAt + i,
+      });
+    }
+    const [summary] = summariesOf(agg);
+    return deserializeFullSessionSummary(
+      JSON.parse(JSON.stringify(summary)) as Parameters<typeof deserializeFullSessionSummary>[0],
+    );
+  }
+
+  const fold = (...summaries: FullSessionSummary[]): FullSessionSummary =>
+    foldWriterContributions(
+      summaries.map((summary) => ({ summary, retracted: false })) as [
+        { summary: FullSessionSummary; retracted: boolean },
+        ...Array<{ summary: FullSessionSummary; retracted: boolean }>,
+      ],
+    );
+
+  it('counts a call two shares both hold once', () => {
+    const folded = fold(
+      shareOf([
+        ['msg_1', 1],
+        ['msg_2', 2],
+      ]),
+      shareOf(
+        [
+          ['msg_2', 2],
+          ['msg_3', 4],
+        ],
+        AT + 10,
+      ),
+    );
+    expect(folded.estimatedCostUsd).toBe(7);
+    expect(folded.modelBreakdown[MODEL]).toMatchObject({
+      requestCount: 3,
+      totalCostUsd: 7,
+      totalInputTokens: 300,
+    });
+  });
+
+  it('adds shares whose calls are disjoint', () => {
+    const folded = fold(
+      shareOf([['msg_1', 1]]),
+      shareOf([['msg_2', 2]], AT + 10),
+      shareOf([['msg_3', 4]], AT + 20),
+    );
+    expect(folded.estimatedCostUsd).toBe(7);
+    expect(folded.modelBreakdown[MODEL]).toMatchObject({ requestCount: 3, totalCostUsd: 7 });
+  });
+
+  it('adds the requests a share without a ledger counted', () => {
+    const { usageLedger: _dropped, ...preLedger } = shareOf([
+      ['msg_1', 1],
+      ['msg_2', 2],
+    ]);
+    const folded = fold(preLedger as FullSessionSummary, shareOf([['msg_3', 4]], AT + 10));
+    expect(folded.estimatedCostUsd).toBe(7);
+    expect(folded.modelBreakdown[MODEL]).toMatchObject({ requestCount: 3, totalCostUsd: 7 });
+  });
 });
 
 describe('LocalSessionAggregator timeline cap', () => {
