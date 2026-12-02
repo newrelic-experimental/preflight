@@ -150,7 +150,10 @@ export class SkillRunLedger {
   /** A call's outcome changed after it was recorded, as a late result for an orphan or a later failure event does. */
   recordAmend(previous: ToolCallRecord, amended: ToolCallRecord): void {
     const run = previous.activeSkill && this.runs.get(previous.activeSkill.runId);
-    if (run) run.totals.errorCount += Number(!amended.success) - Number(!previous.success);
+    if (!run) return;
+    run.totals.errorCount += Number(!amended.success) - Number(!previous.success);
+    const index = run.calls.findIndex((call) => call.id === previous.id);
+    if (index >= 0) run.calls[index] = amended;
   }
 
   recordClosedTurn(turn: ClosedTurn): void {

@@ -220,6 +220,34 @@ describe('SkillRunLedger run counts', () => {
     expect(closed).toMatchObject([{ toolCallCount: 3, errorCount: 2 }]);
   });
 
+  it('counts anti-patterns over the amended outcomes', () => {
+    const { closed, ledger, call } = makeLedger();
+    const stamp = makeStamp('run-1');
+    ledger.recordRunOpened(stamp, { sessionId: SESSION, timestamp: 0 });
+    for (const i of [1, 2, 3]) {
+      call(
+        makeCall({
+          toolName: 'Edit',
+          toolUseId: `e${i}`,
+          filePath: '/a.ts',
+          activeSkill: stamp,
+          timestamp: i * 1_000,
+        }),
+      );
+      const test = bash(`t${i}`, {
+        isTestCommand: true,
+        activeSkill: stamp,
+        timestamp: i * 1_000 + 500,
+      });
+      call(test);
+      ledger.recordAmend(test, { ...test, success: false });
+    }
+    ledger.recordPrompt(SESSION, 9_000);
+    ledger.flush();
+
+    expect(closed).toMatchObject([{ errorCount: 3, antiPatternCount: 3 }]);
+  });
+
   it('reports zeros for a run that made no calls', () => {
     const { closed, ledger } = makeLedger();
     ledger.recordRunOpened(makeStamp('run-1'), { sessionId: SESSION, timestamp: 0 });
