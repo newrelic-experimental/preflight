@@ -295,6 +295,8 @@ export interface TokenEvent {
   readonly cacheCreation1hTokens?: number;
   readonly model: string;
   readonly sessionId?: string;
+  /** The API call's id (`TokenHookEvent.messageId`): the key of its usage-ledger entry. */
+  readonly usageId?: string;
   /** See `TokenHookEvent.responseMs`'s doc comment. */
   readonly responseMs?: number;
   /** The report's platform: the line's own stamp, else its source's (see `TOKEN_SOURCE_PLATFORM`). */
@@ -400,6 +402,12 @@ export interface ToolCallRecord {
   /** `owner/repo` a GitHub MCP PR tool call named, from its `owner` and `repo` inputs. */
   readonly mcpPrRepo?: string;
   readonly [key: string]: unknown;
+}
+
+const AMENDABLE_ERROR_TYPES = new Set(['timeout', 'rejected']);
+
+export function isAwaitingLatePost(record: Pick<ToolCallRecord, 'errorType'>): boolean {
+  return record.errorType !== undefined && AMENDABLE_ERROR_TYPES.has(record.errorType);
 }
 
 export function amendRecord(previous: ToolCallRecord, amend: ToolCallRecord): ToolCallRecord {

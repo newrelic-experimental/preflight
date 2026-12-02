@@ -16,6 +16,7 @@ import {
 import type { SettingsPatch } from '../api/client';
 import { DigestPreviewDialog } from '../components/DigestPreviewDialog';
 import { EmptyState } from '../components/EmptyState';
+import { LocalAlertRulesCard } from '../components/LocalAlertRulesCard';
 import { Button, Card, Eyebrow, Pill, SectionHeader } from '../components/ui';
 import { formatUsd } from '../lib/format';
 
@@ -226,6 +227,8 @@ export function Alerts(): JSX.Element {
           </>
         )}
       </Card>
+
+      <LocalAlertRulesCard />
 
       {/* Alert Thresholds */}
       <Card padding="md" className="mb-4">

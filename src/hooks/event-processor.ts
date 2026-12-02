@@ -12,6 +12,8 @@
  *     without a post within their permission wait (pendingTtlMs) → rejected record
  *   - Post events with no pending pre whose call was not already counted,
  *     here or in counted/ → record with durationMs: null
+ *   - A second post for a session's toolUseId that already has a record and
+ *     no pending pre → amends that record
  */
 
 import { randomUUID } from 'node:crypto';
@@ -454,8 +456,9 @@ export class HookEventProcessor {
   private registeredAdaptersByName: Map<string, PlatformAdapter> | null = null;
   /**
    * In-memory, per-agent dedup of subagent turns by messageId (one DedupRing
-   * per agent, LRU-bounded across agents). It cannot stop a double count
-   * across a restart; SubagentWatcher gets that from the BilledTurnLedger.
+   * per agent, LRU-bounded across agents). Session cost does not depend on
+   * it: CostTracker keys each subagent turn by its messageId, across restarts
+   * too.
    */
   private readonly subagentDedupRegistry = new DedupRingRegistry(50, 4096);
   /**
@@ -472,15 +475,18 @@ export class HookEventProcessor {
   private readonly workflowRunDedup = new Set<string>();
   private readonly workflowRunDedupOrder: string[] = [];
   /**
-   * In-memory, per-session dedup of token events by messageId. It cannot stop
-   * a double count across a restart or across sessions; parent-transcript
-   * turns get that from the BilledTurnLedger in ParentTranscriptWatcher.
+   * In-memory, per-session dedup of token events by messageId, a cheap first
+   * filter for consumers such as AiTurnCost. Session cost does not depend on
+   * it: CostTracker keys every usage by the same id (`TokenEvent.usageId`),
+   * across restarts too. Across sessions (a fork), the BilledTurnLedger in
+   * the watchers decides.
    */
   private readonly tokenDedupRegistry = new DedupRingRegistry(50, 4096);
 
   private readonly pending: Map<string, PendingEntry> = new Map();
   private readonly countedUnpaired: Map<string, CountedUnpaired> = new Map();
   private readonly unpersistedCountedIds = new Map<string, string>();
+  private readonly completedCalls = new Map<string, ToolCallRecord>();
   private readonly maxPendingEvents: number;
   private intervalId: ReturnType<typeof setInterval> | null = null;
   private running = false;
@@ -845,6 +851,14 @@ export class HookEventProcessor {
       `${event.tool}:${event.timestamp}:${randomUUID()}`;
     const pendingPre = this.pending.get(key)?.event;
     this.pending.delete(key);
+    const completedKey =
+      toolUseId === undefined ? undefined : `${event.sessionId ?? ''}\u0000${toolUseId}`;
+    const completed =
+      pendingPre || completedKey === undefined ? undefined : this.completedCalls.get(completedKey);
+    if (completed) {
+      this.amendCompletedCall(completedKey!, completed, event);
+      return;
+    }
     const counted = pendingPre ? undefined : this.takeCountedUnpaired(event);
     if (counted === 'counted-elsewhere') {
       logger.debug('Late post for a call already counted — dropped', {
@@ -879,6 +893,7 @@ export class HookEventProcessor {
         ...attributionFields(preEvent, event),
         ...toolFields,
       };
+      this.rememberCompletedCall(completedKey, record);
       if (counted) {
         this.emitAmend(record);
         if (counted.admitted) this.emitWorkflowAgent(record);
@@ -908,8 +923,31 @@ export class HookEventProcessor {
         ...attributionFields(undefined, event),
         ...toolFields,
       };
+      this.rememberCompletedCall(completedKey, record);
       this.emitRecord(record);
     }
+  }
+
+  private amendCompletedCall(key: string, first: ToolCallRecord, event: PostHookEvent): void {
+    const outcome = outcomeFields(event);
+    const record: ToolCallRecord = {
+      ...parseToolSpecificFields(first.toolName, undefined, event.toolOutput),
+      ...outcome,
+      ...first,
+      success: first.success && outcome.success,
+    };
+    if (Object.keys(record).every((field) => record[field] === first[field])) return;
+    this.completedCalls.set(key, record);
+    this.emitAmend(record);
+  }
+
+  private rememberCompletedCall(key: string | undefined, record: ToolCallRecord): void {
+    if (key === undefined) return;
+    if (this.completedCalls.size >= this.maxPendingEvents) {
+      const oldest = this.completedCalls.keys().next().value;
+      if (oldest !== undefined) this.completedCalls.delete(oldest);
+    }
+    this.completedCalls.set(key, record);
   }
 
   private handleSelfReportEvent(event: SelfReportHookEvent): void {
@@ -966,6 +1004,8 @@ export class HookEventProcessor {
       ...(cacheCreation1hTokens > 0 && { cacheCreation1hTokens }),
       model: event.model ?? 'unknown',
       sessionId: event.sessionId,
+      ...(typeof event.messageId === 'string' &&
+        event.messageId.length > 0 && { usageId: event.messageId.slice(0, 256) }),
       ...(event.responseMs !== undefined && { responseMs: event.responseMs }),
       ...(platform !== undefined && { platform }),
     };

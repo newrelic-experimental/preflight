@@ -875,6 +875,79 @@ export const fetchCollaborationProfile = (
 
 export const fetchRecentAlerts = (signal?: AbortSignal): Promise<AlertEvent[]> =>
   getJson<AlertEvent[]>('/api/alerts/recent', signal);
+
+// Mirrors GET /api/alerts/rules (LocalAlertRuleStatus in
+// src/alerts/local-alert-engine.ts). Optional fields exist only on the
+// rule types that carry them.
+export type LocalAlertRuleType =
+  | 'cost.window'
+  | 'efficiency.below'
+  | 'antipattern.count'
+  | 'latency.percentile'
+  | 'budget.session'
+  | 'budget.daily'
+  | 'budget.weekly'
+  | 'tool.failure';
+
+export interface LocalAlertRuleView {
+  readonly id: string;
+  readonly name: string;
+  readonly type: LocalAlertRuleType;
+  readonly severity: 'info' | 'warning' | 'critical';
+  readonly enabled: boolean;
+  readonly firing?: boolean;
+  readonly threshold: number;
+  readonly operator: 'above' | 'below' | 'above_or_equals' | 'below_or_equals';
+  readonly deduplicateSeconds: number;
+  readonly channels: readonly ('banner' | 'os')[];
+  readonly description?: string;
+  readonly windowSeconds?: number;
+  readonly costPeriod?: 'session' | 'today' | 'week';
+  readonly patternType?: string;
+  readonly percentile?: 50 | 95 | 99;
+  readonly tool?: string;
+}
+
+export interface AlertRulesResponse {
+  readonly rules: readonly LocalAlertRuleView[];
+  // Absent when the server has no rules file path to edit.
+  readonly file?: {
+    readonly revision: string;
+    readonly invalid: readonly string[];
+    readonly unparseable: boolean;
+  };
+}
+
+export const fetchAlertRules = (signal?: AbortSignal): Promise<AlertRulesResponse> =>
+  getJson<AlertRulesResponse>('/api/alerts/rules', signal);
+
+// A rejected save. `code` is the server's error slug (validation_failed,
+// stale_revision, file_not_editable); `errors` holds field-level messages.
+export class AlertRulesSaveError extends Error {
+  constructor(
+    readonly code: string,
+    readonly errors: readonly string[],
+  ) {
+    super(code);
+    this.name = 'AlertRulesSaveError';
+  }
+}
+
+export const saveAlertRules = async (
+  revision: string,
+  rules: readonly LocalAlertRuleView[],
+): Promise<{ readonly revision: string }> => {
+  const res = await fetch('/api/alerts/rules', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ revision, rules }),
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string; errors?: string[] };
+    throw new AlertRulesSaveError(body.error ?? String(res.status), body.errors ?? []);
+  }
+  return (await res.json()) as { revision: string };
+};
 export const fetchSessionReplay = (
   id: string,
   signal?: AbortSignal,
@@ -994,7 +1067,7 @@ export interface RiskIndicators {
 
 export interface PrEvent {
   readonly timestamp: number;
-  readonly action: 'create' | 'merge' | 'view' | 'edit' | 'ready' | 'checks';
+  readonly action: 'create' | 'merge' | 'close' | 'reopen' | 'view' | 'edit' | 'ready' | 'checks';
   readonly prNumber: string | null;
 }
 
@@ -1697,6 +1770,7 @@ export const qk = {
   claudeMdImpact: ['claudemd-impact'] as const,
   collaborationProfile: ['collaboration-profile'] as const,
   alertsRecent: ['alerts', 'recent'] as const,
+  alertsRules: ['alerts', 'rules'] as const,
   sessionReplay: (id: string) => ['session', id, 'replay'] as const,
   sessionSubagents: (id: string) => ['session', id, 'subagents'] as const,
   agentCalls: (sessionId: string, agentId: string) =>

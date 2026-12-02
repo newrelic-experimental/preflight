@@ -1271,3 +1271,45 @@ describe('LocalAlertEngine — unavailable cost', () => {
     expect(engine.evaluate(makeSnapshot({ cost: null }), T0 + 1000)).toEqual([]);
   });
 });
+
+describe('LocalAlertEngine.getRuleStatuses', () => {
+  it('returns every loaded rule, marking only the firing one', () => {
+    const engine = new LocalAlertEngine();
+    engine.loadRules([
+      makeBudgetRule({ threshold: 80 }),
+      makeBudgetRule({ id: 'other-budget', threshold: 90 }),
+    ]);
+    engine.evaluate(
+      makeSnapshot({
+        cost: { sessionUsd: 4, todayUsd: 0, weekUsd: 0 },
+        budgetThresholds: [{ period: 'session', thresholdPct: 80, spentUsd: 4, budgetUsd: 5 }],
+      }),
+      1700000000000,
+    );
+    const statuses = engine.getRuleStatuses();
+    expect(statuses.map((r) => [r.id, r.firing])).toEqual([
+      ['session-budget', true],
+      ['other-budget', false],
+    ]);
+    expect(statuses[0]).toMatchObject({ type: 'budget.session', threshold: 80 });
+  });
+
+  it('does not report a rule firing once it is disabled', () => {
+    const engine = new LocalAlertEngine();
+    engine.loadRules([makeBudgetRule({ threshold: 80 })]);
+    engine.evaluate(
+      makeSnapshot({
+        cost: { sessionUsd: 4, todayUsd: 0, weekUsd: 0 },
+        budgetThresholds: [{ period: 'session', thresholdPct: 80, spentUsd: 4, budgetUsd: 5 }],
+      }),
+      1700000000000,
+    );
+    expect(engine.getRuleStatuses()[0]!.firing).toBe(true);
+    engine.loadRules([makeBudgetRule({ threshold: 80, enabled: false })]);
+    expect(engine.getRuleStatuses()[0]!.firing).toBe(false);
+  });
+
+  it('is empty before any rules load', () => {
+    expect(new LocalAlertEngine().getRuleStatuses()).toEqual([]);
+  });
+});

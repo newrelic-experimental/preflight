@@ -217,6 +217,40 @@ describe('foldWriterContributions', () => {
     expect(fold([rated(START + 1000, calls), failed]).toolSuccessRate).toBe(15 / 24);
   });
 
+  it("keeps one writer's copy of a shared call in the rate and the timeline: its outcome over a pre awaiting its post, else the newest", () => {
+    const call = { toolUseId: 'toolu_split', toolName: 'Read', timestamp: START + 5 };
+    type Copy = { durationMs: number | null; success: boolean; errorType?: string };
+    const share = (endTime: number, copy: Copy) =>
+      contribution({
+        ...summaryOf({ ...randomShare(mulberry32(endTime), 0), calls: [call], endTime }),
+        timeline: [{ ...call, ...copy }],
+        toolSuccessRate: copy.success ? 1 : 0,
+      });
+    const seen: Copy = { durationMs: 40, success: true };
+    const failed: Copy = { durationMs: 40, success: false, errorType: 'tool_error' };
+    const timedOut: Copy = { durationMs: null, success: false, errorType: 'timeout' };
+    const rejected: Copy = { durationMs: null, success: false, errorType: 'rejected' };
+    const cases: [Copy, Copy, Copy][] = [
+      [seen, timedOut, seen],
+      [timedOut, seen, seen],
+      [rejected, seen, seen],
+      [failed, seen, seen],
+      [seen, failed, failed],
+    ];
+    for (const [older, newer, kept] of cases) {
+      const folded = fold([share(START + 1000, older), share(START + 2000, newer)]);
+      expect(folded).toMatchObject({ toolCallCount: 1, toolSuccessRate: Number(kept.success) });
+      expect(folded.timeline).toEqual([{ ...call, ...kept }]);
+    }
+  });
+
+  it('counts two calls one writer made in one millisecond with one tool and no toolUseId', () => {
+    const read = { toolName: 'Read', timestamp: START + 5, durationMs: 1, success: true };
+    const parallel = file({ toolCallCount: 2, toolBreakdown: { Read: 2 }, timeline: [read, read] });
+    const other = summaryOf({ ...randomShare(mulberry32(3), 1), calls: [], endTime: START + 2000 });
+    expect(fold([contribution(parallel), contribution(other)]).toolCallCount).toBe(2);
+  });
+
   it('counts each call by its toolUseId when writers share some of them', () => {
     for (let seed = 1; seed <= RUNS; seed++) {
       const shares = randomShares(seed);

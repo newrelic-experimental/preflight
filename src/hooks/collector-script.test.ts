@@ -29,6 +29,7 @@ import {
   writeCwdBreadcrumb,
   writePpidBreadcrumb,
 } from './collector-script.js';
+import { redactSensitive } from '../config.js';
 import { CLAUDE_CODE_ENV_SIGNALS } from '../platforms/claude-code-adapter.js';
 import { createDefaultRegistry } from '../platforms/platform-registry.js';
 import { PLATFORM_NAMES } from '../platforms/platform-names.js';
@@ -37,6 +38,7 @@ import { parseToolSpecificFields } from './tool-parsers.js';
 import { DRAIN_SEAL } from '../storage/hook-buffer.js';
 import { sessionBreadcrumbs } from './session-resolver.js';
 import { HookEventProcessor } from './event-processor.js';
+import { GitEfficiencyTracker } from '../metrics/git-efficiency-tracker.js';
 import { LocalStore } from '../storage/local-store.js';
 import type { ToolCallRecord } from '../storage/types.js';
 
@@ -1707,6 +1709,276 @@ describe('collector-script', () => {
       });
     });
 
+    describe('redacts a secret split across argv or named by its key', () => {
+      const recorded = (value: Record<string, unknown>): unknown[] => {
+        process.env.NEW_RELIC_AI_MCP_RECORD_CONTENT = 'true';
+        processHook(makePreToolUse({ tool_input: value }));
+        processHook(makePostToolUse({ tool_response: value }));
+        const [pre, post] = readBufferEvents();
+        return [pre!.inputContent, post!.outputContent].map((c) => JSON.parse(c as string));
+      };
+
+      const words = Array.from({ length: 40 }, (_, i) => `file-${i}.ts`);
+      const many = Array.from({ length: 3000 }, (_, i) => `src/module-${i}/index.ts`);
+      const argv: [string[], string[]][] = [
+        [
+          ['curl', '-u', 'me:hunter2'],
+          ['curl', '-u', '[REDACTED]'],
+        ],
+        [
+          ['--password', 'hunter2'],
+          ['--password', '[REDACTED]'],
+        ],
+        [
+          ['curl', '-s', '-H', 'X-Api-Key: hunter2', 'https://x'],
+          ['curl', '-s', '-H', '[REDACTED]', 'https://x'],
+        ],
+        [
+          ['mysql', '-phunter2', 'db'],
+          ['mysql', '[REDACTED]', 'db'],
+        ],
+        [
+          ['docker', 'login', '-p', 'hunter2', 'it\'s "quoted"'],
+          ['docker', 'login', '-p', '[REDACTED]', 'it\'s "quoted"'],
+        ],
+        [
+          ['redis-cli', '-a', 'hunter2', 'ping'],
+          ['redis-cli', '-a', '[REDACTED]', 'ping'],
+        ],
+        [
+          ['curl', '-A', "it's me", '-u', 'me:hunter2', 'https://x'],
+          ['curl', '-A', "it's me", '-u', '[REDACTED]', 'https://x'],
+        ],
+        [
+          ['--password', '', 'next'],
+          ['--password', '[REDACTED]', 'next'],
+        ],
+        [
+          ['--token', 'hunter2', ...words, '--password', 'hunter2', 'last'],
+          ['--token', '[REDACTED]', ...words, '--password', '[REDACTED]', 'last'],
+        ],
+        [
+          [...words, '--password', 'hunter2'],
+          [...words, '--password', '[REDACTED]'],
+        ],
+        [
+          ['--password', 'ACTED]'],
+          ['--password', '[REDACTED]'],
+        ],
+        [
+          ['--token', 'hunter2', 'API_TOKEN=hunter2', '--password', 'hunter2'],
+          ['--token', '[REDACTED]', 'API_[REDACTED]', '--password', '[REDACTED]'],
+        ],
+      ];
+
+      it.each(argv)('hides the value in %j as the command string would', (args, stored) => {
+        expect(recorded({ args })).toEqual([{ args: stored }, { args: stored }]);
+        expect(redactSensitive(args.join(' '))).not.toContain('hunter2');
+      });
+
+      it('reads numbers as words of the command and keeps them', () => {
+        const args = ['curl', '-u', 'me:hunter2', '--max-time', 5, 'https://x'];
+
+        expect(recorded({ args })).toEqual([
+          { args: ['curl', '-u', '[REDACTED]', '--max-time', 5, 'https://x'] },
+          { args: ['curl', '-u', '[REDACTED]', '--max-time', 5, 'https://x'] },
+        ]);
+      });
+
+      it.each([
+        ['--token', 'hunter2', ...many],
+        [...many, '--password', 'hunter2'],
+      ])('reads only the words of a long array that redact differently', (...args) => {
+        process.env.NEW_RELIC_AI_MCP_MAX_CONTENT_LENGTH = '1048576';
+        const stored = args.map((arg) => (arg === 'hunter2' ? '[REDACTED]' : arg));
+        expect(recorded({ args })).toEqual([{ args: stored }, { args: stored }]);
+      });
+
+      it('reads the words of an array up to the content cap', () => {
+        process.env.NEW_RELIC_AI_MCP_RECORD_CONTENT = 'true';
+        processHook(
+          makePostToolUse({ tool_response: { args: ['--password', 'hunter2', ...many] } }),
+        );
+
+        const stored = readBufferEvents()[0]!.outputContent as string;
+        expect(stored).toMatch(/^\{"args":\["--password","\[REDACTED\]","src\/module-0/);
+        expect(stored).toMatch(/\.\.\.\[truncated\]$/);
+      });
+
+      it('reads every string the cap keeps, however many numbers come first', () => {
+        process.env.NEW_RELIC_AI_MCP_RECORD_CONTENT = 'true';
+        process.env.NEW_RELIC_AI_MCP_MAX_CONTENT_LENGTH = '256';
+        const args = [...Array.from({ length: 100 }, () => 1), '--password', 'hunter2'];
+        processHook(makePostToolUse({ tool_response: { args } }));
+
+        const stored = readBufferEvents()[0]!.outputContent as string;
+        expect(stored).toContain('"--password","[REDACTED]"');
+      });
+
+      it('keeps the objects of an array that is not a command', () => {
+        const [input] = recorded({ args: ['--password', { a: 1 }, 'hunter2'] });
+        expect((input as { args: unknown[] }).args[1]).toEqual({ a: 1 });
+      });
+
+      it('hides the words it has no budget to read in a long array with secrets at both ends', () => {
+        process.env.NEW_RELIC_AI_MCP_MAX_CONTENT_LENGTH = '1048576';
+        const args = ['--token', 'hunter2', ...many, '--password', 'hunter2'];
+        const [input] = recorded({ args });
+        const stored = (input as { args: string[] }).args;
+        expect(stored.slice(0, 3)).toEqual(['--token', '[REDACTED]', many[0]]);
+        expect(stored.at(-3)).toBe('[REDACTED]');
+        expect(JSON.stringify(input)).not.toContain('hunter2');
+      });
+
+      it('keeps a curl -d value whose quote and options are its own text', () => {
+        const args = ['curl', '-d', "it's -u me:hunter2", 'https://x'];
+        expect(recorded({ args })).toEqual([{ args }, { args }]);
+      });
+
+      it.each([
+        ['echo', '--password-file', 'hunter2'],
+        ['rg', '-u', 'hunter2'],
+        ['--password', '-v'],
+        ['git', 'commit', '-m', 'rotate the token'],
+      ])('keeps %j, which the command string keeps too', (...args) => {
+        expect(recorded({ args })).toEqual([{ args }, { args }]);
+        expect(redactSensitive(args.join(' '))).toBe(args.join(' '));
+      });
+
+      it.each([
+        { password: 'hunter2' },
+        { env: { API_TOKEN: 'hunter2' } },
+        { aws_secret_access_key: 'hunter2' },
+        { apiKey: 'hunter2' },
+        { 'X-Api-Key': 'hunter2' },
+        { client_secret: 'hunter2' },
+        { passphrase: 'hunter2' },
+        { stripeApiKey: 'hunter2' },
+        { headers: { Authorization: 'Basic aHVudGVyMg==' } },
+        { pin: { PASSWORD: 123456 } },
+      ])('hides the value of a key that names a secret in %j', (value) => {
+        const [input, output] = recorded(value);
+        expect(input).toEqual(output);
+        expect(JSON.stringify(input)).not.toMatch(/hunter2|aHVudGVyMg|123456/);
+        expect(JSON.stringify(input)).toContain('"[REDACTED]"');
+      });
+
+      it.each([
+        [{ password: ['arrPW-hunter'] }, { password: ['[REDACTED]'] }],
+        [{ token: [111, 222] }, { token: ['[REDACTED]', '[REDACTED]'] }],
+        [{ password: ['--password', 'hunter2'] }, { password: ['[REDACTED]', '[REDACTED]'] }],
+        [
+          { secret: ['hunter2', { note: 'hunter2', n: 5 }, true] },
+          { secret: ['[REDACTED]', { note: '[REDACTED]', n: '[REDACTED]' }, true] },
+        ],
+        [{ token: [['hunter2'], 'x'] }, { token: [['[REDACTED]'], '[REDACTED]'] }],
+        [
+          { password: [[['--password', 'hunter2']], [{ a: ['hunter2'] }]] },
+          { password: [[['[REDACTED]', '[REDACTED]']], [{ a: ['[REDACTED]'] }]] },
+        ],
+      ])(
+        'hides every string and number at any depth of an array under a secret key in %j',
+        (value, stored) => {
+          expect(recorded(value)).toEqual([stored, stored]);
+        },
+      );
+
+      it.each([
+        [
+          { env: [{ name: 'API_TOKEN', value: 'hunter2' }] },
+          { env: [{ name: 'API_TOKEN', value: '[REDACTED]' }] },
+        ],
+        [
+          { headers: [{ name: 'Authorization', value: 'Basic aHVudGVyMg==' }] },
+          { headers: [{ name: 'Authorization', value: '[REDACTED]' }] },
+        ],
+        [
+          { headers: [['Authorization', 'Basic aHVudGVyMg==']] },
+          { headers: [['Authorization', '[REDACTED]']] },
+        ],
+        [
+          { params: [{ key: 'apiKey', value: 'hunter2', type: 'text' }] },
+          { params: [{ key: 'apiKey', value: '[REDACTED]', type: 'text' }] },
+        ],
+        [
+          { Tags: [{ Key: 'db_password', Value: 123456 }] },
+          { Tags: [{ Key: 'db_password', Value: '[REDACTED]' }] },
+        ],
+        [
+          { env: [{ name: 'TOKEN', value: ['hunter2', ['hunter2']] }] },
+          { env: [{ name: 'TOKEN', value: ['[REDACTED]', ['[REDACTED]']] }] },
+        ],
+        [{ pair: ['secret', 123456] }, { pair: ['secret', '[REDACTED]'] }],
+      ])('hides the value of a pair whose name names a secret in %j', (value, stored) => {
+        expect(recorded(value)).toEqual([stored, stored]);
+      });
+
+      it('hides a header pair value whole, as the command string hides a Name:value header', () => {
+        const [input] = recorded({ headers: [['Authorization', 'Basic aHVudGVyMg==']] });
+        expect(input).toEqual({ headers: [['Authorization', '[REDACTED]']] });
+        expect(redactSensitive("http x Authorization:'Basic aHVudGVyMg=='")).toBe(
+          "http x Authorization:'[REDACTED]'",
+        );
+      });
+
+      it('keeps pairs whose name does not name a secret', () => {
+        const value = {
+          env: [
+            { name: 'path', value: '/tmp' },
+            { key: 'max_tokens', value: 1024 },
+            { name: 'password_file', value: '/etc/pw' },
+            { name: 'API_TOKEN', description: 'the token' },
+            { label: 'note', value: 'API_TOKEN' },
+          ],
+          headers: [
+            ['Accept', 'json'],
+            ['passwordPolicy', 'strict'],
+            ['token_count', 7],
+            ['API_TOKEN', 'is', 'set'],
+          ],
+        };
+
+        expect(recorded(value)).toEqual([value, value]);
+      });
+
+      it('walks an object under a secret key as usual', () => {
+        const value = {
+          token: { token_type: 'bearer', expires_in: 3600, access_token: 'hunter2' },
+        };
+
+        expect(recorded(value)).toEqual([
+          { token: { token_type: 'bearer', expires_in: 3600, access_token: '[REDACTED]' } },
+          { token: { token_type: 'bearer', expires_in: 3600, access_token: '[REDACTED]' } },
+        ]);
+      });
+
+      it('keeps arrays under keys that only mention a secret', () => {
+        const value = {
+          tokens_used: [1, 2],
+          passwordPolicy: ['min8'],
+          token: [],
+        };
+
+        expect(recorded(value)).toEqual([value, value]);
+      });
+
+      it('keeps keys that only mention a secret, and values that are not strings or numbers', () => {
+        const value = {
+          passwordPolicy: 'strict',
+          password_file: '/etc/pw',
+          tokenizer: 'bpe',
+          max_tokens: 1024,
+          token_count: 7,
+          apiKeyId: 'key-1',
+          authorization_url: 'https://x',
+          password: true,
+          token: null,
+        };
+
+        expect(recorded(value)).toEqual([value, value]);
+      });
+    });
+
     it('truncates content exceeding max length', () => {
       process.env.NEW_RELIC_AI_MCP_RECORD_CONTENT = 'true';
       process.env.NEW_RELIC_AI_MCP_MAX_CONTENT_LENGTH = '256';
@@ -2363,6 +2635,77 @@ describe('collector-script', () => {
         }),
       );
       expect(readBufferLines('traj-abc123')).toHaveLength(0);
+    });
+  });
+
+  describe('GitHub MCP pull request calls from Cursor and Windsurf hooks', () => {
+    type Call = (tool: string, result: unknown) => Record<string, unknown>[];
+    const args = { owner: 'acme', repo: 'widgets', pullNumber: 7 };
+    const toolResult = (text: string, isError?: boolean) => ({
+      content: [{ type: 'text', text }],
+      ...(isError !== undefined && { isError }),
+    });
+    const failed = (text: string) => JSON.stringify(toolResult(text, true));
+    const succeeded = (text: string, isError?: false) => JSON.stringify(toolResult(text, isError));
+
+    const cursorCall: Call = (tool, result) => {
+      const call = {
+        conversation_id: 'conv-pr',
+        mcp_server_name: 'github',
+        tool_name: tool,
+        tool_input: JSON.stringify(args),
+      };
+      return [
+        { ...call, hook_event_name: 'beforeMCPExecution' },
+        { ...call, hook_event_name: 'afterMCPExecution', result_json: result, duration: 120 },
+      ];
+    };
+    const windsurfCall: Call = (tool, result) => {
+      const toolInfo = { mcp_server_name: 'github', mcp_tool_name: tool, mcp_tool_arguments: args };
+      return [
+        { agent_action_name: 'pre_mcp_tool_use', trajectory_id: 'traj-pr', tool_info: toolInfo },
+        {
+          agent_action_name: 'post_mcp_tool_use',
+          trajectory_id: 'traj-pr',
+          tool_info: { ...toolInfo, mcp_result: result },
+        },
+      ];
+    };
+
+    function prCounts(...payloads: Record<string, unknown>[]) {
+      for (const payload of payloads) processHook(JSON.stringify(payload));
+      const tracker = new GitEfficiencyTracker();
+      const store = new LocalStore(tmpDir);
+      new HookEventProcessor({ store, onRecord: (r) => tracker.recordToolCall(r) }).processEvents(
+        store.drainBuffer(),
+      );
+      const { created, merged } = tracker.getMetrics().prMetrics;
+      return { created, merged };
+    }
+
+    it.each([
+      ['Cursor', cursorCall],
+      ['Windsurf', windsurfCall],
+    ])('%s counts a create or merge only when the tool result is not an error', (_label, call) => {
+      const counts = prCounts(
+        ...call('create_pull_request', failed('422 Validation Failed')),
+        ...call('merge_pull_request', failed('405 Pull Request is not mergeable')),
+        ...call('create_pull_request', succeeded('https://github.com/acme/widgets/pull/8')),
+        ...call('merge_pull_request', succeeded('Pull request successfully merged', false)),
+      );
+
+      expect(counts).toEqual({ created: 1, merged: 1 });
+    });
+
+    it('reads a failed Windsurf merge whose mcp_result is an object', () => {
+      const counts = prCounts(
+        ...windsurfCall(
+          'merge_pull_request',
+          toolResult('405 Pull Request is not mergeable', true),
+        ),
+      );
+
+      expect(counts).toEqual({ created: 0, merged: 0 });
     });
   });
 

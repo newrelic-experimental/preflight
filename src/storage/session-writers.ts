@@ -6,20 +6,21 @@ import { renameIntoPlace } from './rename-into-place.js';
 import {
   addSummaries,
   byWriteOrder,
+  callIndex,
   combineSessionFiles,
   deserializeFullSessionSummary,
-  callIndex,
   exactTotalsOf,
   heldIn,
   isSavedCall,
   subtractCallUsageParts,
   subtractSummaries,
+  withSharedLedgerCost,
   warnOnce,
   type CallIdentity,
   type FullSessionSummary,
   type SerializedFullSessionSummary,
 } from './session-store.js';
-import type { ReplayTimelineEntry } from './types.js';
+import { isAwaitingLatePost, type ReplayTimelineEntry } from './types.js';
 
 /**
  * Each writer's files for session `<sid>` live in `sessions/.writers/<sid>/`,
@@ -97,9 +98,10 @@ export function createOnce(path: string, body: string): void {
  * One writer's own share of a session: only what this process drained, never a
  * total seeded from the saved file. Hook events and transcript turns are each
  * drained once, so shares add, except a call two writers hold: one whose pre
- * and post two engines drained, or one an engine forwarded to the homelab
- * server. Its counts must include every call its timeline holds by toolUseId,
- * under that entry's tool name, so the fold can take the repeat back out.
+ * and post two engines drained, one an engine replayed at adoption that the
+ * rollup it saved then also holds, or one an engine forwarded to the homelab
+ * server. Its counts must include every call its timeline holds, under that
+ * entry's tool name, so the fold can take the repeat back out.
  */
 export interface WriterContribution {
   readonly summary: FullSessionSummary;
@@ -122,23 +124,30 @@ const NO_ESTIMATES: ByteEstimateLedger = {
 /**
  * The session every writer's share adds up to. Inputs fold oldest writer first,
  * so the result does not depend on the order they are listed in. One call two
- * writers both hold counts once where the timelines carry its toolUseId.
- * Retraction is a fact about the session, so one retracted writer drops every
- * writer's estimates.
+ * writers both hold counts once, in the counts and the success rate, where both
+ * timelines carry it: by its toolUseId, else by its timestamp and tool name.
+ * Retraction is a fact about the session, so one retracted writer without a
+ * usage ledger drops every writer's estimates (see `retracts`).
  */
 export function foldWriterContributions(
   contributions: readonly [WriterContribution, ...WriterContribution[]],
 ): FullSessionSummary {
-  const retracted = contributions.some((c) => c.retracted);
+  const retracted = contributions.some(retracts);
   const summaries = contributions
     .map((c) => (retracted ? withoutEstimates(c.summary) : c.summary))
     .sort(byWriteOrder);
+  const repeatsOf = repeatedCalls(summaries);
   const sum = {
-    ...summaries.reduce((a, b) => addSummaries(a, b)),
+    ...withSharedLedgerCost(
+      summaries
+        .map((s, i) => withoutTimelineEntries(s, repeatsOf[i]))
+        .reduce((a, b) => addSummaries(a, b)),
+      summaries,
+    ),
     ...standingOutcome(summaries),
     toolSuccessRate: foldedToolSuccessRate(summaries),
   };
-  const repeats = repeatedCalls(summaries).flat();
+  const repeats = repeatsOf.flat();
   if (repeats.length === 0) return sum;
   const toolBreakdown = { ...sum.toolBreakdown };
   for (const { toolName } of repeats) toolBreakdown[toolName] -= 1;
@@ -246,14 +255,34 @@ function foldedToolSuccessRate(inWriteOrder: readonly FullSessionSummary[]): num
   return calls > 0 ? successes / calls : null;
 }
 
-function repeatedCalls(summaries: readonly FullSessionSummary[]): ReplayTimelineEntry[][] {
-  const seen = callIndex();
-  return summaries.map((s) => {
-    const calls = s.timeline ?? [];
-    const repeats = calls.filter(seen.has);
-    for (const e of calls) seen.add(e);
-    return repeats;
-  });
+function repeatedCalls(inWriteOrder: readonly FullSessionSummary[]): ReplayTimelineEntry[][] {
+  const anyKept = callIndex();
+  const kept = inWriteOrder.map(() => callIndex());
+  const repeats = inWriteOrder.map((): ReplayTimelineEntry[] => []);
+  const newestFirst = [...inWriteOrder.keys()].reverse();
+  for (const awaitingPost of [false, true]) {
+    for (const i of newestFirst) {
+      for (const e of inWriteOrder[i].timeline ?? []) {
+        if (isAwaitingLatePost(e) !== awaitingPost) continue;
+        if (anyKept.has(e) && kept.some((other, j) => j !== i && other.has(e))) {
+          repeats[i].push(e);
+        } else {
+          kept[i].add(e);
+          anyKept.add(e);
+        }
+      }
+    }
+  }
+  return repeats;
+}
+
+function withoutTimelineEntries(
+  s: FullSessionSummary,
+  entries: readonly ReplayTimelineEntry[],
+): FullSessionSummary {
+  if (entries.length === 0) return s;
+  const dropped = new Set(entries);
+  return { ...s, timeline: s.timeline?.filter((e) => !dropped.has(e)) };
 }
 
 function withoutEstimates(s: FullSessionSummary): FullSessionSummary {
@@ -319,10 +348,25 @@ export function foldSessionFiles(
   const parts = legacy.length > 0 ? [...files.writers, combineCaptures(legacy)] : files.writers;
   return {
     summary: foldWriterContributions(parts as [WriterContribution]),
-    retracted: parts.some((p) => p.retracted),
+    retracted: parts.some(retracts),
   };
 }
 
+/**
+ * Whether a share retracts the session's estimates. One that carries a usage
+ * ledger does not: the report that retired its estimates is in that ledger,
+ * and the union retires each writer's estimates made before it, not after.
+ */
+function retracts(c: WriterContribution): boolean {
+  return c.retracted && c.summary.usageLedger === undefined;
+}
+
+/**
+ * Captures combine as index files do. Captures whose files held one call, in
+ * their timeline or left to a writer, are views of one history, each taken
+ * later, so they max-merge. An older build's own file beside the pre-upgrade
+ * index shares none and adds.
+ */
 function combineCaptures(captures: readonly LegacyCapture[]): WriterContribution {
   const calls = new Map(
     captures.map((c) => [c.summary, [...(c.summary.timeline ?? []), ...c.leftToWriters]]),

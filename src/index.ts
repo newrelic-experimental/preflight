@@ -33,7 +33,7 @@ import { DEFAULT_MAX_PENDING, HookEventProcessor } from './hooks/index.js';
 import { isPlatformDetectionFellBack } from './hooks/platform-detection-health.js';
 import { ParentTranscriptWatcher } from './hooks/parent-transcript-watcher.js';
 import { BilledTurnLedger, pruneBilledTurns } from './hooks/billed-turn-ledger.js';
-import { pruneSelfReportClaims } from './hooks/self-report.js';
+import { pruneSelfReportClaims, reportKey } from './hooks/self-report.js';
 import {
   isSyntheticSessionId,
   readJobState,
@@ -120,7 +120,7 @@ import { ToolSelectionScorer } from './metrics/tool-selection-scorer.js';
 import { TranscriptMessageTracker } from './metrics/transcript-message-tracker.js';
 import { TrendAnalyzer } from './metrics/trend-analyzer.js';
 import { startModelRecommendationPublisher } from './metrics/model-recommendation-publisher.js';
-import { tokenUsageFromSubagentTurn, tokenUsageFromTokenEvent } from './metrics/token-usage.js';
+import { recordSubagentTurnUsage, recordTokenEventUsage } from './metrics/usage-recording.js';
 import { TurnCostAttributor } from './metrics/turn-cost-attributor.js';
 import { TurnTracker } from './metrics/turn-tracker.js';
 import { WorkflowRunTracker } from './metrics/workflow-run-tracker.js';
@@ -133,7 +133,6 @@ import { ProxyManager } from './proxy/index.js';
 import { AuditTrailManager } from './security/audit-trail.js';
 import { createArtifactIndex } from './artifacts/artifact-index.js';
 import { createServer } from './server.js';
-import type { CostBreakdown } from './core/index.js';
 import { createLogger } from './core/index.js';
 import { LocalStore } from './storage/index.js';
 import { hasLiveOwningEngine } from './storage/local-store.js';
@@ -1490,6 +1489,7 @@ async function main(): Promise<void> {
     // sessions it observes are never written to disk at all. See
     // local-session-aggregator.ts for why that hits Copilot but not Claude Code.
     const localSessionAggregator = new LocalSessionAggregator();
+    const usageSinks = { costTracker, modelUsageTracker, localSessionAggregator };
     const markOwnTaskBoundary = (timestamp: number): void =>
       localSessionAggregator.markTaskBoundary(
         sessionTracker?.getMetrics().sessionId ?? null,
@@ -1516,7 +1516,9 @@ async function main(): Promise<void> {
     const ownUnbookedCosts = new Map<string, UnbookedSeedCost>();
     const firstSaveBaselines = new FirstSaveBaselines();
     const savedSessionIds = new Set<string>();
-    const ownSavedSessionIds = new Set<string>();
+    const sessionsInEngineShare = new Set<string>();
+    // The rollup saved at adoption holds the tasks and quality signals the engine's trackers
+    // replayed, so its share leaves them out. The fold counts each replayed call once.
     const rolledUpAtAdoption = new Map<
       string,
       { readonly qualityProxy: QualityProxyRawCounts; readonly taskCount: number }
@@ -1540,7 +1542,7 @@ async function main(): Promise<void> {
       const previous = firstSave ? sessionStore!.loadSession(sessionId) : null;
       const result = engineWriter.save(contribution);
       if (result.kind === 'saved') {
-        ownSavedSessionIds.add(sessionId);
+        sessionsInEngineShare.add(sessionId);
         if (firstSave) rememberFirstSave(sessionId, previous, 'ownTrackers');
       }
       return result;
@@ -2068,6 +2070,8 @@ async function main(): Promise<void> {
           claudeMdTracker,
           collaborationProfiler,
           alertLog,
+          alertEngine,
+          alertRulesPath: config.alerts.rulesPath,
           taskDetector,
           efficiencyScorer,
           qualityProxyTracker,
@@ -2629,6 +2633,7 @@ async function main(): Promise<void> {
             record.inputSizeBytes ?? 0,
             record.outputSizeBytes ?? 0,
             estimateModel,
+            record.timestamp,
           );
         }
 
@@ -2645,39 +2650,17 @@ async function main(): Promise<void> {
         // are priced for that session's rollup only. --local owns no single
         // session and keeps folding everything.
         const isOwnEvent = isForThisEngine(tokenEvent.sessionId);
-        const openRun = skillActivationTracker.openRun(tokenEvent.sessionId);
+        const replyRun = skillActivationTracker.runAt(tokenEvent.sessionId, tokenEvent.timestamp);
         runOrHold(tokenEvent.sessionId, () => {
-          const closedTurn = turnCostAttributor.recordTokenEvent(tokenEvent, openRun);
+          const closedTurn = turnCostAttributor.recordTokenEvent(tokenEvent, replyRun);
           skillRunLedger.recordClosedTurn(closedTurn);
           if (isOwnEvent) capturedNrIngest?.ingestTurnCost(closedTurn);
         });
         seedLocalTrackersFromFile(tokenEvent.sessionId);
-        const usage = tokenUsageFromTokenEvent(tokenEvent);
-        let breakdown: CostBreakdown;
-        if (!isOwnEvent) {
-          breakdown = costTracker.priceUsage(usage, tokenEvent.model);
-        } else {
-          breakdown = costTracker.recordTokenUsage(usage, tokenEvent.model, {
-            timestampMs: tokenEvent.timestamp,
-            replacesEstimates: true,
-            ...(tokenEvent.responseMs !== undefined && { responseMs: tokenEvent.responseMs }),
-          });
-          modelUsageTracker.recordUsage(tokenEvent.model, usage, breakdown.totalUsd);
-          // A token-only session never reaches touch(), but the live trackers
-          // now hold its usage, so its persisted copy must be skipped.
-          if (tokenEvent.sessionId) liveSessionRegistry?.hold(tokenEvent.sessionId);
-          holdLocalCost(tokenEvent.sessionId, breakdown.totalUsd, tokenEvent.timestamp);
-        }
-        localSessionAggregator.recordTokenUsage(tokenEvent.sessionId, {
-          timestamp: tokenEvent.timestamp,
-          costUsd: breakdown.totalUsd,
-          model: tokenEvent.model,
-          inputTokens: tokenEvent.inputTokens,
-          outputTokens: tokenEvent.outputTokens,
-          cacheReadTokens: tokenEvent.cacheReadTokens,
-          cacheCreationTokens: tokenEvent.cacheCreationTokens,
-          cacheSavingsUsd: breakdown.savingsFromCacheUsd,
-        });
+        recordTokenEventUsage({ ...usageSinks, onRecorded: holdLocalCost }, tokenEvent, isOwnEvent);
+        // A token-only session never reaches touch(), but the live trackers
+        // now hold its usage, so its persisted copy must be skipped.
+        if (isOwnEvent && tokenEvent.sessionId) liveSessionRegistry?.hold(tokenEvent.sessionId);
         contextCompositionTracker.recordTokenEvent(tokenEvent);
 
         const ctxSnapshot = contextTracker.recordTurn(tokenEvent);
@@ -2719,16 +2702,21 @@ async function main(): Promise<void> {
           cacheCreationTokens: report.cacheCreationTokens,
           totalTokens: report.inputTokens + report.outputTokens + report.thinkingTokens,
         };
+        // A retry of a report repeats its report_id and counts, so the key
+        // dedupes it across restarts, as a transcript's message id does.
+        const usageId = `self-report:${reportKey(report)}`;
         if (report.sessionId === sessionTraceId) {
-          const breakdown = costTracker.recordTokenUsage(usage, report.model, {
+          const { breakdown, recorded } = costTracker.recordUsage(usage, report.model, {
             timestampMs: report.timestamp,
+            usageId,
           });
-          modelUsageTracker.recordUsage(report.model, usage, breakdown.totalUsd);
+          if (recorded) modelUsageTracker.recordUsage(report.model, usage, breakdown.totalUsd);
           publishCost();
           return;
         }
         localSessionAggregator.recordTokenUsage(report.sessionId, {
           ...usage,
+          usageId,
           timestamp: report.timestamp,
           costUsd: costTracker.priceUsage(usage, report.model).totalUsd,
           model: report.model,
@@ -2769,43 +2757,18 @@ async function main(): Promise<void> {
         subagentAttribution.recordSubagentTurn(turn);
         const agentType = subagentAttribution.agentTypeFor(turn.agentId);
         seedLocalTrackersFromFile(turn.parentSessionId);
-        const usage = tokenUsageFromSubagentTurn(turn);
         const isOwnTurn = isForThisProcess({
           stdio: options.stdio === true,
           sessionId: turn.parentSessionId || null,
           ownSessionId: sessionTraceId,
         });
-        const breakdown = isOwnTurn
-          ? costTracker.recordTokenUsage(usage, turn.model, {
-              timestampMs: turn.timestampMs,
-              workflowRunId: turn.workflowRunId,
-              agentId: turn.agentId,
-              agentType,
-            })
-          : costTracker.priceUsage(usage, turn.model);
-        // Subagent turns are real model requests and cost real money, so they
-        // belong in the model breakdown too — recording them only in the cost
-        // tracker left Model Usage blind to every subagent-only session.
-        if (isOwnTurn) modelUsageTracker.recordUsage(turn.model, usage, breakdown.totalUsd);
+        const breakdown = recordSubagentTurnUsage(
+          { ...usageSinks, onRecorded: holdLocalCost },
+          turn,
+          agentType,
+          isOwnTurn,
+        );
         if (turn.parentSessionId) liveSessionRegistry?.hold(turn.parentSessionId);
-        holdLocalCost(turn.parentSessionId, breakdown.totalUsd, turn.timestampMs);
-        // The only line that makes an orphan session's subagent spend durable:
-        // without it, an unscoped process's aggregator never learns about this
-        // session's subagent cost and persistSession() has nothing to write.
-        // `agentId` is the same discriminator costTracker.recordTokenUsage
-        // splits parent-vs-subagent on above, so the two trackers can't drift.
-        localSessionAggregator.recordTokenUsage(turn.parentSessionId, {
-          timestamp: turn.timestampMs,
-          costUsd: breakdown.totalUsd,
-          model: turn.model,
-          inputTokens: turn.inputTokens,
-          outputTokens: turn.outputTokens,
-          cacheReadTokens: turn.cacheReadTokens,
-          cacheCreationTokens: turn.cacheCreationTokens,
-          thinkingTokens: turn.reasoningTokens,
-          cacheSavingsUsd: breakdown.savingsFromCacheUsd,
-          agentId: turn.agentId,
-        });
         // Pricing miss → usd:null on the wire; we recompute here so
         // the breakdown view distinguishes "0 because pricing absent" from
         // "0 because the turn truly had zero cost".
@@ -2929,7 +2892,7 @@ async function main(): Promise<void> {
     });
 
     const observedRollups = (
-      savesSession?: (sessionId: string) => boolean,
+      savesSession: (sessionId: string) => boolean = () => true,
     ): Array<Record<string, unknown>> => {
       if (!config) return [];
       return localSessionAggregator.toSummaries({
@@ -2939,42 +2902,37 @@ async function main(): Promise<void> {
         toolSelectionScorer,
         backfillRecord: (record) => subagentAttribution.backfill(record),
         repoResolver: repoNameResolver,
-        ...(savesSession !== undefined && { savesSession }),
+        savesSession: (id) => !sessionsInEngineShare.has(id) && savesSession(id),
       });
     };
 
-    const saveRollups = (
-      rollups: ReturnType<typeof observedRollups>,
+    const saveRollup = (
+      rollup: ReturnType<typeof observedRollups>[number],
       when: 'exit' | 'running',
-    ): number => {
-      if (!sessionStore || !config) return 0;
-      const storagePath = config.storagePath;
-      const outcomeOf = (sessionId: string): Partial<FullSessionSummary> =>
-        when === 'exit' && !hasLiveOwningEngine(storagePath, sessionId)
-          ? { outcome: 'completed', observerCompletedAt: Date.now() }
-          : { outcome: 'in progress' };
-      const saved: string[] = [];
-      for (const rollup of rollups) {
-        const sessionId = String(rollup.sessionId);
-        if (ownSavedSessionIds.has(sessionId)) continue;
-        try {
-          const firstSave = !savedSessionIds.has(sessionId);
-          const previous = firstSave ? sessionStore.loadSession(sessionId) : null;
-          const result = aggregatorWriter.save({
-            summary: { ...rollup, ...outcomeOf(sessionId) } as unknown as FullSessionSummary,
-            retracted: false,
-          });
-          if (result.kind !== 'saved') continue;
-          if (firstSave) rememberFirstSave(sessionId, previous, 'rollup');
-          localSessionAggregator.markSaved(sessionId);
-          saved.push(sessionId);
-        } catch (err) {
-          logger.warn('Failed to save observed session', { sessionId, error: String(err) });
-        }
+    ): SaveResult['kind'] => {
+      const sessionId = String(rollup.sessionId);
+      try {
+        const outcome: Partial<FullSessionSummary> =
+          when === 'exit' && !hasLiveOwningEngine(config!.storagePath, sessionId)
+            ? { outcome: 'completed', observerCompletedAt: Date.now() }
+            : { outcome: 'in progress' };
+        const firstSave = !savedSessionIds.has(sessionId);
+        const previous = firstSave ? sessionStore!.loadSession(sessionId) : null;
+        const { kind } = aggregatorWriter.save({
+          summary: { ...rollup, ...outcome } as unknown as FullSessionSummary,
+          retracted: false,
+        });
+        if (kind !== 'saved') return kind;
+        if (firstSave) rememberFirstSave(sessionId, previous, 'rollup');
+        localSessionAggregator.markSaved(sessionId);
+        return 'saved';
+      } catch (err) {
+        logger.warn('Failed to save observed session', { sessionId, error: String(err) });
+        return 'failed';
       }
-      eventProcessor?.persistCountedIdsOfSavedSessions(saved);
-      return saved.length;
     };
+    const saveRollups = (rollups: ReturnType<typeof observedRollups>, when: 'exit' | 'running') =>
+      rollups.filter((rollup) => saveRollup(rollup, when) === 'saved').length;
 
     const saveObservedSessions = (
       when: 'exit' | 'running',
@@ -2996,16 +2954,22 @@ async function main(): Promise<void> {
     const rolledUpWhilePending = (sessionId: string): ReturnType<typeof observedRollups> =>
       readRollups((id) => id === sessionId);
     let cwdGuessRolledUpWhilePending: ReturnType<typeof observedRollups> = [];
+    // Saves what the engine rolled up for its cwd guess before adopting it, once.
+    // A rollup whose save fails stays held, and the next session save retries it.
     const flushCwdGuessRollup = (): ReturnType<typeof observedRollups> => {
       const held = cwdGuessRolledUpWhilePending;
-      cwdGuessRolledUpWhilePending = [];
-      saveRollups(held, 'running');
+      cwdGuessRolledUpWhilePending = held.filter(
+        (rollup) => saveRollup(rollup, 'running') === 'failed',
+      );
       return held;
     };
     const seedCwdGuess = (guessId: string): void => {
       flushCwdGuessRollup();
       rehydrateTrackersIfResumed(guessId);
     };
+    // Past the confirmation cap the engine saves its cwd guess's file as its own
+    // session, so its cost trackers take what it rolled up for the guess before
+    // adopting it. Never the file's other cost, which may be another session's.
     const seedCwdGuessFromRollup = (guessId: string): void => {
       try {
         seedSavedRollups(
@@ -3027,6 +2991,7 @@ async function main(): Promise<void> {
       if (!sessionStore || !sessionTracker || !taskDetector || !config) return;
       try {
         if (pendingConfirmation) seedCwdGuess(sessionTraceId);
+        else flushCwdGuessRollup();
         transcriptMessageTracker.refresh();
         // Phase 2 freshness: re-read Claude Code's own name sources (job-state
         // title + transcript ai-title) right before building the summary, so a
@@ -3037,6 +3002,7 @@ async function main(): Promise<void> {
         // the no-downgrade invariant, so this can only upgrade or refresh —
         // never demote a user name to auto/cwd. A no-op for synthetic ids.
         applyAuthoritativeSessionName(sessionTraceId);
+        const team = activeParentTranscriptWatcher?.teamOf(sessionTraceId);
         const sources: BuildSessionSummarySources = {
           sessionTracker,
           costTracker,
@@ -3056,6 +3022,8 @@ async function main(): Promise<void> {
           outcome: opts?.periodic ? 'in progress' : 'completed',
           platform: eventProcessor?.activePlatform,
           instructionPromptHash: instructionDriftTracker.promptHash,
+          teamName: team?.teamName,
+          teammateName: team?.teammateName,
           backfillRecord: (record) => subagentAttribution.backfill(record),
         };
         const builtSummary = buildSessionSummary(sources);
@@ -3392,7 +3360,10 @@ async function main(): Promise<void> {
       const viaCwdOnly = opts?.source === 'cwd';
       if (opts?.isCorrection) {
         eventProcessor!.halt();
-        if (ownSavedSessionIds.has(staleId)) persistSession?.();
+        localStoreForShutdown?.removeHeartbeat();
+        if (sessionsInEngineShare.has(staleId)) {
+          persistSession?.({ periodic: hasLiveOwningEngine(config!.storagePath, staleId) });
+        }
         // A real correction means the previously-adopted id was wrong, and
         // anything these trackers accumulated or were seeded with under that
         // wrong id (ParentTranscriptWatcher backfill from an unrelated old
@@ -3411,8 +3382,6 @@ async function main(): Promise<void> {
       // Replace the current LocalStore with one scoped to the real id.
       const realLocalStore = new LocalStore(config!.storagePath, realId);
       realLocalStore.initialize();
-      // A corrected guess's heartbeat would keep drain-all processes off its buffer.
-      localStoreForShutdown?.removeHeartbeat();
       writeHeartbeat(realLocalStore, viaCwdOnly || opts?.source === 'ppid-ancestor');
       localStoreForShutdown = realLocalStore;
       try {
@@ -3421,15 +3390,9 @@ async function main(): Promise<void> {
         logger.warn('Legacy buffer migration failed (continuing)', { error: String(err) });
       }
 
-      // Hot-swap the event processor to the scoped store so it only drains
-      // this session's events going forward. Its final drain routes tokens by
-      // realId, and runs before the tracker adopts realId, so adoptSessionId()
-      // replays what it drains.
       for (const step of heldUntilAdoption.get(realId) ?? []) step();
       heldUntilAdoption.delete(realId);
       sessionTraceId = realId;
-      // Keep this above replaceStore. Its halt() runs a final drain-all on the old
-      // store, which must stay drain-all so the adopter gets the no-session buffer.
       localStore.setOwnIdPending(false);
       eventProcessor!.replaceStore(realLocalStore, false);
       localStore.removePendingMarker();
@@ -3448,8 +3411,8 @@ async function main(): Promise<void> {
         qualityProxy: localSessionAggregator.qualityOf(realId),
         taskCount: localSessionAggregator.taskCountOf(realId) ?? 0,
       });
-      if (viaCwdOnly) cwdGuessRolledUpWhilePending = rolledUpWhilePending(realId);
-      else saveRollups(rolledUpWhilePending(realId), 'running');
+      cwdGuessRolledUpWhilePending = viaCwdOnly ? rolledUpWhilePending(realId) : [];
+      if (!viaCwdOnly) saveRollups(rolledUpWhilePending(realId), 'running');
       // Session thresholds fired so far belong to a conversation the engine
       // followed while pending, or to a wrong guess. The rehydrate below seeds
       // them again from the adopted session's saved total.

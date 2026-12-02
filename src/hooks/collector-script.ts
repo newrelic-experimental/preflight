@@ -17,7 +17,7 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync, statSync, utimesSyn
 import { resolve, dirname, isAbsolute } from 'node:path';
 import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
-import { cutAtWord, redactSecrets } from '../redaction-patterns.js';
+import { cutAtWord, redactSecrets, SECRET_KEY } from '../redaction-patterns.js';
 import { resolveRecordContent } from '../record-content-gate.js';
 import { CLAUDE_CODE_PLATFORM_NAME } from '../platforms/claude-code-adapter.js';
 import { hookEventFromArg } from '../hook-subcommands.js';
@@ -26,6 +26,7 @@ import { UNATTRIBUTED_BREADCRUMB_WRITER } from '../platforms/types.js';
 import {
   claimReport,
   hookSelfReportLine,
+  isMcpErrorResult,
   releaseReport,
   SESSION_ID_RE,
   type HookReportCall,
@@ -225,34 +226,111 @@ function truncate(value: string, maxLen: number): string {
 // plus its two quotes. Values and keys each count toward their own cap, because serialization visits
 // each kind in order. Keys that redact to the same text are numbered so no entry is dropped.
 function recordedContent(value: unknown, maxLen: number): string {
-  const redactUpTo = (): ((text: string) => string) => {
+  const budget = () => {
     let left = maxLen;
-    return (text) => {
-      const kept = left > 0 ? redact(text) : TRUNCATED;
-      left -= text.length + 2;
-      return kept;
+    return {
+      left: () => left,
+      redact: (text: string): string => {
+        const kept = left > 0 ? redact(text) : TRUNCATED;
+        left -= text.length + 2;
+        return kept;
+      },
     };
   };
-  const redactValue = redactUpTo();
-  const redactKey = redactUpTo();
+  const values = budget();
+  const names = budget();
   const content =
     typeof value === 'string'
-      ? redactValue(value)
+      ? values.redact(value)
       : JSON.stringify(value, (_key, v: unknown) => {
-          if (typeof v === 'string') return redactValue(v);
-          if (v === null || typeof v !== 'object' || Array.isArray(v)) return v;
+          if (typeof v === 'string') return values.redact(v);
+          if (v === null || typeof v !== 'object') return v;
+          if (Array.isArray(v)) {
+            return isPair(v) ? [v[0], hideNamed(v[1])] : hideArgs(v, values.left());
+          }
+          const pair = Object.entries(v).some(([k, x]) => PAIR_NAME.test(k) && namesSecret(x));
           const keys = new Set<string>();
           return Object.fromEntries(
             Object.entries(v).map(([k, x]) => {
-              const base = redactKey(k);
+              const base = names.redact(k);
               let key = base;
               for (let n = 2; keys.has(key); n++) key = `${base} (${n})`;
               keys.add(key);
-              return [key, x];
+              const named = namesSecret(k) || (pair && PAIR_VALUE.test(k));
+              return [key, named ? hideNamed(x) : x];
             }),
           );
         });
   return truncate(content, maxLen);
+}
+
+const REDACTED = '[REDACTED]';
+const isScalar = (x: unknown): x is string | number =>
+  typeof x === 'string' || typeof x === 'number';
+
+// A value is named by a secret when its key names one, when it is the value of a name/value or
+// key/value pair whose name does, or when it is second in a two-element [name, value] array.
+const namesSecret = (x: unknown): boolean => typeof x === 'string' && SECRET_KEY.test(x);
+const PAIR_NAME = /^(?:name|key)$/i;
+const PAIR_VALUE = /^value$/i;
+// An array that starts with a flag is a command, which hideArgs reads.
+const isPair = (v: unknown[]): boolean =>
+  v.length === 2 && namesSecret(v[0]) && !String(v[0]).startsWith('-');
+
+const hideAll = (x: unknown): unknown => {
+  if (isScalar(x)) return REDACTED;
+  if (Array.isArray(x)) return x.map(hideAll);
+  if (x === null || typeof x !== 'object') return x;
+  return Object.fromEntries(Object.entries(x).map(([k, e]) => [k, hideAll(e)]));
+};
+
+// An object named by a secret is walked as usual, because a structured value such as an OAuth
+// token response holds fields that are not secret. An array hides every string and number in it.
+const hideNamed = (x: unknown): unknown =>
+  x !== null && typeof x === 'object' && !Array.isArray(x) ? x : hideAll(x);
+
+const SHELL_SPECIAL = /[\s"'\\$;|&()<>`#]/;
+
+const shellWord = (arg: string): string =>
+  arg !== '' && !SHELL_SPECIAL.test(arg) ? arg : `'${arg.replaceAll("'", `'\\''`)}'`;
+
+// Redacting every prefix of the command is quadratic, so past this many prefix characters the
+// remaining words are hidden unread.
+const MAX_ARG_PROBE_CHARS = 262_144;
+
+// A flag and its value can be separate strings, as in ["curl", "-u", "me:pw"].
+function hideArgs(value: unknown[], room: number): unknown[] {
+  const strings = value.flatMap((arg) => (isScalar(arg) ? [String(arg)] : []));
+  if (strings.length < value.length) return value;
+  // Strings that start past the cap are stored as the truncation marker, so they are not read.
+  let count = 0;
+  for (let left = room; count < strings.length && left > 0; count++) {
+    if (typeof value[count] === 'string') left -= strings[count].length + 2;
+  }
+  const args = strings.slice(0, count);
+  const words = args.map(shellWord);
+  const command = words.join(' ');
+  const hidden = redact(command);
+  if (hidden === command) return value;
+  const alone = args.map((arg) => shellWord(redact(arg)));
+  // A word is matched whole, so a value that ends like [REDACTED] is not taken for the marker.
+  let first = 0;
+  for (let at = 0; hidden.startsWith(`${alone[first]} `, at); first++) {
+    at += alone[first].length + 1;
+  }
+  let last = args.length - 1;
+  for (let at = hidden.length; last > first && hidden.endsWith(` ${alone[last]}`, at); last--) {
+    at -= alone[last].length + 1;
+  }
+  let [end, probed] = [-1, 0];
+  return value.map((arg, j) => {
+    if (j >= args.length) return arg;
+    end += 1 + words[j].length;
+    if (j === 0 || j < first || j > last) return arg;
+    probed += end;
+    if (probed > MAX_ARG_PROBE_CHARS) return REDACTED;
+    return redact(command.slice(0, end)).endsWith(` ${alone[j]}`) ? arg : REDACTED;
+  });
 }
 
 function countLines(text: string): number {
@@ -1046,10 +1124,12 @@ function processHook(raw: string, cliEvent?: string): void {
     // anti-pattern/task-completion metrics, not a behavior to special-case
     // away.
     // GitHub Copilot CLI sends the tool's result under `tool_result`, not
-    // `tool_response`, and signals outcome with `result_type: 'success' |
-    // 'failure'` rather than a `success` boolean (confirmed against the CLI's
-    // own runtime, which serializes `toolResult`/`resultType`/
-    // `text_result_for_llm` and fires a matching `postToolUseFailure` event).
+    // `tool_response`, with a `result_type` string rather than a `success`
+    // boolean. Its hooks reference fires postToolUse only after a tool
+    // succeeds and postToolUseFailure after it fails, so `result_type` is
+    // 'success' here unless another postToolUse hook rewrites the result to
+    // 'failure', in which case postToolUseFailure fires next
+    // (docs.github.com/en/copilot/reference/copilot-cli-reference/cli-hooks-reference#hook-events).
     // Without this alias every Copilot CLI tool call recorded outputSize 0,
     // no output metadata, and success: true unconditionally.
     const toolResponse = data.tool_response ?? data.tool_result;
@@ -1215,15 +1295,14 @@ function processHook(raw: string, cliEvent?: string): void {
       inputHash: hashInput(data.tool_input),
     };
   } else if (eventName === 'aftermcpexecution') {
-    // Same identity tool-name treatment and success-by-default convention as
-    // aftershellexecution above — no source confirms this event's exact
-    // success/output fields.
+    // result_json is the "JSON string of the tool response"
+    // (https://cursor.com/docs/agent/hooks), an MCP tool result that carries isError.
     const mcpTool = data.tool_name ?? 'unknown';
     event = {
       mode: 'post' as const,
       tool: mcpTool,
       timestamp,
-      success: true,
+      success: !isMcpErrorResult(data.result_json),
       outputSize: sizeOf(data.result_json),
     };
     // afterMCPExecution names the server from mcp.json (https://cursor.com/docs/agent/hooks).
@@ -1352,11 +1431,14 @@ function processHook(raw: string, cliEvent?: string): void {
   } else if (eventName === 'post_mcp_tool_use') {
     const toolInfo = getWindsurfToolInfo(data);
     const mcpTool = typeof toolInfo.mcp_tool_name === 'string' ? toolInfo.mcp_tool_name : 'unknown';
+    // Windsurf's docs leave mcp_result's shape open
+    // (https://docs.windsurf.com/de/windsurf/cascade/hooks), so only an MCP
+    // tool result with isError reads as a failure.
     event = {
       mode: 'post' as const,
       tool: mcpTool,
       timestamp,
-      success: true,
+      success: !isMcpErrorResult(toolInfo.mcp_result),
       outputSize: sizeOf(toolInfo.mcp_result),
     };
     // tool_info.mcp_server_name names the server (https://docs.windsurf.com/de/windsurf/cascade/hooks).

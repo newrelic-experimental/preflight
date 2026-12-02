@@ -12,6 +12,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { loadMcpConfig } from '../../config.js';
+import { LocalAlertEngine } from '../../alerts/local-alert-engine.js';
+import { readRulesFile, validateRulesForSave } from '../../alerts/rules-file.js';
 import { WeeklySummaryGenerator, getIsoWeekId } from '../../storage/weekly-summary.js';
 import {
   ToolSelectionScorer,
@@ -37,7 +39,10 @@ import type { ToolCallRecord } from '../../storage/types.js';
 import type { SessionTracker } from '../../metrics/session-tracker.js';
 import type { FullSessionSummary } from '../../storage/session-store.js';
 import type { GitWorkspaceReport } from '../../metrics/git-workspace-report.js';
-import type { GitWorkspaceReportWithWindow } from '../../metrics/git-workspace-reporter.js';
+import {
+  GitWorkspaceReporter,
+  type GitWorkspaceReportWithWindow,
+} from '../../metrics/git-workspace-reporter.js';
 import { saveAsWriter } from '../../__test-utils__/save-as-writer.js';
 
 jest.mock('../../install/diagnostics.js', () => ({
@@ -3033,6 +3038,210 @@ describe('api-handler GET /api/usage-insights', () => {
   });
 });
 
+describe('api-handler /api/alerts/rules', () => {
+  const tmpDirs: string[] = [];
+
+  afterEach(() => {
+    for (const dir of tmpDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const RULE = {
+    id: 'daily',
+    name: 'Daily spend',
+    type: 'budget.daily',
+    severity: 'warning',
+    threshold: 80,
+  };
+
+  function makeRulesPath(content?: string): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'preflight-rules-test-'));
+    tmpDirs.push(dir);
+    const filePath = path.join(dir, 'alerts', 'rules.json');
+    if (content !== undefined) {
+      fs.mkdirSync(path.dirname(filePath));
+      fs.writeFileSync(filePath, content);
+    }
+    return filePath;
+  }
+
+  function makeHandler(rulesPath: string | undefined) {
+    const engine = new LocalAlertEngine();
+    const handler = createApiHandler({
+      alertEngine: engine,
+      alertRulesPath: rulesPath,
+    } as unknown as Parameters<typeof createApiHandler>[0]);
+    return { engine, handler };
+  }
+
+  async function call(
+    handler: ReturnType<typeof createApiHandler>,
+    method: 'GET' | 'POST',
+    body?: unknown,
+  ) {
+    const req = Readable.from(
+      body === undefined ? [] : [Buffer.from(JSON.stringify(body))],
+    ) as unknown as IncomingMessage;
+    req.method = method;
+    req.url = '/api/alerts/rules';
+    const { res, status, body: out } = fakeRes();
+    await handler(req, res);
+    return { status: status(), json: JSON.parse(out()) as Record<string, unknown> };
+  }
+
+  it('GET returns the engine rule statuses and the file state', async () => {
+    const rulesPath = makeRulesPath(JSON.stringify([RULE]));
+    const { engine, handler } = makeHandler(rulesPath);
+    engine.loadRules(readRulesFile(rulesPath).rules);
+    const { status, json } = await call(handler, 'GET');
+    expect(status).toBe(200);
+    expect(json.rules).toMatchObject([{ id: 'daily', firing: false }]);
+    expect(json.file).toMatchObject({ invalid: [], unparseable: false });
+  });
+
+  it('GET and POST return 404 when the alert engine is missing', async () => {
+    const handler = createApiHandler({});
+    expect((await call(handler, 'GET')).status).toBe(404);
+    expect((await call(handler, 'POST', { rules: [] })).status).toBe(404);
+  });
+
+  it('POST writes the rules, reloads the engine and returns the new revision', async () => {
+    const rulesPath = makeRulesPath(JSON.stringify([RULE]));
+    const { engine, handler } = makeHandler(rulesPath);
+    const before = (await call(handler, 'GET')).json.file as { revision: string };
+    const edited = { ...RULE, threshold: 90 };
+    const { status, json } = await call(handler, 'POST', {
+      revision: before.revision,
+      rules: [edited],
+    });
+    expect(status).toBe(200);
+    const onDisk = JSON.parse(fs.readFileSync(rulesPath, 'utf-8')) as Array<{ threshold: number }>;
+    expect(onDisk[0]!.threshold).toBe(90);
+    expect(json.revision).toBe(readRulesFile(rulesPath).revision);
+    expect(engine.getRuleStatuses()[0]).toMatchObject({ id: 'daily', threshold: 90 });
+    expect(fs.statSync(rulesPath).mode & 0o777).toBe(0o600);
+  });
+
+  it('POST creates the file and its folder when none exists', async () => {
+    const rulesPath = makeRulesPath();
+    const { handler } = makeHandler(rulesPath);
+    const { revision } = (await call(handler, 'GET')).json.file as { revision: string };
+    expect((await call(handler, 'POST', { revision, rules: [RULE] })).status).toBe(200);
+    expect(readRulesFile(rulesPath).rules).toHaveLength(1);
+  });
+
+  it('POST rejects with 409 stale_revision when the file changed since the page loaded', async () => {
+    const rulesPath = makeRulesPath(JSON.stringify([RULE]));
+    const { handler } = makeHandler(rulesPath);
+    const { revision } = (await call(handler, 'GET')).json.file as { revision: string };
+    fs.writeFileSync(rulesPath, JSON.stringify([{ ...RULE, threshold: 50 }]));
+    const { status, json } = await call(handler, 'POST', { revision, rules: [RULE] });
+    expect(status).toBe(409);
+    expect(json.error).toBe('stale_revision');
+    expect(readRulesFile(rulesPath).rules[0]).toMatchObject({ threshold: 50 });
+  });
+
+  it('POST rejects with 409 file_not_editable and leaves a file holding an invalid rule alone', async () => {
+    const original = JSON.stringify([RULE, { id: 'bad', type: 'nope' }]);
+    const rulesPath = makeRulesPath(original);
+    const { handler } = makeHandler(rulesPath);
+    const { revision } = (await call(handler, 'GET')).json.file as { revision: string };
+    const { status, json } = await call(handler, 'POST', { revision, rules: [RULE] });
+    expect(status).toBe(409);
+    expect(json.error).toBe('file_not_editable');
+    expect(fs.readFileSync(rulesPath, 'utf-8')).toBe(original);
+  });
+
+  it('POST rejects with 409 file_not_editable when the file is not valid JSON', async () => {
+    const rulesPath = makeRulesPath('[ not json');
+    const { handler } = makeHandler(rulesPath);
+    const { revision } = (await call(handler, 'GET')).json.file as { revision: string };
+    const { status, json } = await call(handler, 'POST', { revision, rules: [] });
+    expect(status).toBe(409);
+    expect(json.error).toBe('file_not_editable');
+    expect(fs.readFileSync(rulesPath, 'utf-8')).toBe('[ not json');
+  });
+
+  it('GET lists the rules in the file even when the engine never loaded them', async () => {
+    const rulesPath = makeRulesPath(
+      JSON.stringify([RULE, { ...RULE, id: 'hand-b', name: 'Hand B' }]),
+    );
+    const { handler } = makeHandler(rulesPath);
+    const { json } = await call(handler, 'GET');
+    expect((json.rules as Array<{ id: string }>).map((r) => r.id)).toEqual(['daily', 'hand-b']);
+  });
+
+  it('GET marks a file rule firing from the engine by id', async () => {
+    const rulesPath = makeRulesPath(JSON.stringify([RULE]));
+    const { engine, handler } = makeHandler(rulesPath);
+    engine.loadRules(readRulesFile(rulesPath).rules);
+    engine.evaluate(
+      {
+        cost: { sessionUsd: 0, todayUsd: 0, weekUsd: 0 },
+        budgetThresholds: [{ period: 'daily', thresholdPct: 80, spentUsd: 4, budgetUsd: 5 }],
+      } as unknown as Parameters<LocalAlertEngine['evaluate']>[0],
+      1700000000000,
+    );
+    const { json } = await call(handler, 'GET');
+    expect(json.rules).toMatchObject([{ id: 'daily', firing: true }]);
+  });
+
+  it('POST of the list GET returned keeps hand-written rules the engine never loaded', async () => {
+    const rulesPath = makeRulesPath(
+      JSON.stringify([RULE, { ...RULE, id: 'hand-b', name: 'Hand B' }]),
+    );
+    const { handler } = makeHandler(rulesPath);
+    const got = (await call(handler, 'GET')).json as {
+      rules: Array<Record<string, unknown>>;
+      file: { revision: string };
+    };
+    const rules = [...got.rules.map(({ firing: _firing, ...r }) => r), { ...RULE, id: 'added' }];
+    const { status } = await call(handler, 'POST', { revision: got.file.revision, rules });
+    expect(status).toBe(200);
+    expect(readRulesFile(rulesPath).rules.map((r) => r.id)).toEqual(['daily', 'hand-b', 'added']);
+  });
+
+  it('GET falls back to the engine rules when the file is not valid JSON', async () => {
+    const rulesPath = makeRulesPath('[ not json');
+    const { engine, handler } = makeHandler(rulesPath);
+    engine.loadRules(validateRulesForSave([RULE]).rules);
+    const { json } = await call(handler, 'GET');
+    expect(json.rules).toMatchObject([{ id: 'daily' }]);
+    expect(json.file).toMatchObject({ unparseable: true });
+  });
+
+  it('POST rejects an invalid rule with 400 and field errors, writing nothing', async () => {
+    const original = JSON.stringify([RULE]);
+    const rulesPath = makeRulesPath(original);
+    const { handler } = makeHandler(rulesPath);
+    const { revision } = (await call(handler, 'GET')).json.file as { revision: string };
+    const { status, json } = await call(handler, 'POST', {
+      revision,
+      rules: [RULE, { ...RULE, id: 'x', threshold: 'high' }, RULE],
+    });
+    expect(status).toBe(400);
+    expect(json.error).toBe('validation_failed');
+    const errors = json.errors as string[];
+    expect(errors.some((e) => e.startsWith('rules[1].threshold'))).toBe(true);
+    expect(errors).toContain("rules[2].id: duplicate id 'daily'");
+    expect(fs.readFileSync(rulesPath, 'utf-8')).toBe(original);
+  });
+
+  it('POST returns 400 invalid_json for a body that is not JSON', async () => {
+    const { handler } = makeHandler(makeRulesPath());
+    const req = Readable.from([Buffer.from('nope')]) as unknown as IncomingMessage;
+    req.method = 'POST';
+    req.url = '/api/alerts/rules';
+    const { res, status } = fakeRes();
+    await handler(req, res);
+    expect(status()).toBe(400);
+  });
+
+  it('POST returns 503 when the rules path is not wired', async () => {
+    const { handler } = makeHandler(undefined);
+    expect((await call(handler, 'POST', { revision: 'x', rules: [] })).status).toBe(503);
+  });
+});
+
 describe('api-handler GET /api/alerts/recent', () => {
   it('returns alertLog.readRecent(50) entries as JSON', async () => {
     const fakeEntries = [
@@ -3875,6 +4084,52 @@ describe('api-handler GET /api/sessions/today/aggregate', () => {
     expect(parsed.estimatedByModel).toEqual({
       'claude-opus-5-9': { calls: 4, tokens: 355, estimatedFrom: 'claude-opus-5' },
     });
+  });
+
+  it("counts only today's unpriced calls for sessions with day buckets", async () => {
+    const todayKey = localDateKey(Date.now());
+    const yesterdayKey = localDateKey(localStartOfDay() - 1);
+    const handler = createApiHandler({
+      localStore: { peekAllBuffers: () => [] },
+      sessionStore: {
+        loadTodaySessions: () => [
+          {
+            sessionId: 'crossed-midnight',
+            unpricedByModel: { m: { calls: 5, tokens: 500 } },
+            unpricedByDay: {
+              [yesterdayKey]: { m: { calls: 3, tokens: 300 } },
+              [todayKey]: { m: { calls: 2, tokens: 200 } },
+            },
+          },
+          {
+            sessionId: 'late-only',
+            unpricedByModel: { m: { calls: 7, tokens: 70 } },
+            unpricedByDay: {},
+          },
+          { sessionId: 'legacy', unpricedByModel: { m: { calls: 1, tokens: 10 } } },
+        ],
+        listSessions: () => [],
+        loadSession: () => null,
+      } as unknown as Parameters<typeof createApiHandler>[0]['sessionStore'],
+      costTracker: {
+        getMetrics: () => ({
+          sessionTotalCostUsd: 0,
+          unpricedByModel: { m: { calls: 4, tokens: 40 } },
+          unpricedByDay: {
+            [yesterdayKey]: { m: { calls: 3, tokens: 30 } },
+            [todayKey]: { m: { calls: 1, tokens: 10 } },
+          },
+        }),
+        getCostForDay: () => 0,
+      } as unknown as Parameters<typeof createApiHandler>[0]['costTracker'],
+    });
+    const req = { method: 'GET', url: '/api/sessions/today/aggregate' } as IncomingMessage;
+    const { res, body } = fakeRes();
+    await handler(req, res);
+    const parsed = JSON.parse(body()) as {
+      unpricedByModel: Record<string, { calls: number; tokens: number }>;
+    };
+    expect(parsed.unpricedByModel).toEqual({ m: { calls: 4, tokens: 220 } });
   });
 
   // A NEW-format session with day buckets contributes exactly its today-bucket
@@ -5242,6 +5497,118 @@ describe('api-handler GET /api/sessions/today/aggregate', () => {
         prSession('merger', 20_000, 'gh pr merge 42', { cwd: a }),
       ]);
       expect(parsed.sessionStatus.sessionIds.ready_for_review).toEqual([]);
+    });
+  });
+
+  describe('a PR closed without merging', () => {
+    let root: string;
+    beforeEach(() => {
+      root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pr-close-')));
+      const env = { ...process.env, GIT_DIR: undefined, GIT_WORK_TREE: undefined };
+      spawnSync('git', ['init', '-q'], { cwd: root, env, stdio: 'ignore' });
+      spawnSync('git', ['remote', 'add', 'origin', 'https://github.com/acme/app.git'], {
+        cwd: root,
+        env,
+        stdio: 'ignore',
+      });
+    });
+    afterEach(() => {
+      fs.rmSync(root, { recursive: true, force: true });
+    });
+    type Step = string | [string, { success?: boolean; runInBackground?: boolean; cwd?: string }];
+    const readyAfter = async (
+      steps: Step[],
+      createAtMs = 10_000,
+      createdPrRepo: string | null = 'acme/app',
+    ): Promise<readonly string[]> => {
+      const parsed = await statusFor([
+        prSession('creator', createAtMs, 'gh pr create --fill', {
+          cwd: root,
+          createdPrNumber: '42',
+          createdPrRepo: createdPrRepo ?? undefined,
+        }),
+        ...steps.map((step, i) => {
+          const [command, extra] = typeof step === 'string' ? [step, {}] : step;
+          return prSession(`step-${i}`, 20_000 + i * 1_000, command, { cwd: root, ...extra });
+        }),
+      ]);
+      return parsed.sessionStatus.sessionIds.ready_for_review;
+    };
+
+    it.each([
+      'gh pr close 42',
+      'gh pr close https://github.com/acme/app/pull/42',
+      'gh pr close 42 --delete-branch',
+      'gh pr close 42 -c "superseded by #43"',
+      'gh pr close 42 -c "merge #43 with --auto instead"',
+      'git fetch origin && gh pr close 42',
+      'gh pr close 42 -R acme/app',
+      'gh pr merge https://github.com/acme/app/pull/42 --squash',
+    ])('clears ready_for_review after `%s`', async (command) => {
+      expect(await readyAfter([command])).toEqual([]);
+    });
+
+    it.each<[string, Step]>([
+      ['failed', ['gh pr close 42', { success: false }]],
+      ['ran in the background', ['gh pr close 42', { runInBackground: true }]],
+      ['exit status is hidden by a pipe', 'gh pr close 42 | tail -1'],
+      ['named another repo', 'gh pr close 42 -R acme/other'],
+      ['URL named another repo', 'gh pr close https://github.com/acme/other/pull/42'],
+    ])('keeps ready_for_review when the close %s', async (_name, step) => {
+      expect(await readyAfter([step])).toEqual(['creator']);
+    });
+
+    it('clears ready_for_review when the close names the PR by URL from outside any clone', async () => {
+      const url = 'https://github.com/acme/app/pull/42';
+      expect(await readyAfter([[`gh pr close ${url}`, { cwd: os.tmpdir() }]])).toEqual([]);
+    });
+
+    it('matches a close by URL to a create saved before its repo was recorded only when the URL names the clone', async () => {
+      const close = (repo: string) => `gh pr close https://github.com/${repo}/pull/42`;
+      expect(await readyAfter([close('acme/app')], 10_000, null)).toEqual([]);
+      expect(await readyAfter([close('acme/other')], 10_000, null)).toEqual(['creator']);
+    });
+
+    it('counts a close from another clone saved in the same millisecond as the create', async () => {
+      const parsed = await statusFor([
+        prSession('closer', 10_000, 'gh pr close https://github.com/acme/app/pull/42', {
+          cwd: os.tmpdir(),
+        }),
+        prSession('creator', 10_000, 'gh pr create --fill', {
+          cwd: root,
+          createdPrNumber: '42',
+          createdPrRepo: 'acme/app',
+        }),
+      ]);
+      expect(parsed.sessionStatus.sessionIds.ready_for_review).toEqual([]);
+    });
+
+    it('matches a close by a URL with a port to the create on that host', async () => {
+      const close = (repo: string) => `gh pr close https://ghe.example.com:8443/${repo}/pull/42`;
+      const ghe = 'ghe.example.com/acme/app';
+      expect(await readyAfter([close('acme/app')], 10_000, ghe)).toEqual([]);
+      expect(await readyAfter([close('acme/other')], 10_000, ghe)).toEqual(['creator']);
+      expect(await readyAfter([close('acme/other')])).toEqual(['creator']);
+    });
+
+    it('keeps ready_for_review when the close came before the PR was created', async () => {
+      expect(await readyAfter(['gh pr close 42'], 30_000)).toEqual(['creator']);
+    });
+
+    it('puts the PR back in ready_for_review once it is reopened', async () => {
+      expect(await readyAfter(['gh pr close 42', 'gh pr reopen 42'])).toEqual(['creator']);
+      expect(await readyAfter(['gh pr close 42 && gh pr reopen 42'])).toEqual(['creator']);
+    });
+
+    it('keeps the PR closed when its reopen failed', async () => {
+      expect(await readyAfter(['gh pr close 42', ['gh pr reopen 42', { success: false }]])).toEqual(
+        [],
+      );
+    });
+
+    it('clears it again when the reopened PR is closed or merged', async () => {
+      expect(await readyAfter(['gh pr close 42', 'gh pr reopen 42', 'gh pr close 42'])).toEqual([]);
+      expect(await readyAfter(['gh pr close 42 && gh pr reopen 42 && gh pr merge 42'])).toEqual([]);
     });
   });
 
@@ -9060,6 +9427,45 @@ describe('api-handler GET /api/git-efficiency', () => {
     expect(reportArgs[1].historical).toEqual(reportArgs[0].historical);
     const gitRecord = reportArgs[0].historical!.find((r) => r.kind === 'git');
     expect(gitRecord?.kind === 'git' && gitRecord.gitEvent.command).toBe('git commit -m "first"');
+  });
+
+  it('lists in PR activity only the closes, reopens and merges that happened', async () => {
+    const reporter = new GitWorkspaceReporter();
+    const now = Date.now();
+    const steps: [string, Partial<ToolCallRecord>][] = [
+      ['gh pr close 5', { success: false }],
+      ['gh pr merge 6', { success: false }],
+      ['gh pr close 7 | tail', {}],
+      ['gh pr close 8', {}],
+      ['gh pr reopen 8', {}],
+      ['gh pr merge 9', {}],
+    ];
+    steps.forEach(([command, extra], i) => {
+      reporter.recordToolCall({
+        id: `r-${i}`,
+        sessionId: 's-1',
+        toolName: 'Bash',
+        toolUseId: `tu-${i}`,
+        timestamp: now - 60_000 + i,
+        durationMs: 1,
+        success: true,
+        command,
+        cwd: os.tmpdir(),
+        ...extra,
+      });
+    });
+    const handler = createApiHandler({ gitWorkspaceReporter: reporter });
+    const { res, status, body } = fakeRes();
+    await handler({ method: 'GET', url: '/api/git-efficiency' } as IncomingMessage, res);
+
+    expect(status()).toBe(200);
+    const { prMetrics } = (JSON.parse(body()) as GitWorkspaceReportWithWindow).metrics;
+    expect(prMetrics.prActivity.map((e) => `${e.action} ${e.prNumber}`)).toEqual([
+      'close 8',
+      'reopen 8',
+      'merge 9',
+    ]);
+    expect(prMetrics.merged).toBe(1);
   });
 });
 

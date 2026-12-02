@@ -138,6 +138,50 @@ describe('hasAttributableActivity', () => {
   });
 });
 
+describe('agent-team fields', () => {
+  const sessionTracker = {
+    getMetrics: () => ({
+      sessionId: 'sess-team',
+      sessionName: null,
+      sessionStartTime: Date.now(),
+      toolCallCount: 0,
+      toolCallCountByTool: {},
+      bashCommandsRun: 0,
+      toolSuccessRate: null,
+    }),
+  } as unknown as SessionTracker;
+
+  it('buildSessionSummary carries the team and teammate name from sources', () => {
+    const summary = buildSessionSummary({
+      sessionTracker,
+      developer: 'dev1',
+      teamName: 'session-1a2b3c4d',
+      teammateName: 'reviewer',
+    });
+    expect(summary).toMatchObject({ teamName: 'session-1a2b3c4d', teammateName: 'reviewer' });
+  });
+
+  it('buildSessionSummary leaves both unset outside an agent team', () => {
+    const summary = buildSessionSummary({ sessionTracker, developer: 'dev1' });
+    expect(summary).not.toHaveProperty('teamName');
+    expect(summary).not.toHaveProperty('teammateName');
+  });
+
+  it('deserializeFullSessionSummary round-trips both fields', () => {
+    const summary = makeSummary({ teamName: 'session-1a2b3c4d', teammateName: 'reviewer' });
+    const roundTripped = deserializeFullSessionSummary(
+      JSON.parse(JSON.stringify(summary)) as Record<string, unknown>,
+    );
+    expect(roundTripped).toMatchObject({ teamName: 'session-1a2b3c4d', teammateName: 'reviewer' });
+  });
+
+  it('mergeSummaries keeps the team when a later checkpoint has not read it yet', () => {
+    const existing = makeSummary({ teamName: 'session-1a2b3c4d', teammateName: 'reviewer' });
+    const merged = mergeSummaries(existing, makeSummary());
+    expect(merged).toMatchObject({ teamName: 'session-1a2b3c4d', teammateName: 'reviewer' });
+  });
+});
+
 describe('instructionPromptHash field', () => {
   it('buildSessionSummary sets instructionPromptHash from sources', () => {
     const sessionTracker = {
@@ -1045,6 +1089,7 @@ describe('buildSessionSummary', () => {
     };
 
     const mockCostTracker = {
+      getUsageLedger: () => undefined,
       getMetrics: () => ({
         sessionTotalCostUsd: 0.12,
         costPerLineOfCode: null,
@@ -4063,6 +4108,7 @@ describe('attribution field', () => {
         unpricedByDay: {},
         estimatedByDay: {},
       }),
+      getUsageLedger: () => undefined,
     } as unknown as CostTracker;
 
     const summary = buildSessionSummary({
