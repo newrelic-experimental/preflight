@@ -1495,7 +1495,7 @@ describe('NrIngestManager', () => {
         });
       });
 
-      it('moves the counts to a corrected session id instead of repeating the stale id ones', async () => {
+      it('counts each session only under its own id, as a stale id and then the corrected one report', async () => {
         const tracker = new GitEfficiencyTracker();
         earlierSessionMadeAPr(tracker);
         tracker.recordToolCall(

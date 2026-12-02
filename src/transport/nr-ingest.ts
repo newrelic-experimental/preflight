@@ -1979,7 +1979,7 @@ export class NrIngestManager {
       this.feedbackCollector?.emitMetrics(devAggregator);
       this.apiFailureTracker?.emitMetrics(devAggregator);
       this.retryDetector?.emitMetrics(devAggregator);
-      this.gitEfficiencyTracker?.emitMetrics(devAggregator);
+      if (sessionId != null) this.gitEfficiencyTracker?.emitMetrics(devAggregator, sessionId);
     }
 
     // Emit aggregated proxy metrics
