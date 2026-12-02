@@ -55,6 +55,7 @@ import type { NrIngestManager } from './transport/nr-ingest.js';
 import { UNFORWARDED_SESSIONS_HINT } from './transport/unforwarded-session-monitor.js';
 import { breadcrumbRoot } from './hooks/session-breadcrumbs.js';
 import { DRAINS_DIR, formatClaimName } from './storage/drain-claims.js';
+import { saveAsWriter } from './__test-utils__/save-as-writer.js';
 
 let stderrSpy: ReturnType<typeof jest.spyOn>;
 
@@ -1130,7 +1131,7 @@ describe('stdio integration', () => {
           }
           return store.loadSession(id) !== null;
         },
-        saveSession: (summary: FullSessionSummary) => store.saveSession(summary),
+        saveShare: (summary: FullSessionSummary) => saveAsWriter(store, summary),
         loadSession: (id: string) => store.loadSession(id),
         budgetAlerts: async (): Promise<Array<{ period: string }>> => {
           const result = await client.callTool({
@@ -1330,7 +1331,7 @@ describe('stdio integration', () => {
           NEW_RELIC_AI_SESSION_BUDGET_USD: '0.004',
         });
         try {
-          engine.saveSession({
+          engine.saveShare({
             sessionId: 'claude-session-id',
             startTime: now - 3_600_000,
             endTime: now - 1000,
@@ -1418,7 +1419,7 @@ describe('stdio integration', () => {
           NR_AI_SESSION_PERSIST_INTERVAL_MS: '200',
         });
         try {
-          engine.saveSession({
+          engine.saveShare({
             sessionId: 'kiro-session-id',
             startTime: now - 3_600_000,
             endTime: now - 1000,

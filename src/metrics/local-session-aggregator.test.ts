@@ -8,7 +8,7 @@ import {
 } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { localDateKey } from '../lib/date.js';
 import { mergeSummaries, SessionStore } from '../storage/session-store.js';
@@ -20,6 +20,7 @@ import {
 } from './local-session-aggregator.js';
 import { backfillAgentId } from './agent-partition.js';
 import { ToolSelectionScorer } from './tool-selection-scorer.js';
+import { saveAsWriter } from '../__test-utils__/save-as-writer.js';
 
 // git sets GIT_DIR/GIT_WORK_TREE for hook subprocesses, which override `-C
 // <dir>` and would silently redirect these calls to the real repo instead of
@@ -104,9 +105,10 @@ describe('LocalSessionAggregator', () => {
       expect(summary?.timeline).toHaveLength(2);
 
       const store = new SessionStore({ storagePath: dir });
-      store.saveSession(summary!);
-      store.saveSession(summary!);
+      saveAsWriter(store, summary!);
+      saveAsWriter(new SessionStore({ storagePath: dir }), summary!);
       expect(store.loadSession(REAL_ID)?.timeline).toHaveLength(2);
+      expect(store.loadSession(REAL_ID)?.toolCallCount).toBe(2);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -989,8 +991,15 @@ describe('LocalSessionAggregator usage ids and the session file', () => {
     return new SessionStore({ storagePath: dir });
   }
 
+  const processes = new WeakMap<LocalSessionAggregator, SessionStore>();
+
   function save(store: SessionStore, agg: LocalSessionAggregator): void {
-    for (const s of summariesOf(agg)) store.saveSession(s as unknown as FullSessionSummary);
+    let own = processes.get(agg);
+    if (!own) {
+      own = new SessionStore({ storagePath: dirname(store.getSessionsDir()) });
+      processes.set(agg, own);
+    }
+    for (const s of summariesOf(agg)) saveAsWriter(own, s as unknown as FullSessionSummary);
   }
 
   it('adds nothing for a usage id it already recorded', () => {
@@ -1167,7 +1176,7 @@ describe('LocalSessionAggregator saving into a pre-ledger file with byte estimat
     const dir = mkdtempSync(join(tmpdir(), 'ledger-fold-'));
     try {
       const store = new SessionStore({ storagePath: dir });
-      store.saveSession({
+      saveAsWriter(store, {
         ...makeSavedFileWithLedger('stored'),
         toolCallCount: 4,
       });
@@ -1175,12 +1184,7 @@ describe('LocalSessionAggregator saving into a pre-ledger file with byte estimat
       agg.recordToolCall({ sessionId: REAL_ID, toolName: 'Read', timestamp: LATER, success: true });
       agg.recordTokenUsage(REAL_ID, { costUsd: 0.25, timestamp: LATER, agentId: 'agent-1' });
       const [rollup] = summariesOf(agg);
-      const prior = store.loadSession(REAL_ID)!.toolCallCount;
-      const kept = rollup!;
-      store.saveSession({
-        ...kept,
-        toolCallCount: prior + Number(kept.toolCallCount),
-      } as unknown as FullSessionSummary);
+      saveAsWriter(new SessionStore({ storagePath: dir }), rollup as unknown as FullSessionSummary);
       expect(store.loadSession(REAL_ID)).toMatchObject({
         toolCallCount: 5,
         estimatedCostUsd: 1.75,
