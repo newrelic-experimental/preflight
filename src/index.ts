@@ -1651,7 +1651,6 @@ async function main(): Promise<void> {
     const historicalDriftSessions = sessionStore.loadAllSessions({ since: weekAgoForDrift });
     const driftRecords: SessionOutcomeRecord[] = [];
     for (const session of historicalDriftSessions) {
-      if (session.sessionId === currentSessionId) continue;
       const record = sessionSummaryToDriftRecord(session);
       if (record) driftRecords.push(record);
     }
@@ -3033,10 +3032,6 @@ async function main(): Promise<void> {
           taskCount:
             localSessionAggregator.taskCountOf(builtSummary.sessionId) ?? builtSummary.taskCount,
         };
-        const driftRecord = sessionSummaryToDriftRecord(summary);
-        if (driftRecord) {
-          instructionDriftTracker.recordSessionOutcome(driftRecord);
-        }
         // Skip persisting the synthetic session JSON written by --local /
         // proxy modes and the provisional pending-<ts> id. These IDs are
         // MCP-internal bookkeeping; they don't correspond to a real Claude
@@ -3058,6 +3053,8 @@ async function main(): Promise<void> {
           }
           return;
         }
+        const driftRecord = sessionSummaryToDriftRecord(summary);
+        if (driftRecord) instructionDriftTracker.recordSessionOutcome(driftRecord);
         saveRollups(
           readRollups((id) => id !== summary.sessionId && localSessionAggregator.isUnsaved(id)),
           'running',
