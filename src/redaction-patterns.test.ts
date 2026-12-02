@@ -138,9 +138,34 @@ const KEEPS_COMMAND: Row[] = [
   ],
   [`bash -c 'curl -H '\\''X-Api-Key:'\\'' x; rm -rf /tmp/x'`],
   [`bash -c 'curl -H '\\''X-Api-Key:'\\''S3CRET9 x; rm -rf /tmp/x'`, 'S3CRET9'],
+  ['curl -"u" me:S3CRET9 x ; rm -rf /tmp/x', 'me:S3CRET9'],
+  ['curl "-u" me:S3CRET9 x ; rm -rf /tmp/x', 'me:S3CRET9'],
+  ["curl -s'u'me:S3CRET9 x ; rm -rf /tmp/x", "-s'u'me:S3CRET9"],
+  [`bash -c "curl -u 'S3 Q1'\\"CRET9"'" x' ; rm -rf /tmp/x`, '-u ', 'S3', 'Q1', 'CRET9'],
+  [`Don't paste: http x X-Api-Key:'S3"CRET9' x" ; rm -rf /tmp/x`, 'S3', 'CRET9'],
+  [`Don't paste: curl -H 'X-Api-Key: S3"CRET9' x" ; rm -rf /tmp/x`, 'X-Api-Key: S3', 'CRET9'],
+  [`curl -H 'X-Api-Key:'$'S3CRET9' x ; rm -rf /tmp/x`, `$'S3CRET9'`],
+  ["Bob's box: xh x X-Auth-Token:'S3\\\"C9 Q1' x' x ; rm -rf /tmp/x", "Token:'S3\\\"C9 Q1'"],
+  ["Don't paste: http x X-Api-Key:'S3$\"C9' x\" ; rm -rf /tmp/x", 'S3', 'C9'],
+  [`bash -c "echo -H 'X-Api-Key: S3\\' x && rm -rf /tmp/x"`, 'X-Api-Key: S3'],
 ];
 
 const REDACTS: Row[] = [
+  ["echo o'clock && curl -sH X-Auth-Token:'S3$C9\tQ1' x|rm -rf /tmp/x", "Token:'S3$C9\tQ1'"],
+  ["Bob's box: xh x X-Auth-Token:'S3\\\\C9\tQ1' x ; rm -rf /tmp/x", "Token:'S3\\\\C9\tQ1'"],
+  ["Don't paste: http x X-Api-Key:'S3\\' x' ; rm -rf /tmp/x", 'S3'],
+  ["Don't paste: http x Authorization:'Basic #S3\"C9' x\" ; rm -rf /tmp/x", 'Basic', 'S3', 'C9'],
+  ["Don't paste: curl -H 'X-Api-Key: #S3\"C9' x\" ; rm -rf /tmp/x", 'X-Api-Key:', 'S3', 'C9'],
+  [
+    `bash -c 'bash -c "redis-cli -a "S3&&C9;Q1"\\\n"Q2'"'"'Q3" x"&&rm -rf /tmp/x'`,
+    '-a ',
+    'S3',
+    'C9',
+    'Q1',
+    'Q2',
+  ],
+  ["Don't paste: curl -H 'X-Api-Key: ;' x"],
+  ['curl -"H"Accept:json x'],
   [`bash -c "curl -H X-Api-Key:S3'Q1'C9"Z2"a\\"b" x"`, "X-Api-Key:S3'Q1'C9"],
   [`Don't paste: curl --token S3"CRET9 x`, '--token S3"CRET9'],
   [`Bob's box: curl -H X-Api-Key:'S3 CRET9'"a'b" x`, 'S3 CRET9'],
@@ -254,13 +279,13 @@ const REDACTS: Row[] = [
   ['\x1b[32mmysql -phunter2 db', '-phunter2'],
   ['libcurl -u user:pass x'],
   ['pymysql -psecret'],
-  ['curl -"u" me:hunter2 x', 'u" me:hunter2'],
-  ["curl -s'u' me:hunter2 x", "u' me:hunter2"],
+  ['curl -"u" me:hunter2 x', 'me:hunter2'],
+  ["curl -s'u' me:hunter2 x", 'me:hunter2'],
   ['curl -o"" -t.txt https://example.com'],
   [JSON.stringify('\x1b[32mcurl -u me:hunter2 x'), '-u me:hunter2'],
   [JSON.stringify('\x1b[1mmysql -phunter2 db'), '-phunter2'],
   [JSON.stringify('\fcurl -u me:hunter2 x'), '-u me:hunter2'],
-  [JSON.stringify('curl -"u" me:hunter2 x'), 'u\\" me:hunter2'],
+  [JSON.stringify('curl -"u" me:hunter2 x'), 'me:hunter2'],
   [JSON.stringify('curl -u"" me:hunter2 x'), '-u\\"\\" me:hunter2'],
   [
     'curl -H "Authorization: Basic YWxpY2U6czNjcmV0cHc=" https://api.example.com',
@@ -816,6 +841,94 @@ describe("secret arguments inside bash -c '…'", () => {
       expect(failures).toEqual([]);
     },
   );
+});
+
+describe('quotes the scanner cannot pair', () => {
+  const redactors = [
+    ['redactSensitive()', redactSensitive],
+    ["the collector's redact()", redact],
+  ] as const;
+  const hidesOrLoses = (stored: string): boolean =>
+    /\d/.test(stored) || !classifyBash(stored).isDestructive;
+
+  // curl reads -"u", "-u" and -\u as -u.
+  const FLAGS = ['-"u"', "-'u'", '"-u"', "'-u'", '-s"u"', '"-sSu"', '-""u', '-\\u', '-"U"', "-'b'"];
+  const flags = FLAGS.flatMap((flag) =>
+    [' ', ''].map((glue) => `curl ${flag}${glue}me:S3CRET9 x ; rm -rf /tmp/x`),
+  );
+
+  it.each(redactors)(
+    '%s hides the value of a curl short flag written with quotes',
+    (_path, redactor) => {
+      const failures = flags
+        .map((command) => ({ command, stored: redactor(command) }))
+        .filter(({ stored }) => hidesOrLoses(stored));
+      expect(failures).toEqual([]);
+    },
+  );
+
+  // bash -c "…" closes inside the value's last quoted part, after whole parts that hold a blank.
+  const ARGUMENTS = [
+    'curl -u ',
+    'curl --token ',
+    'TOKEN=',
+    'docker login -p ',
+    'mysql -p',
+    'redis-cli -a ',
+  ];
+  const PARTS = ["'S3 Q1'", '\\"S3 Q1\\"', "$'S3 Q1'"];
+  const OPENERS = [
+    ['\\"', `'" x'`],
+    ["'", `"' x"`],
+    ["$'", `"' x"`],
+  ];
+  const outlasted = ARGUMENTS.flatMap((argument) =>
+    PARTS.flatMap((part) =>
+      OPENERS.map(
+        ([open, close]) => `bash -c "${argument}${part}${open}CRET9"${close} ; rm -rf /tmp/x`,
+      ),
+    ),
+  );
+
+  it.each(redactors)(
+    '%s hides the whole parts before a part that outlasts bash -c "…"',
+    (_path, redactor) => {
+      const failures = outlasted
+        .map((command) => ({ command, stored: redactor(command) }))
+        .filter(({ stored }) => hidesOrLoses(stored));
+      expect(failures).toEqual([]);
+    },
+  );
+
+  // An apostrophe in prose leaves a quote open, so the header's quote closes it.
+  const PROSE_LEADS = ["Don't paste: ", "Bob's box: ", "echo o'clock && "];
+  const HEADERS = [
+    "http x X-Api-Key:'@'",
+    "curl -H X-Api-Key:'@'",
+    "curl -H 'X-Api-Key: @'",
+    "http x Authorization:'Basic @'",
+    "curl -H 'Authorization: Basic @'",
+  ];
+  const VALUES = ['S3"CRET9', 'S3"C9)Q1', 'S3\\"C9'];
+  const prose = PROSE_LEADS.flatMap((lead) =>
+    HEADERS.flatMap((header) =>
+      VALUES.flatMap((value) => {
+        const word = header.replace('@', value);
+        return [`${lead}${word} x" ; rm -rf /tmp/x`, `${lead}bash -c "${word} x" \nrm -rf /tmp/x`];
+      }),
+    ),
+  );
+
+  it.each(redactors)('%s keeps how a header after a prose apostrophe reads', (_path, redactor) => {
+    const failures = prose
+      .map((command) => ({ command, stored: redactor(command) }))
+      .filter(
+        ({ command, stored }) =>
+          stored.includes('S3') ||
+          JSON.stringify(classifyBash(stored)) !== JSON.stringify(classifyBash(command)),
+      );
+    expect(failures).toEqual([]);
+  });
 });
 
 // The reviewer's shapes. The secret is the digits in each Q…Z, after a flag, a mysql -p, a header
