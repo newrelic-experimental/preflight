@@ -57,7 +57,7 @@ function makeLedger() {
   };
   const tokens = (timestamp: number) =>
     ledger.recordClosedTurn(attributor.recordTokenEvent(makeTokens(timestamp)));
-  return { closed, ledger, call, tokens };
+  return { closed, ledger, call, tokens, attributor };
 }
 
 describe('SkillRunLedger', () => {
@@ -162,6 +162,109 @@ describe('SkillRunLedger', () => {
     }
 
     expect(closed.map((run) => run.stamp.runId)).toEqual(['run-0']);
+  });
+});
+
+describe('SkillRunLedger run counts', () => {
+  const bash = (toolUseId: string, extra: Partial<ToolCallRecord> = {}) =>
+    makeCall({ toolName: 'Bash', toolUseId, command: 'npm test', ...extra });
+
+  it('counts the failed calls, the retry alerts and the anti-patterns of the run alone', () => {
+    const { closed, ledger, call, attributor } = makeLedger();
+    const stamp = makeStamp('run-1');
+    const other = makeStamp('run-2');
+    ledger.recordRunOpened(stamp, { sessionId: SESSION, timestamp: 0 });
+    ledger.recordRunOpened(other, { sessionId: 'other-session', timestamp: 0 });
+    const callAlerting = (record: ToolCallRecord) => {
+      attributor.recordToolCall(record);
+      ledger.recordToolCall(record, true);
+    };
+    call(bash('a', { activeSkill: stamp, timestamp: 1_000, success: false }));
+    callAlerting(bash('b', { activeSkill: stamp, timestamp: 2_000, success: false }));
+    callAlerting(bash('c', { activeSkill: stamp, timestamp: 3_000 }));
+    call(bash('d', { activeSkill: other, timestamp: 3_500, success: false }));
+    ledger.recordToolCall(bash('e', { timestamp: 3_600 }), true);
+    ledger.recordPrompt(SESSION, 5_000);
+    ledger.flush();
+
+    expect(closed.find((run) => run.stamp.runId === 'run-1')).toMatchObject({
+      toolCallCount: 3,
+      errorCount: 2,
+      retryAlertCount: 2,
+      antiPatternCount: 1,
+    });
+    expect(closed.find((run) => run.stamp.runId === 'run-2')).toMatchObject({
+      toolCallCount: 1,
+      errorCount: 1,
+      retryAlertCount: 0,
+      antiPatternCount: 0,
+    });
+  });
+
+  it('follows a call whose outcome is amended after it was recorded', () => {
+    const { closed, ledger, call } = makeLedger();
+    const stamp = makeStamp('run-1');
+    ledger.recordRunOpened(stamp, { sessionId: SESSION, timestamp: 0 });
+    const orphan = bash('orphan', { activeSkill: stamp, timestamp: 1_000, success: false });
+    const late = bash('late', { activeSkill: stamp, timestamp: 2_000 });
+    call(orphan);
+    call(late);
+    call(bash('failed', { activeSkill: stamp, timestamp: 3_000, success: false }));
+
+    ledger.recordAmend(orphan, { ...orphan, success: true });
+    ledger.recordAmend(late, { ...late, success: false });
+    ledger.recordAmend(bash('no-run', { timestamp: 4_000 }), bash('no-run', { success: false }));
+    ledger.recordPrompt(SESSION, 5_000);
+    ledger.flush();
+
+    expect(closed).toMatchObject([{ toolCallCount: 3, errorCount: 2 }]);
+  });
+
+  it('counts anti-patterns over the amended outcomes', () => {
+    const { closed, ledger, call } = makeLedger();
+    const stamp = makeStamp('run-1');
+    ledger.recordRunOpened(stamp, { sessionId: SESSION, timestamp: 0 });
+    for (const i of [1, 2, 3]) {
+      call(
+        makeCall({
+          toolName: 'Edit',
+          toolUseId: `e${i}`,
+          filePath: '/a.ts',
+          activeSkill: stamp,
+          timestamp: i * 1_000,
+        }),
+      );
+      const test = bash(`t${i}`, {
+        isTestCommand: true,
+        activeSkill: stamp,
+        timestamp: i * 1_000 + 500,
+      });
+      call(test);
+      ledger.recordAmend(test, { ...test, success: false });
+    }
+    ledger.recordPrompt(SESSION, 9_000);
+    ledger.flush();
+
+    expect(closed).toMatchObject([{ errorCount: 3, antiPatternCount: 3 }]);
+  });
+
+  it('reports zeros for a run that made no calls', () => {
+    const { closed, ledger } = makeLedger();
+    ledger.recordRunOpened(makeStamp('run-1'), { sessionId: SESSION, timestamp: 0 });
+    ledger.recordPrompt(SESSION, 1_000);
+
+    expect(closed).toMatchObject([{ errorCount: 0, retryAlertCount: 0, antiPatternCount: 0 }]);
+  });
+
+  it('hands over a run once, so a second close cannot send it again', () => {
+    const { closed, ledger } = makeLedger();
+    const stamp = makeStamp('run-1');
+    ledger.recordRunOpened(stamp, { sessionId: SESSION, timestamp: 0 });
+    ledger.recordPrompt(SESSION, 1_000);
+    ledger.recordRunClosed(stamp.runId, 2_000);
+    ledger.flush();
+
+    expect(closed).toHaveLength(1);
   });
 });
 
@@ -298,6 +401,42 @@ describe('AiWorkUnit through the hook buffer', () => {
     expect(units[0]!.cost_usd).toBeGreaterThan(0);
     expect(units[0]!.cost_usd).toBeCloseTo(sum('cost_usd'), 12);
     expect(units[0]).not.toHaveProperty('parent_session_id');
+
+    const summaries = sent.filter((e) => e.eventType === 'AiSkillRunSummary');
+    expect(summaries).toHaveLength(1);
+    expect(summaries[0]).toMatchObject({
+      event_version: 1,
+      skill_run_id: runId,
+      skill_name: 'my-skill',
+      started_at: 1_000,
+      timestamp: 3_500,
+      tool_call_count: 2,
+      error_count: 0,
+      retry_alert_count: 0,
+      anti_pattern_count: 0,
+    });
+    for (const key of ['cost_usd', 'duration_ms', 'input_tokens', 'cost_authority', 'unit_kind']) {
+      expect(summaries[0]).not.toHaveProperty(key);
+    }
+  });
+
+  it('sends one summary for a text-only slash run and counts a failed call in a run', async () => {
+    const sent = await runFrames([
+      prompt(1_000, 'text-only'),
+      prompt(5_000, 'with-failure'),
+      ...pair('tu-1', 'Bash', 6_000, 6_100, { success: false }),
+      tokens(7_000),
+      prompt(9_000),
+    ]);
+
+    const summaries = sent.filter((e) => e.eventType === 'AiSkillRunSummary');
+    expect(summaries).toMatchObject([
+      { skill_name: 'text-only', tool_call_count: 0, error_count: 0 },
+      { skill_name: 'with-failure', tool_call_count: 1, error_count: 1 },
+    ]);
+    const runIds = (type: string) =>
+      sent.filter((e) => e.eventType === type).map((e) => e.skill_run_id);
+    expect(runIds('AiSkillRunSummary')).toEqual(runIds('AiWorkUnit'));
   });
 
   it('sends a run an idle gap closed, ending at its last call', async () => {
@@ -310,6 +449,9 @@ describe('AiWorkUnit through the hook buffer', () => {
 
     expect(sent.filter((e) => e.eventType === 'AiWorkUnit')).toMatchObject([
       { skill_name: 'lint', started_at: 1_000, duration_ms: 400, tool_call_count: 2 },
+    ]);
+    expect(sent.filter((e) => e.eventType === 'AiSkillRunSummary')).toMatchObject([
+      { skill_name: 'lint', started_at: 1_000, timestamp: 1_400, tool_call_count: 2 },
     ]);
   });
 

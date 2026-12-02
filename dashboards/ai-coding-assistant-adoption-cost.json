@@ -1791,7 +1791,7 @@
             "nrqlQueries": [
               {
                 "accountIds": [],
-                "query": "FROM Metric SELECT sum(ai.cost.session_total_usd) / sum(ai.git.pr_created) AS 'USD / PR' SINCE 7 days ago"
+                "query": "FROM (FROM Metric SELECT max(ai.cost.session_total_usd) AS cost, max(ai.git.pr_created) AS prs FACET session_id LIMIT MAX) SELECT sum(cost) / sum(prs) AS 'USD / PR' SINCE 7 days ago"
               }
             ],
             "platformOptions": {
@@ -1820,7 +1820,7 @@
             "nrqlQueries": [
               {
                 "accountIds": [],
-                "query": "FROM Metric SELECT sum(ai.cost.session_total_usd) / sum(ai.git.pr_created) AS 'USD / PR' SINCE 8 weeks ago TIMESERIES 1 week"
+                "query": "FROM (FROM Metric SELECT max(ai.cost.session_total_usd) AS cost, max(ai.git.pr_created) AS prs FACET session_id TIMESERIES 1 week LIMIT MAX) SELECT sum(cost) / sum(prs) AS 'USD / PR' SINCE 8 weeks ago TIMESERIES 1 week"
               }
             ],
             "platformOptions": {

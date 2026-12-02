@@ -10,7 +10,7 @@ import { createLogger } from '../core/index.js';
 const logger = createLogger('tier-types');
 
 /**
- * Every `eventType` string `NrIngestManager` can emit today (14 values).
+ * Every `eventType` string `NrIngestManager` can emit today.
  *
  * When a new event type is added to `nr-ingest.ts` (or to the
  * `auditRecordToNrEvent` serializer in `src/security/`), add it here AND to
@@ -34,6 +34,7 @@ export const KNOWN_EVENT_TYPES = [
   'AiTurnCost',
   'AiSkillRun',
   'AiWorkUnit',
+  'AiSkillRunSummary',
   'AiContextSnapshot',
   'AiBudgetWarning',
   'AiAuditEvent',
@@ -59,6 +60,7 @@ export const EVENT_TYPE_SENSITIVITY: Readonly<Record<KnownEventType, EventSensit
   AiTurnCost: 'safe-shared',
   AiSkillRun: 'safe-shared',
   AiWorkUnit: 'safe-shared',
+  AiSkillRunSummary: 'safe-shared',
   AiContextSnapshot: 'safe-shared',
   AiBudgetWarning: 'safe-shared',
   AiObservabilityHealth: 'safe-shared',
