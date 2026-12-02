@@ -11,7 +11,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { localDateKey } from '../lib/date.js';
-import { mergeSummaries, SessionStore } from '../storage/session-store.js';
+import {
+  deserializeFullSessionSummary,
+  mergeSummaries,
+  SessionStore,
+} from '../storage/session-store.js';
+import { foldWriterContributions } from '../storage/session-writers.js';
 import type { FullSessionSummary } from '../storage/session-store.js';
 import {
   collectCommitsAcrossRepos,
@@ -1434,6 +1439,81 @@ describe('saved modelBreakdown against the saved usage ledger', () => {
     ]);
     const merged = mergeSummaries(mergeSummaries(save, save), save);
     expect(merged.modelBreakdown).toEqual(save.modelBreakdown);
+  });
+});
+
+describe('folded writer shares model breakdown', () => {
+  const MODEL = 'claude-sonnet-4-5';
+  const AT = new Date().setHours(9, 0, 0, 0);
+
+  /** A writer's own share, as it comes back from its file. */
+  function shareOf(calls: ReadonlyArray<[string, number]>, startAt = AT): FullSessionSummary {
+    const agg = new LocalSessionAggregator();
+    agg.recordToolCall({ sessionId: REAL_ID, toolName: 'Read', timestamp: startAt, success: true });
+    for (const [i, [usageId, costUsd]] of calls.entries()) {
+      agg.recordTokenUsage(REAL_ID, {
+        usageId,
+        costUsd,
+        model: MODEL,
+        inputTokens: 100,
+        outputTokens: 10,
+        timestamp: startAt + i,
+      });
+    }
+    const [summary] = summariesOf(agg);
+    return deserializeFullSessionSummary(
+      JSON.parse(JSON.stringify(summary)) as Parameters<typeof deserializeFullSessionSummary>[0],
+    );
+  }
+
+  const fold = (...summaries: FullSessionSummary[]): FullSessionSummary =>
+    foldWriterContributions(
+      summaries.map((summary) => ({ summary, retracted: false })) as [
+        { summary: FullSessionSummary; retracted: boolean },
+        ...Array<{ summary: FullSessionSummary; retracted: boolean }>,
+      ],
+    );
+
+  it('counts a call two shares both hold once', () => {
+    const folded = fold(
+      shareOf([
+        ['msg_1', 1],
+        ['msg_2', 2],
+      ]),
+      shareOf(
+        [
+          ['msg_2', 2],
+          ['msg_3', 4],
+        ],
+        AT + 10,
+      ),
+    );
+    expect(folded.estimatedCostUsd).toBe(7);
+    expect(folded.modelBreakdown[MODEL]).toMatchObject({
+      requestCount: 3,
+      totalCostUsd: 7,
+      totalInputTokens: 300,
+    });
+  });
+
+  it('adds shares whose calls are disjoint', () => {
+    const folded = fold(
+      shareOf([['msg_1', 1]]),
+      shareOf([['msg_2', 2]], AT + 10),
+      shareOf([['msg_3', 4]], AT + 20),
+    );
+    expect(folded.estimatedCostUsd).toBe(7);
+    expect(folded.modelBreakdown[MODEL]).toMatchObject({ requestCount: 3, totalCostUsd: 7 });
+  });
+
+  it('adds the requests a share without a ledger counted', () => {
+    const { usageLedger: _dropped, ...preLedger } = shareOf([
+      ['msg_1', 1],
+      ['msg_2', 2],
+    ]);
+    const folded = fold(preLedger as FullSessionSummary, shareOf([['msg_3', 4]], AT + 10));
+    expect(folded.estimatedCostUsd).toBe(7);
+    expect(folded.modelBreakdown[MODEL]).toMatchObject({ requestCount: 3, totalCostUsd: 7 });
   });
 });
 

@@ -856,7 +856,10 @@ export function ledgerOfShares(shares: readonly FullSessionSummary[]): UsageLedg
 /**
  * `sum` with its cost and token fields computed from `ledgerOfShares(shares)`,
  * or `sum` itself when no share carries a ledger. Each share keeps its own
- * first spend per day, which `sum` already merged.
+ * first spend per day, which `sum` already merged. The per-model breakdown
+ * follows the same ledger, so a call two shares hold counts once there too:
+ * the union's entries plus each share's own leftover, which adds because the
+ * shares hold separate activity.
  */
 export function withSharedLedgerCost(
   sum: FullSessionSummary,
@@ -868,7 +871,11 @@ export function withSharedLedgerCost(
     ledger,
     shares.every((s) => s.estimatedCostUsd === null),
   );
-  return { ...sum, ...cost };
+  const leftovers = shares
+    .map((s) => breakdownBeyondLedger(s, usageLedgerOf(s).entries))
+    .reduce((a, b) => addEach(a, b, addFields), {});
+  const modelBreakdown = addEach(breakdownOfEntries(ledger.values()), leftovers, addFields);
+  return { ...sum, ...cost, modelBreakdown };
 }
 
 /**
@@ -969,8 +976,9 @@ function breakdownBeyondLedger(
 /**
  * The per-model breakdown of a session whose ledgers were unioned: what the
  * union's entries add up to, plus what each side's breakdown held beyond the
- * calls its ledger accounts for (the larger of the two, as the union takes the
- * larger base).
+ * calls its ledger accounts for. The two sides are copies of one session, so
+ * the larger leftover stands. The cost path's base is merged field by field and
+ * can differ where both sides absorbed one pre-ledger file.
  */
 function ledgerModelBreakdown(
   union: UsageLedger,
