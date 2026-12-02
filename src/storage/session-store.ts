@@ -864,7 +864,10 @@ export function ledgerOfShares(shares: readonly FullSessionSummary[]): UsageLedg
 /**
  * `sum` with its cost and token fields computed from `ledgerOfShares(shares)`,
  * or `sum` itself when no share carries a ledger. Each share keeps its own
- * first spend per day, which `sum` already merged.
+ * first spend per day, which `sum` already merged. The per-model breakdown
+ * follows the same ledger, so a call two shares hold counts once there too:
+ * the union's entries plus each share's own leftover, which adds because the
+ * shares hold separate activity.
  */
 export function withSharedLedgerCost(
   sum: FullSessionSummary,
@@ -876,7 +879,11 @@ export function withSharedLedgerCost(
     ledger,
     shares.every((s) => s.estimatedCostUsd === null),
   );
-  return { ...sum, ...cost };
+  const leftovers = shares
+    .map((s) => breakdownBeyondLedger(s, usageLedgerOf(s).entries))
+    .reduce((a, b) => addEach(a, b, addFields), {});
+  const modelBreakdown = addEach(breakdownOfEntries(ledger.values()), leftovers, addFields);
+  return { ...sum, ...cost, modelBreakdown };
 }
 
 /**
@@ -903,6 +910,120 @@ function ledgerLeft(
   return cost;
 }
 
+const BREAKDOWN_FIELDS = [
+  'requestCount',
+  'totalInputTokens',
+  'totalOutputTokens',
+  'totalCostUsd',
+  'totalCacheReadTokens',
+  'totalCacheCreationTokens',
+  'totalThinkingTokens',
+] as const satisfies readonly (keyof ModelBreakdownEntry)[];
+
+/** Per-model, per-field max: what a model's breakdown holds when two writers each saw part of it. */
+function maxEach(
+  a: Readonly<Record<string, ModelBreakdownEntry>>,
+  b: Readonly<Record<string, ModelBreakdownEntry>>,
+): Record<string, ModelBreakdownEntry> {
+  return addEach(a, b, (x, y) => {
+    const out = { ...x };
+    for (const field of BREAKDOWN_FIELDS) out[field] = Math.max(x[field], y[field]);
+    return out;
+  });
+}
+
+/**
+ * What a ledger's exact entries add up to per model, one request per entry.
+ * Byte estimates are not requests, and the aggregator stores a usage reported
+ * without a model as 'unknown' but leaves it out of its breakdown, so neither
+ * is counted. A breakdown row some other writer keeps for 'unknown' falls to
+ * `breakdownBeyondLedger`.
+ */
+function breakdownOfEntries(entries: Iterable<UsageEntry>): Record<string, ModelBreakdownEntry> {
+  const out: Record<string, ModelBreakdownEntry> = {};
+  for (const e of entries) {
+    if (e.provisional || e.model === 'unknown') continue;
+    const prev = out[e.model];
+    out[e.model] = {
+      requestCount: (prev?.requestCount ?? 0) + 1,
+      totalInputTokens: (prev?.totalInputTokens ?? 0) + e.inputTokens,
+      totalOutputTokens: (prev?.totalOutputTokens ?? 0) + e.outputTokens,
+      totalCostUsd: (prev?.totalCostUsd ?? 0) + e.costUsd,
+      totalCacheReadTokens: (prev?.totalCacheReadTokens ?? 0) + e.cacheReadTokens,
+      totalCacheCreationTokens: (prev?.totalCacheCreationTokens ?? 0) + e.cacheCreationTokens,
+      totalThinkingTokens: (prev?.totalThinkingTokens ?? 0) + e.thinkingTokens,
+    };
+  }
+  return out;
+}
+
+/**
+ * What a summary's breakdown holds beyond the calls its ledger accounts for:
+ * its own entries, and for a pre-ledger side the other side's entries it may
+ * already include. What is left is requests a writer without a ledger counted,
+ * or that a ledger writer's tracker counted but never entered.
+ */
+function breakdownBeyondLedger(
+  s: FullSessionSummary,
+  accountedFor: readonly UsageEntry[],
+): Record<string, ModelBreakdownEntry> {
+  const held = breakdownOfEntries(accountedFor);
+  const out: Record<string, ModelBreakdownEntry> = {};
+  for (const [model, saved] of Object.entries(s.modelBreakdown ?? {})) {
+    const rest = { ...saved };
+    for (const field of BREAKDOWN_FIELDS) {
+      const left = saved[field] - (held[model]?.[field] ?? 0);
+      // Summing the same dollars in another order leaves rounding dust.
+      rest[field] = left > 1e-9 ? left : 0;
+    }
+    if (BREAKDOWN_FIELDS.some((field) => rest[field] > 0)) out[model] = rest;
+  }
+  return out;
+}
+
+/**
+ * The per-model breakdown of a session whose ledgers were unioned: what the
+ * union's entries add up to, plus what each side's breakdown held beyond the
+ * calls its ledger accounts for. The two sides are copies of one session, so
+ * the larger leftover stands. The cost path's base is merged field by field and
+ * can differ where both sides absorbed one pre-ledger file.
+ */
+function ledgerModelBreakdown(
+  union: UsageLedger,
+  a: { readonly summary: FullSessionSummary; readonly ledger: SessionUsageLedger },
+  b: { readonly summary: FullSessionSummary; readonly ledger: SessionUsageLedger },
+): Record<string, ModelBreakdownEntry> {
+  const beyond = (side: typeof a, other: typeof a): Record<string, ModelBreakdownEntry> =>
+    breakdownBeyondLedger(side.summary, [
+      ...side.ledger.entries,
+      ...entriesInLegacyBase(side.ledger, other.ledger),
+    ]);
+  return addEach(
+    breakdownOfEntries(union.values()),
+    maxEach(beyond(a, b), beyond(b, a)),
+    addFields,
+  );
+}
+
+/**
+ * The entries of `other` that a pre-ledger `side`'s exact totals may already
+ * include: none for a side with a ledger. Only a call the older writer could
+ * have seen may already be in its totals: one made before its last write, on a
+ * day it spent on. A call recorded late has no day, so it can only be in spend
+ * its day buckets leave out. A file saved before day buckets existed cannot
+ * tell.
+ */
+function entriesInLegacyBase(side: SessionUsageLedger, other: SessionUsageLedger): UsageEntry[] {
+  if (!side.legacy) return [];
+  const end = side.legacyEndTime ?? Infinity;
+  const days = side.base.costByDayUsd;
+  const bucketed = Object.values(days).reduce((sum, usd) => sum + usd, 0);
+  const knowsDays = Object.keys(days).length > 0;
+  const couldHold = (e: UsageEntry): boolean =>
+    !knowsDays || (e.day === null ? side.base.costUsd - bucketed > 1e-9 : (days[e.day] ?? 0) > 0);
+  return other.entries.filter((e) => e.ts <= end && couldHold(e));
+}
+
 /**
  * The union of two copies of one session's ledger. A pre-ledger side's exact
  * totals may already include calls the other side holds as entries, from
@@ -912,20 +1033,9 @@ function ledgerLeft(
 function unionLedgers(a: SessionUsageLedger, b: SessionUsageLedger): UsageLedger {
   const withoutKeyed = (side: SessionUsageLedger, other: SessionUsageLedger): CostTotals => {
     if (!side.legacy) return side.base;
-    // Only a call the older writer could have seen may already be in its
-    // totals: one made before its last write, on a day it spent on. A call
-    // recorded late has no day, so it can only be in spend its day buckets
-    // leave out. A file saved before day buckets existed cannot tell.
-    const end = side.legacyEndTime ?? Infinity;
-    const days = side.base.costByDayUsd;
-    const bucketed = Object.values(days).reduce((sum, usd) => sum + usd, 0);
-    const knowsDays = Object.keys(days).length > 0;
-    const couldHold = (e: UsageEntry): boolean =>
-      !knowsDays || (e.day === null ? side.base.costUsd - bucketed > 1e-9 : (days[e.day] ?? 0) > 0);
-    const seen = other.entries.filter((e) => e.ts <= end && couldHold(e));
     const rest = subtractTotals(
       side.base,
-      foldUsage(seen, ZERO_TOTALS, { exactOnly: true }).totals,
+      foldUsage(entriesInLegacyBase(side, other), ZERO_TOTALS, { exactOnly: true }).totals,
     );
     const day = side.legacyCallsDay;
     if (day === undefined) return rest;
@@ -1178,34 +1288,27 @@ export function mergeSummaries(
     return out;
   };
 
-  const modelBreakdown: Record<string, ModelBreakdownEntry> = { ...existing.modelBreakdown };
-  for (const [model, entry] of Object.entries(incoming.modelBreakdown ?? {})) {
-    const prev = modelBreakdown[model];
-    modelBreakdown[model] = prev
-      ? {
-          requestCount: Math.max(prev.requestCount, entry.requestCount),
-          totalInputTokens: Math.max(prev.totalInputTokens, entry.totalInputTokens),
-          totalOutputTokens: Math.max(prev.totalOutputTokens, entry.totalOutputTokens),
-          totalCostUsd: Math.max(prev.totalCostUsd, entry.totalCostUsd),
-          totalCacheReadTokens: Math.max(prev.totalCacheReadTokens, entry.totalCacheReadTokens),
-          totalCacheCreationTokens: Math.max(
-            prev.totalCacheCreationTokens,
-            entry.totalCacheCreationTokens,
-          ),
-          totalThinkingTokens: Math.max(prev.totalThinkingTokens, entry.totalThinkingTokens),
-        }
-      : entry;
-  }
-
   // Once either side carries a usage ledger, every cost and token field is
-  // computed from the union of the two ledgers instead of the rules above.
-  const ledgerCost =
+  // computed from the union of the two ledgers instead of the rules above,
+  // and so is the per-model breakdown, so it keeps adding up to the total.
+  const sides =
     existing.usageLedger !== undefined || incoming.usageLedger !== undefined
-      ? costFieldsOfLedger(
-          unionLedgers(usageLedgerOf(existing), usageLedgerOf(incoming)),
-          existing.estimatedCostUsd === null && incoming.estimatedCostUsd === null,
-        )
+      ? {
+          existing: { summary: existing, ledger: usageLedgerOf(existing) },
+          incoming: { summary: incoming, ledger: usageLedgerOf(incoming) },
+        }
       : null;
+  const unionedLedger = sides && unionLedgers(sides.existing.ledger, sides.incoming.ledger);
+  const ledgerCost = unionedLedger
+    ? costFieldsOfLedger(
+        unionedLedger,
+        existing.estimatedCostUsd === null && incoming.estimatedCostUsd === null,
+      )
+    : null;
+  const modelBreakdown =
+    unionedLedger && sides
+      ? ledgerModelBreakdown(unionedLedger, sides.existing, sides.incoming)
+      : maxEach(existing.modelBreakdown ?? {}, incoming.modelBreakdown ?? {});
 
   const qa = existing.qualityProxy ?? ZERO_QUALITY_PROXY_COUNTS;
   const qb = incoming.qualityProxy ?? ZERO_QUALITY_PROXY_COUNTS;

@@ -3,6 +3,7 @@ import {
   toolCallToNrEvent,
   turnCostToNrEvents,
   skillRunToNrEvent,
+  skillRunSummaryToNrEvent,
   workUnitToNrEvent,
   codingTaskToNrEvent,
   antiPatternToNrEvent,
@@ -4465,20 +4466,25 @@ describe('NrIngestManager.ingestSkillRun()', () => {
   });
 });
 
+const CLOSED_RUN: ClosedSkillRun = {
+  stamp: { name: 'review', source: 'slash', runId: 'run-1' },
+  sessionId: 'sess-1',
+  startedAt: 1_700_000_000_000,
+  endedAt: 1_700_000_002_500,
+  toolCallCount: 3,
+  pricedCallCount: 2,
+  errorCount: 1,
+  retryAlertCount: 2,
+  antiPatternCount: 3,
+  costUsd: 0.25,
+  inputTokens: 1_000,
+  outputTokens: 200,
+  cacheReadTokens: 30,
+  cacheCreationTokens: 4,
+};
+
 describe('AiWorkUnit', () => {
-  const run: ClosedSkillRun = {
-    stamp: { name: 'review', source: 'slash', runId: 'run-1' },
-    sessionId: 'sess-1',
-    startedAt: 1_700_000_000_000,
-    endedAt: 1_700_000_002_500,
-    toolCallCount: 3,
-    pricedCallCount: 2,
-    costUsd: 0.25,
-    inputTokens: 1_000,
-    outputTokens: 200,
-    cacheReadTokens: 30,
-    cacheCreationTokens: 4,
-  };
+  const run = CLOSED_RUN;
 
   it('emits an unstamped main-agent run as claude-code, untagged, with no parent session', () => {
     const event = workUnitToNrEvent(run, {
@@ -4530,6 +4536,69 @@ describe('AiWorkUnit', () => {
         parent_session_id: 'trace-1',
         agent_id: 'agent-9',
         developer: 'test-dev',
+      },
+    ]);
+  });
+});
+
+describe('AiSkillRunSummary', () => {
+  const run = CLOSED_RUN;
+
+  it('carries how the run went and none of its cost, tokens or duration', () => {
+    const event = skillRunSummaryToNrEvent(run, {
+      developer: 'dev1',
+      appName: 'my-app',
+      sessionId: 'sess-1',
+      teamId: 'team-a',
+    });
+
+    expect(event).toStrictEqual({
+      eventType: 'AiSkillRunSummary',
+      event_version: 1,
+      timestamp: 1_700_000_002_500,
+      skill_name: 'review',
+      skill_source: 'slash',
+      skill_run_id: 'run-1',
+      started_at: 1_700_000_000_000,
+      tool_call_count: 3,
+      error_count: 1,
+      retry_alert_count: 2,
+      anti_pattern_count: 3,
+      developer: 'dev1',
+      app_name: 'my-app',
+      platform: 'claude-code',
+      session_id: 'sess-1',
+      team_id: 'team-a',
+    });
+  });
+
+  it('joins the AiWorkUnit row of the same run on the skill attributes', () => {
+    const attrs = { developer: 'dev1', appName: 'my-app', sessionId: 'sess-1' };
+    const summary = skillRunSummaryToNrEvent(run, attrs);
+    const unit = workUnitToNrEvent(run, attrs);
+
+    for (const key of ['skill_name', 'skill_source', 'skill_run_id', 'started_at', 'timestamp']) {
+      expect(summary[key]).toBe(unit[key]);
+    }
+  });
+
+  it('routes a run with no session under the manager session, next to its AiWorkUnit', async () => {
+    const manager = new NrIngestManager(makeIngestOptions({ sessionTraceId: 'trace-1' }));
+    manager.ingestSkillRunSummary({ ...run, sessionId: null, agentId: 'agent-9' });
+    manager.start();
+    await manager.stop();
+
+    const sentEvents = (mockSendEvents.mock.calls[0] as unknown[])[0] as Array<
+      Record<string, unknown>
+    >;
+    expect(sentEvents.filter((e) => e.eventType === 'AiSkillRunSummary')).toMatchObject([
+      {
+        skill_run_id: 'run-1',
+        session_id: 'trace-1',
+        parent_session_id: 'trace-1',
+        agent_id: 'agent-9',
+        developer: 'test-dev',
+        error_count: 1,
       },
     ]);
   });

@@ -1,4 +1,5 @@
 import type { SkillStamp, ToolCallRecord } from '../storage/types.js';
+import { AntiPatternDetector } from './anti-patterns.js';
 import type { SkillRunOpenContext } from './skill-activation-tracker.js';
 import type { ClosedTurn } from './turn-cost-attributor.js';
 
@@ -14,6 +15,12 @@ export interface ClosedSkillRun {
   readonly toolCallCount: number;
   /** The calls in `toolCallCount` whose turn got a token report. */
   readonly pricedCallCount: number;
+  /** The calls in `toolCallCount` that failed. */
+  readonly errorCount: number;
+  /** Retry or thrash alerts raised by a call in the run. */
+  readonly retryAlertCount: number;
+  /** Anti-patterns found in the run's own calls, up to `MAX_ANTI_PATTERN_CALLS` of them. */
+  readonly antiPatternCount: number;
   readonly costUsd: number;
   readonly inputTokens: number;
   readonly outputTokens: number;
@@ -27,6 +34,8 @@ type Totals = {
       | 'endedAt'
       | 'toolCallCount'
       | 'pricedCallCount'
+      | 'errorCount'
+      | 'retryAlertCount'
       | 'costUsd'
       | 'inputTokens'
       | 'outputTokens'
@@ -36,10 +45,12 @@ type Totals = {
 };
 
 interface Run {
-  readonly base: Omit<ClosedSkillRun, keyof Totals | 'platform'>;
+  readonly base: Omit<ClosedSkillRun, keyof Totals | 'platform' | 'antiPatternCount'>;
   readonly totals: Totals;
   /** The opener's platform, else its first priced turn's, as on its `AiTurnCost` rows. */
   platform: string | undefined;
+  /** The run's first calls, kept for the anti-pattern count taken when the run is handed over. */
+  readonly calls: ToolCallRecord[];
   closedAt: number | null;
   /** Stamped calls still waiting in a turn for their token report. */
   unpriced: number;
@@ -49,6 +60,7 @@ interface Run {
 // report never came, after which these calls can no longer be priced.
 const STALE_UNPRICED_MS = 10 * 60 * 1000;
 const MAX_RUNS = 256;
+const MAX_ANTI_PATTERN_CALLS = 500;
 
 /**
  * Totals each skill run and hands it to `onClosed` once. A run closes at the
@@ -62,6 +74,8 @@ const MAX_RUNS = 256;
  */
 export class SkillRunLedger {
   private readonly runs = new Map<string, Run>();
+  /** Its own instance, since `analyze` caches its result for the detector's other readers. */
+  private readonly antiPatterns = new AntiPatternDetector();
 
   constructor(private readonly onClosed: (run: ClosedSkillRun) => void) {}
 
@@ -83,6 +97,8 @@ export class SkillRunLedger {
         endedAt: at,
         toolCallCount: 0,
         pricedCallCount: 0,
+        errorCount: 0,
+        retryAlertCount: 0,
         costUsd: 0,
         inputTokens: 0,
         outputTokens: 0,
@@ -90,6 +106,7 @@ export class SkillRunLedger {
         cacheCreationTokens: 0,
       },
       platform: ctx.platform,
+      calls: [],
       closedAt: null,
       unpriced: 0,
     });
@@ -118,12 +135,25 @@ export class SkillRunLedger {
     }
   }
 
-  recordToolCall(record: ToolCallRecord): void {
+  /** `raisedRetryAlert`: this call completed a retry or thrash pattern, which counts against its run. */
+  recordToolCall(record: ToolCallRecord, raisedRetryAlert = false): void {
     const run = record.activeSkill && this.runs.get(record.activeSkill.runId);
     if (!run) return;
     run.totals.toolCallCount++;
+    if (!record.success) run.totals.errorCount++;
+    if (raisedRetryAlert) run.totals.retryAlertCount++;
+    if (run.calls.length < MAX_ANTI_PATTERN_CALLS) run.calls.push(record);
     run.unpriced++;
     run.totals.endedAt = Math.max(run.totals.endedAt, record.timestamp + (record.durationMs ?? 0));
+  }
+
+  /** A call's outcome changed after it was recorded, as a late result for an orphan or a later failure event does. */
+  recordAmend(previous: ToolCallRecord, amended: ToolCallRecord): void {
+    const run = previous.activeSkill && this.runs.get(previous.activeSkill.runId);
+    if (!run) return;
+    run.totals.errorCount += Number(!amended.success) - Number(!previous.success);
+    const index = run.calls.findIndex((call) => call.id === previous.id);
+    if (index >= 0) run.calls[index] = amended;
   }
 
   recordClosedTurn(turn: ClosedTurn): void {
@@ -170,6 +200,11 @@ export class SkillRunLedger {
 
   private emit(run: Run): void {
     this.runs.delete(run.base.stamp.runId);
-    this.onClosed({ ...run.base, platform: run.platform, ...run.totals });
+    this.onClosed({
+      ...run.base,
+      platform: run.platform,
+      ...run.totals,
+      antiPatternCount: this.antiPatterns.analyze(run.calls).patterns.length,
+    });
   }
 }
