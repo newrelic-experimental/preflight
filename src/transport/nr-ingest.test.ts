@@ -1393,13 +1393,12 @@ describe('NrIngestManager', () => {
     it('emits the five ai.git.* metrics on stop when a gitEfficiencyTracker is provided, tagged with developer/session attrs', async () => {
       const sessionTracker = new SessionTracker('git-metrics-session');
       const gitEfficiencyTracker = new GitEfficiencyTracker();
-      gitEfficiencyTracker.recordToolCall(makeRecord({ command: 'git commit -m "x"' }));
-      gitEfficiencyTracker.recordToolCall(makeRecord({ command: 'git push origin feature' }));
-      gitEfficiencyTracker.recordToolCall(
-        makeRecord({ command: 'git push --force origin feature' }),
-      );
-      gitEfficiencyTracker.recordToolCall(makeRecord({ command: 'gh pr create --title "x"' }));
-      gitEfficiencyTracker.recordToolCall(makeRecord({ command: 'gh pr merge 1' }));
+      const own = (command: string) => makeRecord({ sessionId: 'sess-git-1', command });
+      gitEfficiencyTracker.recordToolCall(own('git commit -m "x"'));
+      gitEfficiencyTracker.recordToolCall(own('git push origin feature'));
+      gitEfficiencyTracker.recordToolCall(own('git push --force origin feature'));
+      gitEfficiencyTracker.recordToolCall(own('gh pr create --title "x"'));
+      gitEfficiencyTracker.recordToolCall(own('gh pr merge 1'));
 
       const manager = new NrIngestManager(
         makeIngestOptions({
@@ -1433,6 +1432,96 @@ describe('NrIngestManager', () => {
         expect(metric!.attributes?.developer).toBe('test-dev');
         expect(metric!.attributes?.session_id).toBe('sess-git-1');
       }
+    });
+
+    describe('ai.git.* per session', () => {
+      const gitGauges = async (
+        tracker: GitEfficiencyTracker,
+        sessionTraceId: string,
+      ): Promise<Record<string, number>> => {
+        mockSendMetrics.mockClear();
+        const manager = new NrIngestManager(
+          makeIngestOptions({ gitEfficiencyTracker: tracker, sessionTraceId }),
+        );
+        manager.start();
+        await manager.stop();
+        const sent = (mockSendMetrics.mock.calls[0] as unknown[])[0] as Array<{
+          name: string;
+          attributes?: Record<string, unknown>;
+          value: { sum: number };
+        }>;
+        const gauges: Record<string, number> = {};
+        for (const m of sent) {
+          if (!m.name.startsWith('ai.git.')) continue;
+          expect(m.attributes?.session_id).toBe(sessionTraceId);
+          gauges[m.name] = m.value.sum;
+        }
+        return gauges;
+      };
+
+      const earlierSessionMadeAPr = (tracker: GitEfficiencyTracker): void => {
+        const earlier = (command: string, timestamp: number) =>
+          makeRecord({ sessionId: 'sess-a', command, timestamp });
+        tracker.recordToolCall(earlier('git commit -m "a"', 1_000));
+        tracker.recordToolCall(earlier('git push origin a', 2_000));
+        tracker.recordToolCall(earlier('git push --force origin a', 3_000));
+        tracker.recordToolCall(earlier('gh pr create --fill', 4_000));
+        tracker.recordToolCall(earlier('gh pr merge 3', 5_000));
+      };
+
+      it("sends only the reporting session's own events, not the day's other sessions", async () => {
+        const tracker = new GitEfficiencyTracker();
+        earlierSessionMadeAPr(tracker);
+        tracker.replayTimeline([
+          {
+            timestamp: 6_000,
+            toolName: 'Bash',
+            durationMs: 10,
+            success: true,
+            command: 'gh pr create --fill',
+          },
+        ]);
+        tracker.hydrateGitLog([{ timestamp: 7_000, hash: 'abc1234' }]);
+        tracker.recordToolCall(
+          makeRecord({ sessionId: 'sess-b', command: 'git commit -m "b"', timestamp: 60_000 }),
+        );
+
+        expect(await gitGauges(tracker, 'sess-b')).toEqual({
+          'ai.git.commit_count': 1,
+          'ai.git.push_count': 0,
+          'ai.git.force_push_count': 0,
+          'ai.git.pr_created': 0,
+          'ai.git.pr_merged': 0,
+        });
+      });
+
+      it('moves the counts to a corrected session id instead of repeating the stale id ones', async () => {
+        const tracker = new GitEfficiencyTracker();
+        earlierSessionMadeAPr(tracker);
+        tracker.recordToolCall(
+          makeRecord({
+            sessionId: 'sess-b',
+            toolName: 'mcp__github__create_pull_request',
+            createdPrNumber: '8',
+            timestamp: 60_000,
+          }),
+        );
+
+        expect(await gitGauges(tracker, 'sess-a')).toEqual({
+          'ai.git.commit_count': 1,
+          'ai.git.push_count': 2,
+          'ai.git.force_push_count': 1,
+          'ai.git.pr_created': 1,
+          'ai.git.pr_merged': 1,
+        });
+        expect(await gitGauges(tracker, 'sess-b')).toEqual({
+          'ai.git.commit_count': 0,
+          'ai.git.push_count': 0,
+          'ai.git.force_push_count': 0,
+          'ai.git.pr_created': 1,
+          'ai.git.pr_merged': 0,
+        });
+      });
     });
 
     it('emitSessionGauges is a no-op after stop()', async () => {
