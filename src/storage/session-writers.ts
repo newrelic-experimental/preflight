@@ -361,12 +361,6 @@ function retracts(c: WriterContribution): boolean {
   return c.retracted && c.summary.usageLedger === undefined;
 }
 
-/**
- * Captures combine as index files do. Captures whose files held one call, in
- * their timeline or left to a writer, are views of one history, each taken
- * later, so they max-merge. An older build's own file beside the pre-upgrade
- * index shares none and adds.
- */
 function combineCaptures(captures: readonly LegacyCapture[]): WriterContribution {
   const calls = new Map(
     captures.map((c) => [c.summary, [...(c.summary.timeline ?? []), ...c.leftToWriters]]),

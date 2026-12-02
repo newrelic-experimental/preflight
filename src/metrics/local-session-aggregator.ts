@@ -99,9 +99,7 @@ export interface LocalSessionRollup {
   modelBreakdown: Map<string, ModelBreakdownTally>;
   /**
    * Every API call this rollup saw, keyed by its id; the cost and token
-   * fields of `toSummaries()` are computed from it. Another writer may hold
-   * some of these calls too: the fold unions every writer's ledger, so this
-   * rollup only has to carry its own.
+   * fields of `toSummaries()` are computed from it.
    */
   ledger: UsageLedger;
   selfReportCount: number;

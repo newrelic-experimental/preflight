@@ -1398,6 +1398,7 @@ function groupBySharedActivity(
     if (!ungrouped.delete(seed)) continue;
     const group = [seed];
     for (const member of group) {
+      if (ungrouped.size === 0) break;
       const sharesACall = heldIn(callsOf(member));
       for (const other of ungrouped) {
         if (
