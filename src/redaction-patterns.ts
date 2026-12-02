@@ -12,7 +12,7 @@ const AFTER_ESCAPE = String.raw`\\[nrtbf]|\\u[0-9a-fA-F]{4}|(?:\x1b|\\u001[bB])\
 const CONTINUATION = String.raw`(?:\\\r?\n|\\\\\\n)`;
 
 export const REDACTION_PATTERNS: readonly RegExp[] = [
-  /(?:sk-|ghp_|gho_|ghs_|github_pat_|xoxb-|xoxp-|Bearer\s+)[A-Za-z0-9_-]{20,200}/g,
+  /(?:sk-|ghp_|gho_|ghs_|github_pat_|xoxb-|xoxp-|Bearer(?:\s|\\{1,2}[ \t])+)[A-Za-z0-9_-]{20,200}/g,
   /-----BEGIN[^-\n]{0,100}-----[A-Za-z0-9+/=\r\n. ]{0,65536}-----END[^-\n]{0,100}-----/g,
   /\bAKIA[0-9A-Z]{16}\b/g,
   /\bAIzaSy[0-9A-Za-z_-]{33}\b/g,
@@ -340,7 +340,11 @@ const WORD_QUOTE = String.raw`${INNER_QUOTE}|${QUOTE}`;
 const KEY_HEADER = String.raw`(?:x-)?(?:api-?key|auth-token|access-token)`;
 const AUTH_HEADER = String.raw`(?:proxy-)?authorization`;
 
-const CREDENTIAL_HEADER = String.raw`(?:${KEY_HEADER}(?:[ \t]{0,4}:[ \t]{0,4}|[ \t]{1,4})|${AUTH_HEADER}[ \t]{0,4}:[ \t]{0,4}basic[ \t]{1,4})`;
+// A blank in a header may be escaped, as in Authorization:\ Basic\ …, and JSON doubles the
+// backslash. A key header's value starts after its colon or its first blanks, and the scanner
+// reads escaped blanks in it, so only the branch with no colon needs BLANK.
+const BLANK = String.raw`(?:\\{0,2}[ \t])`;
+const CREDENTIAL_HEADER = String.raw`(?:${KEY_HEADER}(?:[ \t]{0,4}:[ \t]{0,4}|${BLANK}{1,4})|${AUTH_HEADER}${BLANK}{0,4}:${BLANK}{0,4}basic${BLANK}{1,4})`;
 const HEADER = new RegExp(
   String.raw`((?:-H|--(?:proxy-)?header)(?:[\s=]|${CONTINUATION}){0,8}(${QUOTE})?)${CREDENTIAL_HEADER}`,
   'gi',
@@ -356,7 +360,7 @@ const CURL_HEADER = new RegExp(
 // colon.
 const UNESCAPED_QUOTE = String.raw`(?:(?<!\\)(${WORD_QUOTE}))`;
 const HEADER_WORD = new RegExp(
-  String.raw`:(?<=${UNESCAPED_QUOTE}?(?:${KEY_HEADER}|${AUTH_HEADER}):)(${WORD_QUOTE})?(?:(?<=${KEY_HEADER}:(?:${WORD_QUOTE})?)|[ \t]{0,4}basic[ \t]{1,4})`,
+  String.raw`:(?<=${UNESCAPED_QUOTE}?(?:${KEY_HEADER}|${AUTH_HEADER}):)(${WORD_QUOTE})?(?:(?<=${KEY_HEADER}:(?:${WORD_QUOTE})?)|${BLANK}{0,4}basic${BLANK}{1,4})`,
   'gi',
 );
 
