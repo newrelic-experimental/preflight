@@ -56,6 +56,9 @@ const OPERATORS = ';|&()<>`';
 const OPERATOR = charTable(OPERATORS);
 const SPECIAL = charTable(`\t\n\v\f\r ${OPERATORS}"'\\$`);
 const QUOTING = charTable(`"'\\$`);
+const KEPT = charTable(`\t\n\v\f\r ${OPERATORS}"'\\$#`);
+const plainPair = (c: number, next: number): boolean =>
+  c === BACKSLASH || (c === DOLLAR && next < 128 && KEPT[next] !== 1);
 
 const isSpace = (c: number): boolean => c === 0x20 || (c >= 0x09 && c <= 0x0d);
 const isBlank = (c: number): boolean => c === 0x20 || c === 0x09;
@@ -112,13 +115,23 @@ function unitLength(text: string, i: number, context: Quote): number {
   return context === 'double' && text.charCodeAt(i) === BACKSLASH && i + 1 < text.length ? 2 : 1;
 }
 
-const OUTLASTED = -1;
-const UNCLOSED = -2;
+// readParts() returns where the word ends, UNCLOSED, or, when the text's quote closes inside one of
+// the word's quoted parts, outlasted(where that part opened).
+const UNCLOSED = -1;
+const outlasted = (opened: number): number => -2 - opened;
+const outlastedOpener = (end: number): number => -2 - end;
 
 // Where the shell word at `from` ends. Started `inside` a quote, it returns where that quote closes.
+// When the text's quote outlasts a part, the parts before it are whole, so the word goes on as a
+// bare word from that part's quote.
 function readValue(text: string, from: number, context: Quote, inside: Quote = 'none'): number {
-  const end = readParts(text, from, context, inside);
-  return end < 0 ? bareWord(text, from, context) : end;
+  return wordEnd(text, from, context, readParts(text, from, context, inside));
+}
+
+function wordEnd(text: string, from: number, context: Quote, parts: number): number {
+  if (parts >= 0) return parts;
+  const bare = parts === UNCLOSED ? from : Math.max(from, outlastedOpener(parts));
+  return bareWord(text, bare, context);
 }
 
 function readParts(text: string, from: number, context: Quote, inside: Quote): number {
@@ -134,7 +147,7 @@ function readParts(text: string, from: number, context: Quote, inside: Quote): n
     }
     const c = unitAt(text, i, context);
     if (part !== 'none') {
-      if (c === CLOSE) return OUTLASTED;
+      if (c === CLOSE) return outlasted(opened);
       if (c === EOF) return UNCLOSED;
       if (i - opened - 1 > MAX_QUOTED_PART) return plainPrefix(text, from);
     } else if (c === EOF || c === CLOSE || isBlankOrOperator(c)) {
@@ -222,14 +235,17 @@ function plainRun(text: string, from: number): number {
 // rest read the same, inside bash -c too, which a value read to the end of its word may not.
 function plainTail(text: string, from: number, quote: Quote): number {
   for (let end = skipPlain(text, from); ;) {
-    const c = text.charCodeAt(end);
+    // A plain $'…' part reads as a plain '…' part does.
+    const ansi = text.charCodeAt(end) === DOLLAR && text.charCodeAt(end + 1) === SINGLE_QUOTE;
+    const at = ansi ? end + 1 : end;
+    const c = text.charCodeAt(at);
     const width =
-      quote === 'double' && c === BACKSLASH && text.charCodeAt(end + 1) === DOUBLE_QUOTE
+      quote === 'double' && c === BACKSLASH && text.charCodeAt(at + 1) === DOUBLE_QUOTE
         ? 2
         : c === SINGLE_QUOTE || c === DOUBLE_QUOTE
           ? 1
           : 0;
-    const close = width === 0 ? -1 : plainPartClose(text, end, width);
+    const close = width === 0 ? -1 : plainPartClose(text, at, width);
     if (close < 0) return end;
     end = skipPlain(text, close + width);
   }
@@ -300,8 +316,8 @@ function pushValue(spans: number[], spanStart: number, from: number, end: number
 }
 
 // Inside bash -c "…" the inner command's quote can outlast the string, so removing it would
-// requote the rest. Each quote, backslash and $ of such a value then stays, and only the text
-// between them is hidden.
+// requote the rest. From its first quote, backslash or $ on, such a value is hidden around the
+// characters that quote, split or comment the text.
 function hideValue(
   text: string,
   quote: Quote,
@@ -314,8 +330,28 @@ function hideValue(
   while (i < end && QUOTING[text.charCodeAt(i)] !== 1) i++;
   if (i === end || !outlastsQuote(text, word, end, quote))
     return pushValue(spans, start, word, end);
-  for (; i < end; i++) {
-    if (QUOTING[text.charCodeAt(i)] !== 1) continue;
+  return hideBetween(text, spans, start, end, i);
+}
+
+// Hides [start, end) but, from `from` on, the characters that quote, split or comment the text, so
+// bash and classifyBash() read the rest the same whichever way they read the hidden part. A blank
+// right after a backslash is escaped, and is hidden. With `pairs`, a \ and the character after it,
+// and a $ before a plain character, read as plain characters and are hidden.
+function hideBetween(
+  text: string,
+  spans: number[],
+  start: number,
+  end: number,
+  from: number,
+  pairs = false,
+): number {
+  for (let i = from; i < end; i++) {
+    const c = text.charCodeAt(i);
+    if (pairs && i + 1 < end && plainPair(c, text.charCodeAt(i + 1))) {
+      i++;
+      continue;
+    }
+    if (KEPT[c] !== 1 || (isBlank(c) && text.charCodeAt(i - 1) === BACKSLASH)) continue;
     pushValue(spans, start, start, i);
     start = i + 1;
   }
@@ -326,7 +362,7 @@ function outlastsQuote(text: string, from: number, end: number, quote: Quote): b
   if (quote === 'none' || quote === 'comment') return false;
   for (let i = from; ;) {
     const partsEnd = readParts(text, i, quote, 'none');
-    if (partsEnd < 0) return partsEnd === OUTLASTED;
+    if (partsEnd < 0) return partsEnd !== UNCLOSED;
     const close = reopenedClose(text, partsEnd, quote);
     if (close < 0 || close >= end) return false;
     i = close + quoteWidth(text, partsEnd);
@@ -387,14 +423,34 @@ function pushGlued(
   return pushValue(spans, next, next, plainTail(text, next, outside));
 }
 
+// A header's quote may close the text's instead of opening its own, as after an apostrophe in prose,
+// and then bash reads the value unquoted. A value whose quote the text's outlasts, or that never
+// closes, is read as a bare word, and is hidden around the characters that quote, split or comment
+// the text, since bash may read it either way.
+function hideHeaderValue(
+  text: string,
+  quote: Quote,
+  spans: number[],
+  start: number,
+  from: number,
+  end: number,
+  parts: number,
+): number {
+  if (parts >= 0 || end === from) return pushValue(spans, start, from, end);
+  // The name and scheme are hidden whole, but for the blank before a # that starts a comment.
+  const keep = text.charCodeAt(from) === HASH ? Math.max(start, from - 1) : from;
+  return hideBetween(text, spans, start, end, keep, quote !== 'double');
+}
+
 const headerValue: Redact = (text, match, quote, spans) => {
   const start = match.index + match[1].length;
   const from = match.index + match[0].length;
   const inside = quoteOpenedBy(match[2], quote);
   const close = reopenedClose(text, start - (match[2]?.length ?? 0), quote);
-  const end = close >= 0 ? close : readValue(text, from, quote, inside);
+  const parts = close >= 0 ? close : readParts(text, from, quote, inside);
+  const end = wordEnd(text, from, quote, parts);
   if (inside === 'none') hideValue(text, quote, spans, start, from, end);
-  else pushValue(spans, start, from, end);
+  else hideHeaderValue(text, quote, spans, start, from, end, parts);
   return close >= 0 || closesQuote(text, end, quote, inside)
     ? pushGlued(text, spans, end, quote)
     : end;
@@ -489,8 +545,9 @@ function quotedHeaderWord(
           : quote;
   const inside = quoteOpenedBy(after ?? before, outside);
   if (close < 0 && inside === 'none') return from;
-  const end = close >= 0 ? close : readValue(text, from, outside, inside);
-  pushValue(spans, start, from, end);
+  const parts = close >= 0 ? close : readParts(text, from, outside, inside);
+  const end = wordEnd(text, from, outside, parts);
+  hideHeaderValue(text, outside, spans, start, from, end, parts);
   return close >= 0 || closesQuote(text, end, outside, inside)
     ? pushGlued(text, spans, end, outside)
     : end;
@@ -661,6 +718,7 @@ const CURL_TAKES_VALUE = charTable('AbcCdDeEFHKmoPQrtTuUwxXyYz');
 const CURL_CREDENTIAL = charTable('btuU');
 // A word such as -"u" ends in a closing quote, so its value is the next word.
 const ONLY_QUOTES = /^(?:\\*["'])*$/;
+const QUOTED = /["']/;
 
 // A long option's name as curl receives it: the quotes and backslashes that bash removes are gone.
 function curlLongName(word: string): string {
@@ -696,10 +754,10 @@ function redactCurlValue(
 // (-uuser:pw, -sSu user:pw, --user=user:pw) or the next. So is a credential header after a bundled
 // -H (-sSH X-Api-Key:…, -sHX-Api-Key:…). Another option's value, as in -o -t.txt, is skipped.
 const curlCredentials: Redact = (text, match, quote, spans) => {
-  let pending: { start: number; kind: CurlValue } | undefined;
+  let pending: { start: number | undefined; kind: CurlValue } | undefined;
   return commandWords(text, match, quote, (from, end) => {
     if (pending !== undefined) {
-      redactCurlValue(text, quote, spans, pending.kind, pending.start, from, end);
+      redactCurlValue(text, quote, spans, pending.kind, pending.start ?? from, from, end);
       pending = undefined;
       return;
     }
@@ -714,13 +772,18 @@ const curlCredentials: Redact = (text, match, quote, spans) => {
       }
       return;
     }
-    if (word[0] !== '-') return;
+    if (name[0] !== '-') return;
     for (let k = 1; k < word.length; k++) {
       const c = word.charCodeAt(k);
       if (c >= 128 || CURL_TAKES_VALUE[c] !== 1) continue;
-      const start = k === 1 ? from : from + k;
       const kind = curlShortValue(c);
-      if (ONLY_QUOTES.test(word.slice(k + 1))) pending = { start, kind };
+      // A quote before the letter, as in -"u" or "-u", may close after it, so the value is hidden
+      // alone when it is the next word, or with all of its own.
+      const quoted = QUOTED.test(word.slice(0, k));
+      const start = k === 1 ? from : from + k;
+      if (ONLY_QUOTES.test(word.slice(k + 1)))
+        pending = { start: quoted ? undefined : start, kind };
+      else if (quoted && kind === 'credential') hideValue(text, quote, spans, from, from, end);
       else redactCurlValue(text, quote, spans, kind, start, from + k + 1, end);
       return;
     }
