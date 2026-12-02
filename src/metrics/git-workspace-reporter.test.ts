@@ -12,6 +12,7 @@ import {
   GitWorkspaceReporter,
   ReplaySessionCache,
   replaySessionToActivityRecords,
+  type ReplayedActivity,
 } from './git-workspace-reporter.js';
 import { WorktreeIdentityResolver } from './git-workspace-identity.js';
 
@@ -326,7 +327,7 @@ describe('GitWorkspaceReporter', () => {
   });
 
   describe('replaySessionToActivityRecords', () => {
-    it('re-classifies a timeline into GitActivityRecords with replay:<sessionId>:<index> ids', () => {
+    it("re-classifies a timeline into git and edit records of the timeline's session", () => {
       const repoDir = join(tmpDir, 'replay-repo');
       execSync(`mkdir -p "${repoDir}"`);
       initGitRepo(repoDir);
@@ -357,13 +358,10 @@ describe('GitWorkspaceReporter', () => {
 
       expect(records).toHaveLength(2);
 
-      const gitRecord = records.find((r) => r.kind === 'git');
-      expect(gitRecord).toBeDefined();
-      expect(gitRecord!.recordId.startsWith('replay:sess-1:0')).toBe(true);
-
-      const editRecord = records.find((r) => r.kind === 'edit');
-      expect(editRecord).toBeDefined();
-      expect(editRecord!.recordId.startsWith('replay:sess-1:1')).toBe(true);
+      expect(records.map((r) => [r.kind, r.sessionId]).sort()).toEqual([
+        ['edit', 'sess-1'],
+        ['git', 'sess-1'],
+      ]);
     });
 
     it('resolves to the unattributed workspaceKey for an entry with no cwd', () => {
@@ -640,6 +638,129 @@ describe('GitWorkspaceReporter', () => {
 
       expect(report.rows).toHaveLength(1);
       expect(report.rows[0].metrics.commitCount).toBe(1);
+    });
+  });
+
+  describe('a call counts once across its live and saved copies, and only within its session', () => {
+    // Some providers number call ids per conversation, so two sessions can carry the same one.
+    const SHARED_ID = 'functions.bash:0';
+    const resolver = new WorktreeIdentityResolver();
+    const makeRepo = (name: string): string => {
+      const dir = join(tmpDir, name);
+      execSync(`mkdir -p "${dir}"`);
+      initGitRepo(dir);
+      return dir;
+    };
+    const commitCall = (
+      sessionId: string,
+      cwd: string,
+      timestamp: number,
+      toolUseId = SHARED_ID,
+    ): ToolCallRecord =>
+      makeRecord({
+        id: toolUseId,
+        sessionId,
+        toolUseId,
+        cwd,
+        timestamp,
+        command: 'git commit -m wip',
+      });
+    const replaySaved = (call: ToolCallRecord): ReplayedActivity =>
+      replaySessionToActivityRecords(
+        {
+          sessionId: call.sessionId!,
+          timeline: [
+            {
+              timestamp: call.timestamp,
+              toolUseId: call.toolUseId,
+              toolName: call.toolName,
+              durationMs: call.durationMs,
+              success: call.success,
+              cwd: call.cwd as string,
+              command: call.command as string,
+            },
+          ],
+        },
+        resolver,
+      );
+    const commitCount = (reporter: GitWorkspaceReporter, saved: ReplayedActivity[] = []) =>
+      reporter.report({
+        scope: { kind: 'all' },
+        since: 0,
+        until: Date.now() + 1000,
+        historical: saved.flatMap((s) => s.records),
+        historicalIdentities: new Map(saved.flatMap((s) => [...s.identities])),
+      }).metrics.commitCount;
+
+    it('counts each call of a session saved before calls carried an id', () => {
+      const repo = makeRepo('saved-without-ids');
+      const timeline = [1000, 2000].map((timestamp) => ({
+        timestamp,
+        toolName: 'Bash',
+        durationMs: 10,
+        success: true,
+        cwd: repo,
+        command: 'git commit -m wip',
+      }));
+
+      expect(
+        commitCount(new GitWorkspaceReporter(), [
+          replaySessionToActivityRecords({ sessionId: 'sess', timeline }, resolver),
+        ]),
+      ).toBe(2);
+    });
+
+    it('counts a live call once after its session is saved', () => {
+      const repo = makeRepo('saved-live');
+      const reporter = new GitWorkspaceReporter({ identityResolver: resolver });
+      const call = commitCall('sess', repo, 1000, 'toolu_unique');
+      reporter.recordToolCall(call);
+
+      expect(commitCount(reporter, [replaySaved(call)])).toBe(1);
+    });
+
+    it('counts both calls when a saved session and a different live session share an id', () => {
+      const repo = makeRepo('saved-and-live');
+      const reporter = new GitWorkspaceReporter({ identityResolver: resolver });
+      reporter.recordToolCall(commitCall('sess-live', repo, 2000));
+
+      expect(commitCount(reporter, [replaySaved(commitCall('sess-old', repo, 1000))])).toBe(2);
+    });
+
+    it('counts both calls when a saved session in one repo and a live one in another share an id', () => {
+      const reporter = new GitWorkspaceReporter({ identityResolver: resolver });
+      reporter.recordToolCall(commitCall('sess-live', makeRepo('live-repo'), 2000));
+      const saved = replaySaved(commitCall('sess-old', makeRepo('saved-repo'), 1000));
+
+      expect(commitCount(reporter, [saved])).toBe(2);
+    });
+
+    it('counts both calls when two saved sessions that share an id are replayed at startup', () => {
+      const repo = makeRepo('two-saved');
+      const reporter = new GitWorkspaceReporter({ identityResolver: resolver });
+      for (const call of [commitCall('s1', repo, 1000), commitCall('s2', repo, 2000)]) {
+        const replayed = replaySaved(call);
+        reporter.ingestRecords(replayed.records, replayed.identities);
+      }
+
+      expect(commitCount(reporter)).toBe(2);
+    });
+
+    it('counts each call once when a correction saves the guessed session and the corrected one reuses its id', () => {
+      const repo = makeRepo('corrected');
+      const guessed = commitCall('guessed-session', repo, 1000);
+      const corrected = commitCall('corrected-session', repo, 2000);
+      const live = new GitWorkspaceReporter({ identityResolver: resolver });
+      live.recordToolCall(guessed);
+      live.recordToolCall(corrected);
+      const restarted = new GitWorkspaceReporter({ identityResolver: resolver });
+      for (const call of [guessed, corrected]) {
+        const replayed = replaySaved(call);
+        restarted.ingestRecords(replayed.records, replayed.identities);
+      }
+
+      expect(commitCount(live, [replaySaved(guessed), replaySaved(corrected)])).toBe(2);
+      expect(commitCount(restarted, [replaySaved(guessed), replaySaved(corrected)])).toBe(2);
     });
   });
 });

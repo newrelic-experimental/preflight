@@ -815,6 +815,23 @@ describe('GitActivityRecorder', () => {
       // segment's index in the (single-segment, here) split command.
       expect(results[0].recordId).toBe('session-1:5000:Bash:git-0');
     });
+
+    it('keeps two sessions apart when their calls share a toolUseId', () => {
+      for (const sessionId of ['session-a', 'session-b']) {
+        recorder.recordToolCall(
+          makeRecord({
+            command: 'git commit -m "test"',
+            cwd: repoDir,
+            sessionId,
+            toolUseId: 'call_0',
+          }),
+        );
+      }
+
+      const results = store.query({ since: 0, until: Date.now() + 1000 });
+
+      expect(results.map((r) => r.sessionId).sort()).toEqual(['session-a', 'session-b']);
+    });
   });
 
   describe('processGhCommand standalone function', () => {

@@ -2467,7 +2467,11 @@ async function main(): Promise<void> {
         localSessionAggregator.amendToolCall(record);
         subagentAttribution.recordAgentToolCall(record);
         const index = toolCallBuffer.findIndex((r) => r.id === record.id);
-        if (index >= 0) toolCallBuffer[index] = amendRecord(toolCallBuffer[index]!, record);
+        if (index >= 0) {
+          const amended = amendRecord(toolCallBuffer[index]!, record);
+          skillRunLedger.recordAmend(toolCallBuffer[index]!, amended);
+          toolCallBuffer[index] = amended;
+        }
       },
       admitRecord: (incomingRecord) => {
         const rawRecord = recordForEverySession(incomingRecord);
@@ -2527,7 +2531,7 @@ async function main(): Promise<void> {
         const turnId = turnTracker.recordToolCall(rawRecord);
         const turnNumber = turnTracker.getCurrentTurnNumber();
         turnCostAttributor.recordToolCall(rawRecord, turnId);
-        skillRunLedger.recordToolCall(rawRecord);
+        skillRunLedger.recordToolCall(rawRecord, thrashingAlert !== null);
         decisionTracker.recordToolCall(rawRecord);
         transcriptMessageTracker.observeTranscriptPath(
           rawRecord.transcriptPath as string | undefined,
