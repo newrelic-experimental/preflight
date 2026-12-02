@@ -175,6 +175,7 @@ export class InstructionDriftTracker {
       avgEfficiency: outcome.avgEfficiency,
     };
 
+    this.outcomeBySession.delete(record.sessionId);
     this.outcomeBySession.set(record.sessionId, record);
     this.evictOldest();
   }
@@ -197,7 +198,10 @@ export class InstructionDriftTracker {
   loadRecords(records: readonly SessionOutcomeRecord[]): void {
     const live = [...this.outcomeBySession.values()];
     this.outcomeBySession.clear();
-    for (const record of [...records, ...live]) this.outcomeBySession.set(record.sessionId, record);
+    for (const record of [...records, ...live]) {
+      this.outcomeBySession.delete(record.sessionId);
+      this.outcomeBySession.set(record.sessionId, record);
+    }
     this.evictOldest();
   }
 

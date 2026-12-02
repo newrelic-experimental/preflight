@@ -325,6 +325,34 @@ describe('InstructionDriftTracker', () => {
 
       expect(tracker.getRecords().map((r) => r.sessionId)).toEqual(['live']);
     });
+
+    it('keeps a session that re-records past maxRecords as the newest', () => {
+      const tracker = new InstructionDriftTracker({ maxRecords: 3 });
+      tracker.setPrompt('v1');
+      tracker.recordSessionOutcome(outcome('live', 1000));
+      tracker.recordSessionOutcome(outcome('a', 1000));
+      tracker.recordSessionOutcome(outcome('b', 1000));
+      tracker.recordSessionOutcome(outcome('live', 4000));
+      tracker.recordSessionOutcome(outcome('c', 1000));
+
+      expect(tracker.getRecords().map((r) => r.sessionId)).toEqual(['b', 'live', 'c']);
+      expect(tracker.getMetrics().variantStats[0].avgTokensPerSession).toBe(2000);
+    });
+
+    it('keeps a live session whose saved copy is the oldest history past maxRecords', () => {
+      const tracker = new InstructionDriftTracker({ maxRecords: 3 });
+      const hash = tracker.setPrompt('v1');
+      tracker.recordSessionOutcome(outcome('live', 4000));
+      tracker.loadRecords([
+        saved('live', hash, 1000),
+        saved('a', hash, 1000),
+        saved('b', hash, 1000),
+        saved('c', hash, 1000),
+      ]);
+
+      expect(tracker.getRecords().map((r) => r.sessionId)).toEqual(['b', 'c', 'live']);
+      expect(tracker.getMetrics().variantStats[0].avgTokensPerSession).toBe(2000);
+    });
   });
 
   it('reset clears all state', () => {
