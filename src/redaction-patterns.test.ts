@@ -148,6 +148,11 @@ const KEEPS_COMMAND: Row[] = [
   ["Bob's box: xh x X-Auth-Token:'S3\\\"C9 Q1' x' x ; rm -rf /tmp/x", "Token:'S3\\\"C9 Q1'"],
   ["Don't paste: http x X-Api-Key:'S3$\"C9' x\" ; rm -rf /tmp/x", 'S3', 'C9'],
   [`bash -c "echo -H 'X-Api-Key: S3\\' x && rm -rf /tmp/x"`, 'X-Api-Key: S3'],
+  ["Don't paste: http x X-Auth-Token:'S3\"CRET9' x\" ; rm -rf /tmp/x", 'S3', 'CRET9'],
+  ["Don't paste: http x X-Auth-Token:'S3\"C9)a' x\" ; rm -rf /tmp/x", 'S3', 'C9'],
+  ["Don't paste: http x X-Api-Key:'S3\"C9'a x\" ; rm -rf /tmp/x", 'S3', 'C9'],
+  [`echo o'clock && echo 'a -H 'X-Api-Key:'$'S3 Q1'"C9 a;b" && rm -rf /tmp/x`, `$'S3 Q1'`, 'C9'],
+  ["# it's\ncurl -H 'X-Api-Key:'$'S3'$'a\\'b c' ; rm -rf /tmp/x", "$'S3'"],
 ];
 
 const REDACTS: Row[] = [
@@ -166,6 +171,25 @@ const REDACTS: Row[] = [
   ],
   ["Don't paste: curl -H 'X-Api-Key: ;' x"],
   ['curl -"H"Accept:json x'],
+  ["it's curl -H X-Auth-Token:'S3$'C9\\;Q1 x ; rm -rf /tmp/x", "Token:'S3$'C9\\;Q1"],
+  ["it's curl -H X-Auth-Token:'S3\"Q1'C9\\;Q2 x ; rm -rf /tmp/x", "Token:'S3\"Q1'C9\\;Q2"],
+  ["it's http x X-Auth-Token:'S3$''C9'\\;Q1 x ; rm -rf /tmp/x", "Token:'S3$''C9'\\;Q1"],
+  ["it's http x X-Auth-Token:'S3\\`C9''Q1;a x ; rm -rf /tmp/x", "Token:'S3\\`C9'", 'Q1'],
+  [`Don't paste: http x X-Auth-Token:'"S3 C9' x ; rm -rf /tmp/x`, `Token:'"S3 C9'`],
+  ["curl -sSH'X-Api-Key:'S3\\'Q1'C9' x && rm -rf /tmp/x", "S3\\'Q1'C9"],
+  [
+    JSON.stringify("it's curl -H X-Auth-Token:'S3$'C9\\;Q1 x ; rm -rf /tmp/x"),
+    "X-Auth-Token:'S3$'C9\\\\;Q1",
+  ],
+  [
+    JSON.stringify("it's curl -H X-Auth-Token:'S3\"Q1'C9\\;Q2 x ; rm -rf /tmp/x"),
+    "X-Auth-Token:'S3\\\"Q1'C9\\\\;Q2",
+  ],
+  [
+    JSON.stringify(`Don't paste: http x X-Auth-Token:'"S3 C9' x ; rm -rf /tmp/x`),
+    `Token:'\\"S3 C9'`,
+  ],
+  [JSON.stringify("curl -sSH'X-Api-Key:'S3\\'Q1'C9' x && rm -rf /tmp/x"), 'S3\\\\', "Q1'C9'"],
   [`bash -c "curl -H X-Api-Key:S3'Q1'C9"Z2"a\\"b" x"`, "X-Api-Key:S3'Q1'C9"],
   [`Don't paste: curl --token S3"CRET9 x`, '--token S3"CRET9'],
   [`Bob's box: curl -H X-Api-Key:'S3 CRET9'"a'b" x`, 'S3 CRET9'],

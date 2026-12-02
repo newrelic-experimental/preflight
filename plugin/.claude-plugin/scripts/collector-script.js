@@ -47,7 +47,6 @@ var SPECIAL = charTable(`
 var QUOTING = charTable(`"'\\$`);
 var KEPT = charTable(`	
 \v\f\r ${OPERATORS}"'\\$#`);
-var plainPair = (c, next) => c === BACKSLASH || c === DOLLAR && next < 128 && KEPT[next] !== 1;
 var isSpace = (c) => c === 32 || c >= 9 && c <= 13;
 var isBlank = (c) => c === 32 || c === 9;
 var isOperator = (c) => c >= 0 && c < 128 && OPERATOR[c] === 1;
@@ -252,7 +251,7 @@ function hideValue(text, quote, spans, start, word, end) {
 function hideBetween(text, spans, start, end, from, pairs = false) {
   for (let i = from; i < end; i++) {
     const c = text.charCodeAt(i);
-    if (pairs && i + 1 < end && plainPair(c, text.charCodeAt(i + 1))) {
+    if (pairs && i + 1 < end && c === BACKSLASH) {
       i++;
       continue;
     }
@@ -305,6 +304,13 @@ function hideHeaderValue(text, quote, spans, start, from, end, parts) {
   if (parts >= 0 || end === from) return pushValue(spans, start, from, end);
   const keep = text.charCodeAt(from) === HASH ? Math.max(start, from - 1) : from;
   return hideBetween(text, spans, start, end, keep, quote !== "double");
+}
+function nameRuleReadsOn(text, colon, end, quote) {
+  ENDS_IN_SECRET_NAME.lastIndex = colon;
+  if (!ENDS_IN_SECRET_NAME.test(text)) return false;
+  const close = isBlank(unitAt(text, end, quote)) ? plainRun(text, end) : end;
+  if (unitAt(text, close, quote) !== CLOSE) return false;
+  return close > end || valueEnd(text, close + 1, quote) > close + 1;
 }
 var headerValue = (text, match, quote, spans) => {
   const start = match.index + match[1].length;
@@ -371,7 +377,9 @@ function quotedHeaderWord(text, match, nameQuote, quote, spans) {
   if (close < 0 && inside === "none") return from;
   const parts = close >= 0 ? close : readParts(text, from, outside, inside);
   const end = wordEnd(text, from, outside, parts);
-  hideHeaderValue(text, outside, spans, start, from, end, parts);
+  const laterRuleReadsOn = parts < 0 && (nameQuote !== void 0 && plainTail(text, end, outside) > end || nameRuleReadsOn(text, match.index, end, outside));
+  if (laterRuleReadsOn) pushValue(spans, start, from, end);
+  else hideHeaderValue(text, outside, spans, start, from, end, parts);
   return close >= 0 || closesQuote(text, end, outside, inside) ? pushGlued(text, spans, end, outside) : end;
 }
 var SECRET_NAME = String.raw`(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSPHRASE|PRIVATE_KEY)`;
@@ -381,6 +389,7 @@ var SECRET_KEY = new RegExp(
   "i"
 );
 var NAME = new RegExp(String.raw`${SECRET_NAME}(?![a-z])\s*[=:]\s*`, "gi");
+var ENDS_IN_SECRET_NAME = new RegExp(String.raw`(?<=${SECRET_NAME})`, "iy");
 var FLAG = new RegExp(
   String.raw`-(?<=(?:^|[^\w-]|${AFTER_ESCAPE})-)-?(?:[a-z0-9]+[-_])*${SECRET_WORD}(?:=[ \t]*|(?:[ \t]|${CONTINUATION})+(?![ \t-]|${CONTINUATION}))`,
   "gi"

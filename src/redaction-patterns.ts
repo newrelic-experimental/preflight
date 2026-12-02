@@ -57,8 +57,6 @@ const OPERATOR = charTable(OPERATORS);
 const SPECIAL = charTable(`\t\n\v\f\r ${OPERATORS}"'\\$`);
 const QUOTING = charTable(`"'\\$`);
 const KEPT = charTable(`\t\n\v\f\r ${OPERATORS}"'\\$#`);
-const plainPair = (c: number, next: number): boolean =>
-  c === BACKSLASH || (c === DOLLAR && next < 128 && KEPT[next] !== 1);
 
 const isSpace = (c: number): boolean => c === 0x20 || (c >= 0x09 && c <= 0x0d);
 const isBlank = (c: number): boolean => c === 0x20 || c === 0x09;
@@ -335,8 +333,8 @@ function hideValue(
 
 // Hides [start, end) but, from `from` on, the characters that quote, split or comment the text, so
 // bash and classifyBash() read the rest the same whichever way they read the hidden part. A blank
-// right after a backslash is escaped, and is hidden. With `pairs`, a \ and the character after it,
-// and a $ before a plain character, read as plain characters and are hidden.
+// right after a backslash is escaped, and is hidden. With `pairs`, a \ and the character after it
+// read as plain characters and are hidden.
 function hideBetween(
   text: string,
   spans: number[],
@@ -347,7 +345,7 @@ function hideBetween(
 ): number {
   for (let i = from; i < end; i++) {
     const c = text.charCodeAt(i);
-    if (pairs && i + 1 < end && plainPair(c, text.charCodeAt(i + 1))) {
+    if (pairs && i + 1 < end && c === BACKSLASH) {
       i++;
       continue;
     }
@@ -440,6 +438,14 @@ function hideHeaderValue(
   // The name and scheme are hidden whole, but for the blank before a # that starts a comment.
   const keep = text.charCodeAt(from) === HASH ? Math.max(start, from - 1) : from;
   return hideBetween(text, spans, start, end, keep, quote !== 'double');
+}
+
+function nameRuleReadsOn(text: string, colon: number, end: number, quote: Quote): boolean {
+  ENDS_IN_SECRET_NAME.lastIndex = colon;
+  if (!ENDS_IN_SECRET_NAME.test(text)) return false;
+  const close = isBlank(unitAt(text, end, quote)) ? plainRun(text, end) : end;
+  if (unitAt(text, close, quote) !== CLOSE) return false;
+  return close > end || valueEnd(text, close + 1, quote) > close + 1;
 }
 
 const headerValue: Redact = (text, match, quote, spans) => {
@@ -547,7 +553,12 @@ function quotedHeaderWord(
   if (close < 0 && inside === 'none') return from;
   const parts = close >= 0 ? close : readParts(text, from, outside, inside);
   const end = wordEnd(text, from, outside, parts);
-  hideHeaderValue(text, outside, spans, start, from, end, parts);
+  const laterRuleReadsOn =
+    parts < 0 &&
+    ((nameQuote !== undefined && plainTail(text, end, outside) > end) ||
+      nameRuleReadsOn(text, match.index, end, outside));
+  if (laterRuleReadsOn) pushValue(spans, start, from, end);
+  else hideHeaderValue(text, outside, spans, start, from, end, parts);
   return close >= 0 || closesQuote(text, end, outside, inside)
     ? pushGlued(text, spans, end, outside)
     : end;
@@ -564,6 +575,7 @@ export const SECRET_KEY = new RegExp(
 // An = or : takes the next word even after a space or a line break, as the earlier rule did,
 // because free text such as PASSWORD = "x" in a config file looks the same as an empty value.
 const NAME = new RegExp(String.raw`${SECRET_NAME}(?![a-z])\s*[=:]\s*`, 'gi');
+const ENDS_IN_SECRET_NAME = new RegExp(String.raw`(?<=${SECRET_NAME})`, 'iy');
 
 // --password-file and --token-stdin name where the secret is, so the flag must end in a name.
 const FLAG = new RegExp(
