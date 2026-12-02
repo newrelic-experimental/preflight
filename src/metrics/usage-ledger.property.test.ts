@@ -37,6 +37,7 @@ import { ModelUsageTracker } from './model-usage-tracker.js';
 import { recordSubagentTurnUsage, recordTokenEventUsage } from './usage-recording.js';
 import type { UsageSinks } from './usage-recording.js';
 import { isForThisProcess, shouldApplyCostEstimate } from './cost-estimate-gate.js';
+import { saveAsWriter } from '../__test-utils__/save-as-writer.js';
 import { LocalSessionAggregator, RepoNameResolver } from './local-session-aggregator.js';
 import type { SessionTracker } from './session-tracker.js';
 import { ToolSelectionScorer } from './tool-selection-scorer.js';
@@ -265,10 +266,13 @@ class LocalWriter {
   readonly store: LocalStore;
   readonly aggregator = new LocalSessionAggregator();
   readonly processor: HookEventProcessor;
+  /** One aggregator writer per dashboard process, as src/index.ts saves its rollups. */
+  private readonly writer: SessionWriter;
 
   constructor(readonly storagePath: string) {
     this.ledger = new BilledTurnLedger({ storagePath });
     this.store = new LocalStore(storagePath);
+    this.writer = new SessionStore({ storagePath }).writer('aggregator');
     // The same sinks src/index.ts builds for --local, whose own CostTracker
     // belongs to its synthetic session and is never saved.
     const sinks: UsageSinks = {
@@ -302,14 +306,15 @@ class LocalWriter {
   }
 
   save(): void {
-    const sessions = new SessionStore({ storagePath: this.storagePath });
     const rollups = this.aggregator.toSummaries({
       developer: 'dev',
       outcome: 'in progress',
       repoResolver: new RepoNameResolver(),
       toolSelectionScorer: new ToolSelectionScorer(),
     });
-    for (const rollup of rollups) sessions.saveSession(rollup as unknown as FullSessionSummary);
+    for (const rollup of rollups) {
+      this.writer.save({ summary: rollup as unknown as FullSessionSummary, retracted: false });
+    }
   }
 }
 
@@ -372,7 +377,7 @@ class World {
     const unpriced = counts((m) => m === UNPRICED);
     const estimated = counts((m) => m === SIBLING);
     const subagentUsd = sum((c) => (c.subagent ? c.usd : 0));
-    new SessionStore({ storagePath: this.storagePath }).saveSession({
+    saveAsWriter(new SessionStore({ storagePath: this.storagePath }), {
       sessionId: P,
       startTime: ts,
       endTime: ts,
