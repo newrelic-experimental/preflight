@@ -370,12 +370,20 @@ describe('handleGetConfig()', () => {
   it('returns the resolved tiers with live local-tier write counts', () => {
     const summary = makeConfigSummary({
       tiers: [
-        { name: 'personal', type: 'nr', accountId: '111', primary: true, eventTypes: ['*'] },
+        {
+          name: 'personal',
+          type: 'nr',
+          accountId: '111',
+          primary: true,
+          metrics: true,
+          eventTypes: ['*'],
+        },
         {
           name: 'org',
           type: 'local',
           path: '/tmp/org',
           primary: false,
+          metrics: false,
           eventTypes: ['AiToolCall'],
         },
       ],
@@ -386,12 +394,20 @@ describe('handleGetConfig()', () => {
 
     expect(data.primaryTier).toBe('personal');
     expect(data.tiers).toEqual([
-      { name: 'personal', type: 'nr', accountId: '111', primary: true, eventTypes: ['*'] },
+      {
+        name: 'personal',
+        type: 'nr',
+        accountId: '111',
+        primary: true,
+        metrics: true,
+        eventTypes: ['*'],
+      },
       {
         name: 'org',
         type: 'local',
         path: '/tmp/org',
         primary: false,
+        metrics: false,
         eventTypes: ['AiToolCall'],
         writes: 7,
         failures: 2,

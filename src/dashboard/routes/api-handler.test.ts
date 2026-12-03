@@ -7661,7 +7661,14 @@ describe('api-handler GET /api/settings', () => {
 
     expect(result.primaryTier).toBe('personal');
     expect(result.tiers).toEqual([
-      { name: 'personal', type: 'nr', accountId: '12345', primary: true, eventTypes: ['*'] },
+      {
+        name: 'personal',
+        type: 'nr',
+        accountId: '12345',
+        primary: true,
+        metrics: true,
+        eventTypes: ['*'],
+      },
     ]);
   });
 
