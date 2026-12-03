@@ -314,8 +314,9 @@ function pushValue(spans: number[], spanStart: number, from: number, end: number
 }
 
 // Inside bash -c "…" the inner command's quote can outlast the string, so removing it would
-// requote the rest. From its first quote, backslash or $ on, such a value is hidden around the
-// characters that quote, split or comment the text.
+// requote the rest. The inner command also has quotes that the text's quote hides: prose such as
+// don't may leave one open, and the value's own quote then closes it. Such a value is hidden, from
+// its first quote, backslash or $ on, around the characters that quote, split or comment the text.
 function hideValue(
   text: string,
   quote: Quote,
@@ -326,9 +327,74 @@ function hideValue(
 ): number {
   let i = Math.max(start, word);
   while (i < end && QUOTING[text.charCodeAt(i)] !== 1) i++;
-  if (i === end || !outlastsQuote(text, word, end, quote))
+  if (i === end || (!outlastsQuote(text, word, end, quote) && !requotes(text, i, end, quote)))
     return pushValue(spans, start, word, end);
   return hideBetween(text, spans, start, end, i);
+}
+
+const INNER_QUOTES: readonly Quote[] = ['none', 'single', 'double'];
+const ESCAPED_IN_DOUBLE = charTable('"\\$`\n');
+// Only quotes, backslashes and $ change how the inner command reads quotes.
+const UNQUOTING_RUN = /[^"'\\$]+/y;
+
+// Whether the inner command, read from one of the quotes it may be in at `from`, is in another one
+// after [from, end). Its characters are the text's with the text's escapes removed, and its ' is
+// written '\'' or '"'"' inside '…'.
+function requotes(text: string, from: number, end: number, quote: Quote): boolean {
+  if (quote !== 'double' && quote !== 'single') return false;
+  const reads = [...INNER_QUOTES];
+  const escaped = [false, false, false];
+  let prev = PLAIN;
+  for (let i = from; i < end;) {
+    UNQUOTING_RUN.lastIndex = i;
+    if (UNQUOTING_RUN.test(text)) {
+      escaped.fill(false);
+      prev = PLAIN;
+      i = UNQUOTING_RUN.lastIndex;
+      continue;
+    }
+    let c = text.charCodeAt(i);
+    let width = 1;
+    if (quote === 'double' && c === BACKSLASH && ESCAPED_IN_DOUBLE[text.charCodeAt(i + 1)] === 1) {
+      c = text.charCodeAt(i + 1);
+      width = 2;
+    } else if (quote === 'single' && c === SINGLE_QUOTE) width = quoteWidth(text, i);
+    i += width;
+    for (let k = 0; k < reads.length; k++) {
+      if (escaped[k]) escaped[k] = false;
+      else if (c === BACKSLASH && reads[k] !== 'single') escaped[k] = true;
+      else reads[k] = nextQuote(reads[k], c, prev);
+    }
+    prev = c;
+  }
+  return reads.some((read, k) => read !== INNER_QUOTES[k]);
+}
+
+// The inner command's quote after an unescaped `c`.
+function nextQuote(read: Quote, c: number, prev: number): Quote {
+  if (read === 'single' || read === 'ansi') return c === SINGLE_QUOTE ? 'none' : read;
+  if (read === 'double') return c === DOUBLE_QUOTE ? 'none' : read;
+  if (c === SINGLE_QUOTE) return prev === DOLLAR ? 'ansi' : 'single';
+  return c === DOUBLE_QUOTE ? 'double' : read;
+}
+
+// Where the word at `from`, read to `end`, ends however the inner command is quoted there: inside
+// a quote, before its first blank or operator, quoted or escaped, or the backslash before one.
+function sureWordEnd(text: string, from: number, end: number, quote: Quote): number {
+  if (quote === 'none' || quote === 'comment') return end;
+  for (let i = skipPlain(text, from); i < end;) {
+    const unit = unitAt(text, i, quote);
+    const next = i + unitLength(text, i, quote);
+    if (
+      isBlankOrOperator(unit) ||
+      isBlankOrOperator(text.charCodeAt(next - 1)) ||
+      (unit === BACKSLASH && isBlankOrOperator(text.charCodeAt(next)))
+    ) {
+      return i;
+    }
+    i = skipPlain(text, next);
+  }
+  return end;
 }
 
 // Hides [start, end) but, from `from` on, the characters that quote, split or comment the text, so
@@ -766,10 +832,12 @@ function redactCurlValue(
 // (-uuser:pw, -sSu user:pw, --user=user:pw) or the next. So is a credential header after a bundled
 // -H (-sSH X-Api-Key:…, -sHX-Api-Key:…). Another option's value, as in -o -t.txt, is skipped.
 const curlCredentials: Redact = (text, match, quote, spans) => {
-  let pending: { start: number | undefined; kind: CurlValue } | undefined;
+  let pending: { start: number | undefined; kind: CurlValue; cut: boolean } | undefined;
   return commandWords(text, match, quote, (from, end) => {
     if (pending !== undefined) {
-      redactCurlValue(text, quote, spans, pending.kind, pending.start ?? from, from, end);
+      const { start, kind, cut } = pending;
+      const last = cut ? sureWordEnd(text, from, end, quote) : end;
+      redactCurlValue(text, quote, spans, kind, start ?? from, from, last);
       pending = undefined;
       return;
     }
@@ -780,7 +848,7 @@ const curlCredentials: Redact = (text, match, quote, spans) => {
       if (word.includes('=')) {
         if (credential) hideValue(text, quote, spans, from, from, end);
       } else if (credential || CURL_LONG_TAKES_VALUE.has(name)) {
-        pending = { start: from, kind: credential ? 'credential' : 'other' };
+        pending = { start: from, kind: credential ? 'credential' : 'other', cut: false };
       }
       return;
     }
@@ -793,10 +861,15 @@ const curlCredentials: Redact = (text, match, quote, spans) => {
       // alone when it is the next word, or with all of its own.
       const quoted = QUOTED.test(word.slice(0, k));
       const start = k === 1 ? from : from + k;
+      // Inside a quote the inner command may end the value's word at any blank or operator. A word
+      // that starts with a quote or backslash, as "-u" or \-u, was left in clear before, so its
+      // value is hidden only up to the first one. A word that starts with - still hides it whole.
+      const cut = word[0] !== '-';
+      const last = cut ? sureWordEnd(text, from, end, quote) : end;
       if (ONLY_QUOTES.test(word.slice(k + 1)))
-        pending = { start: quoted ? undefined : start, kind };
-      else if (quoted && kind === 'credential') hideValue(text, quote, spans, from, from, end);
-      else redactCurlValue(text, quote, spans, kind, start, from + k + 1, end);
+        pending = { start: quoted ? undefined : start, kind, cut };
+      else if (quoted && kind === 'credential') hideValue(text, quote, spans, from, from, last);
+      else redactCurlValue(text, quote, spans, kind, start, from + k + 1, last);
       return;
     }
   });

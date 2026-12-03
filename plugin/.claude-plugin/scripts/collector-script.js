@@ -244,9 +244,59 @@ function pushValue(spans, spanStart, from, end) {
 function hideValue(text, quote, spans, start, word, end) {
   let i = Math.max(start, word);
   while (i < end && QUOTING[text.charCodeAt(i)] !== 1) i++;
-  if (i === end || !outlastsQuote(text, word, end, quote))
+  if (i === end || !outlastsQuote(text, word, end, quote) && !requotes(text, i, end, quote))
     return pushValue(spans, start, word, end);
   return hideBetween(text, spans, start, end, i);
+}
+var INNER_QUOTES = ["none", "single", "double"];
+var ESCAPED_IN_DOUBLE = charTable('"\\$`\n');
+var UNQUOTING_RUN = /[^"'\\$]+/y;
+function requotes(text, from, end, quote) {
+  if (quote !== "double" && quote !== "single") return false;
+  const reads = [...INNER_QUOTES];
+  const escaped = [false, false, false];
+  let prev = PLAIN;
+  for (let i = from; i < end; ) {
+    UNQUOTING_RUN.lastIndex = i;
+    if (UNQUOTING_RUN.test(text)) {
+      escaped.fill(false);
+      prev = PLAIN;
+      i = UNQUOTING_RUN.lastIndex;
+      continue;
+    }
+    let c = text.charCodeAt(i);
+    let width = 1;
+    if (quote === "double" && c === BACKSLASH && ESCAPED_IN_DOUBLE[text.charCodeAt(i + 1)] === 1) {
+      c = text.charCodeAt(i + 1);
+      width = 2;
+    } else if (quote === "single" && c === SINGLE_QUOTE) width = quoteWidth(text, i);
+    i += width;
+    for (let k = 0; k < reads.length; k++) {
+      if (escaped[k]) escaped[k] = false;
+      else if (c === BACKSLASH && reads[k] !== "single") escaped[k] = true;
+      else reads[k] = nextQuote(reads[k], c, prev);
+    }
+    prev = c;
+  }
+  return reads.some((read, k) => read !== INNER_QUOTES[k]);
+}
+function nextQuote(read, c, prev) {
+  if (read === "single" || read === "ansi") return c === SINGLE_QUOTE ? "none" : read;
+  if (read === "double") return c === DOUBLE_QUOTE ? "none" : read;
+  if (c === SINGLE_QUOTE) return prev === DOLLAR ? "ansi" : "single";
+  return c === DOUBLE_QUOTE ? "double" : read;
+}
+function sureWordEnd(text, from, end, quote) {
+  if (quote === "none" || quote === "comment") return end;
+  for (let i = skipPlain(text, from); i < end; ) {
+    const unit = unitAt(text, i, quote);
+    const next = i + unitLength(text, i, quote);
+    if (isBlankOrOperator(unit) || isBlankOrOperator(text.charCodeAt(next - 1)) || unit === BACKSLASH && isBlankOrOperator(text.charCodeAt(next))) {
+      return i;
+    }
+    i = skipPlain(text, next);
+  }
+  return end;
 }
 function hideBetween(text, spans, start, end, from, pairs = false) {
   for (let i = from; i < end; i++) {
@@ -529,7 +579,9 @@ var curlCredentials = (text, match, quote, spans) => {
   let pending;
   return commandWords(text, match, quote, (from, end) => {
     if (pending !== void 0) {
-      redactCurlValue(text, quote, spans, pending.kind, pending.start ?? from, from, end);
+      const { start, kind, cut } = pending;
+      const last = cut ? sureWordEnd(text, from, end, quote) : end;
+      redactCurlValue(text, quote, spans, kind, start ?? from, from, last);
       pending = void 0;
       return;
     }
@@ -540,7 +592,7 @@ var curlCredentials = (text, match, quote, spans) => {
       if (word.includes("=")) {
         if (credential) hideValue(text, quote, spans, from, from, end);
       } else if (credential || CURL_LONG_TAKES_VALUE.has(name)) {
-        pending = { start: from, kind: credential ? "credential" : "other" };
+        pending = { start: from, kind: credential ? "credential" : "other", cut: false };
       }
       return;
     }
@@ -551,10 +603,12 @@ var curlCredentials = (text, match, quote, spans) => {
       const kind = curlShortValue(c);
       const quoted = QUOTED.test(word.slice(0, k));
       const start = k === 1 ? from : from + k;
+      const cut = word[0] !== "-";
+      const last = cut ? sureWordEnd(text, from, end, quote) : end;
       if (ONLY_QUOTES.test(word.slice(k + 1)))
-        pending = { start: quoted ? void 0 : start, kind };
-      else if (quoted && kind === "credential") hideValue(text, quote, spans, from, from, end);
-      else redactCurlValue(text, quote, spans, kind, start, from + k + 1, end);
+        pending = { start: quoted ? void 0 : start, kind, cut };
+      else if (quoted && kind === "credential") hideValue(text, quote, spans, from, from, last);
+      else redactCurlValue(text, quote, spans, kind, start, from + k + 1, last);
       return;
     }
   });

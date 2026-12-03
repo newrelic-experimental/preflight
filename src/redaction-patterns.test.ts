@@ -153,6 +153,22 @@ const KEEPS_COMMAND: Row[] = [
   ["Don't paste: http x X-Api-Key:'S3\"C9'a x\" ; rm -rf /tmp/x", 'S3', 'C9'],
   [`echo o'clock && echo 'a -H 'X-Api-Key:'$'S3 Q1'"C9 a;b" && rm -rf /tmp/x`, `$'S3 Q1'`, 'C9'],
   ["# it's\ncurl -H 'X-Api-Key:'$'S3'$'a\\'b c' ; rm -rf /tmp/x", "$'S3'"],
+  [`bash -c "don't curl \\"-u\\" PW1\\\\'PW2 ; rm -rf x"`, 'PW1', 'PW2'],
+  [`bash -c "don't curl -u PW1\\\\'PW2 ; rm -rf x"`, '-u PW1', 'PW2'],
+  [`bash -c "don't curl -u S3\\'C9\\'Q1 ; rm -rf /tmp/x"`, '-u S3', 'C9', 'Q1'],
+  [`bash -c 'don'\\''t curl -u S3'\\''C9'\\''Q1'\\'' ; rm -rf /tmp/x'`, `-u S3'\\''C9'\\''Q1`],
+  [`bash -c "curl -u $'S3\\'C9' x ; rm -rf /tmp/x"`, `-u $'S3\\'C9'`],
+  [`echo "$(curl -H X-Api-Key:'S3$C9' x)" ; rm -rf /tmp/x`, `X-Api-Key:'S3$C9'`],
+  [`bash -c "curl \\"-u\\" S3\\'C9'Q1\\ Q2' x ; rm -rf /tmp/x"`, 'S3', 'C9', 'Q1'],
+  [`bash -c 'say "hi curl "-u" S3\\ C9" x ; rm -rf /tmp/x"'`, 'S3'],
+  [`bash -c 'say "hi curl "-u"S3\\ C9" x ; rm -rf /tmp/x"'`, '"-u"S3'],
+  [`bash -c 'say "hi curl \\-uS3\\ C9" x ; rm -rf /tmp/x"'`, 'uS3'],
+  [`bash -c "curl "-u" "S3 C9" x"\nrm -rf /tmp/x`, 'S3'],
+  [
+    `bash -c 'bash -c "echo -H X-Api-Key:";rm -rf /tmp/x;S3 #C9" x";rm -rf /tmp/x'`,
+    'X-Api-Key:";rm -rf /tmp/x;S3 #C9"',
+  ],
+  [`curl "-u" 'me:S3 CRET9' x ; rm -rf /tmp/x`, `'me:S3 CRET9'`],
 ];
 
 const REDACTS: Row[] = [
@@ -179,19 +195,32 @@ const REDACTS: Row[] = [
   ["curl -sSH'X-Api-Key:'S3\\'Q1'C9' x && rm -rf /tmp/x", "S3\\'Q1'C9"],
   [
     JSON.stringify("it's curl -H X-Auth-Token:'S3$'C9\\;Q1 x ; rm -rf /tmp/x"),
-    "X-Auth-Token:'S3$'C9\\\\;Q1",
+    'X-Auth-Token:',
+    'S3',
+    'C9',
+    'Q1',
   ],
   [
     JSON.stringify("it's curl -H X-Auth-Token:'S3\"Q1'C9\\;Q2 x ; rm -rf /tmp/x"),
-    "X-Auth-Token:'S3\\\"Q1'C9\\\\;Q2",
+    'X-Auth-Token:',
+    'S3',
+    'Q1',
+    'C9',
+    'Q2',
   ],
   [
     JSON.stringify(`Don't paste: http x X-Auth-Token:'"S3 C9' x ; rm -rf /tmp/x`),
     `Token:'\\"S3 C9'`,
   ],
   [JSON.stringify("curl -sSH'X-Api-Key:'S3\\'Q1'C9' x && rm -rf /tmp/x"), 'S3\\\\', "Q1'C9'"],
+  [JSON.stringify(`bash -c "don't curl \\"-u\\" PW1\\\\'PW2 ; rm -rf x"`), 'PW1', 'PW2'],
+  [JSON.stringify(`bash -c "don't curl -u PW1\\\\'PW2 ; rm -rf x"`), '-u PW1', 'PW2'],
+  [`ls # curl "-u" 'me:S3 CRET9' x`, `'me:S3 CRET9'`],
+  [`don't curl "-u"S3\\"C9\\ Q1" x ; rm -rf /tmp/x`, '"-u"S3\\"C9'],
+  [`"curl \\"-u\\" 'S3\\tC9' x"`, 'S3'],
+  [`"tool --password \\"S3'\\\\''C9\\" x"`, '--password ', 'S3', 'C9'],
   [`bash -c "curl -H X-Api-Key:S3'Q1'C9"Z2"a\\"b" x"`, "X-Api-Key:S3'Q1'C9"],
-  [`Don't paste: curl --token S3"CRET9 x`, '--token S3"CRET9'],
+  [`Don't paste: curl --token S3"CRET9 x`, '--token S3', 'CRET9'],
   [`Bob's box: curl -H X-Api-Key:'S3 CRET9'"a'b" x`, 'S3 CRET9'],
   [`bash -c "curl -H 'X-Api-Key: S3\\"CRET9' x"`, 'X-Api-Key: S3\\"CRET9'],
   ['npm run deploy -- --token secret123', '--token secret123'],
@@ -924,6 +953,41 @@ describe('quotes the scanner cannot pair', () => {
     },
   );
 
+  // In bash -c "…" an apostrophe in prose leaves the inner command's quote open, and the \' in the
+  // value closes it, so the rm after the value runs.
+  const INNER_LEADS = ["don't ", "it's ", "Bob's box: "];
+  const SECRET_FLAGS = [
+    'curl -u ',
+    'curl "-u" ',
+    'curl -"u" ',
+    'curl --user ',
+    'mysql -p',
+    'tool --password ',
+    'curl -H X-Api-Key:',
+  ];
+  const reopened = INNER_LEADS.flatMap((lead) =>
+    SECRET_FLAGS.flatMap((flag) =>
+      ["\\'", "\\\\\\'"].flatMap((close) => {
+        const inner = `${lead}${flag}S3${close}C9 ; rm -rf /tmp/x`;
+        // Inside "…" bash keeps a \ before ', so the inner command may be escaped either way.
+        return [
+          `bash -c "${inner.replace(/[\\"]/g, (c) => `\\${c}`)}"`,
+          `bash -c "${inner.replaceAll('"', '\\"')}"`,
+        ];
+      }),
+    ),
+  );
+
+  it.each(redactors)(
+    '%s keeps the rm after a value that closes the quote prose left open',
+    (_path, redactor) => {
+      const failures = reopened
+        .map((command) => ({ command, stored: redactor(command) }))
+        .filter(({ stored }) => hidesOrLoses(stored));
+      expect(failures).toEqual([]);
+    },
+  );
+
   // An apostrophe in prose leaves a quote open, so the header's quote closes it.
   const PROSE_LEADS = ["Don't paste: ", "Bob's box: ", "echo o'clock && "];
   const HEADERS = [
@@ -933,22 +997,32 @@ describe('quotes the scanner cannot pair', () => {
     "http x Authorization:'Basic @'",
     "curl -H 'Authorization: Basic @'",
   ];
-  const VALUES = ['S3"CRET9', 'S3"C9)Q1', 'S3\\"C9'];
+  // [value, its rest after the first blank or operator, which stays in clear as on main]
+  const VALUES = [
+    ['S3"CRET9', ''],
+    ['S3"C9)Q1', ')Q1'],
+    ['S3\\"C9', ''],
+    ['S3"C9 Q1;Q2#Q3|Q4', ' Q1;Q2#Q3|Q4'],
+  ];
+  const marks = (text: string): string[] => text.match(/[A-Z]+\d+/g) ?? [];
   const prose = PROSE_LEADS.flatMap((lead) =>
     HEADERS.flatMap((header) =>
-      VALUES.flatMap((value) => {
+      VALUES.flatMap(([value, tail]) => {
         const word = header.replace('@', value);
-        return [`${lead}${word} x" ; rm -rf /tmp/x`, `${lead}bash -c "${word} x" \nrm -rf /tmp/x`];
+        return [
+          `${lead}${word} x" ; rm -rf /tmp/x`,
+          `${lead}bash -c "${word} x" \nrm -rf /tmp/x`,
+        ].map((command) => ({ command, tail }));
       }),
     ),
   );
 
   it.each(redactors)('%s keeps how a header after a prose apostrophe reads', (_path, redactor) => {
     const failures = prose
-      .map((command) => ({ command, stored: redactor(command) }))
+      .map(({ command, tail }) => ({ command, tail, stored: redactor(command) }))
       .filter(
-        ({ command, stored }) =>
-          stored.includes('S3') ||
+        ({ command, tail, stored }) =>
+          JSON.stringify(marks(stored)) !== JSON.stringify(marks(tail)) ||
           JSON.stringify(classifyBash(stored)) !== JSON.stringify(classifyBash(command)),
       );
     expect(failures).toEqual([]);
