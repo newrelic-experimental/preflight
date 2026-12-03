@@ -2285,7 +2285,7 @@ describe('GitEfficiencyTracker', () => {
   describe('emitMetrics()', () => {
     const commitGauge = (sessionId: string): number | undefined => {
       const aggregator = new MetricAggregator();
-      tracker.emitMetrics(aggregator, sessionId);
+      tracker.emitMetrics(aggregator, (id) => id === sessionId);
       const commits = aggregator.harvest(60_000).find((m) => m.name === 'ai.git.commit_count');
       return (commits?.value as { sum: number } | undefined)?.sum;
     };
@@ -2314,7 +2314,7 @@ describe('GitEfficiencyTracker', () => {
       tracker.recordToolCall(makeRecord({ command: 'gh pr merge 1' }));
 
       const aggregator = new MetricAggregator();
-      tracker.emitMetrics(aggregator, 'sess-1');
+      tracker.emitMetrics(aggregator, (id) => id === 'sess-1');
 
       const metrics = aggregator.harvest(60_000);
       const byName = new Map(metrics.map((m) => [m.name, m]));
@@ -2336,7 +2336,7 @@ describe('GitEfficiencyTracker', () => {
       tracker.recordToolCall(makeRecord({ command: 'gh pr merge 9' }));
 
       const aggregator = new MetricAggregator();
-      tracker.emitMetrics(aggregator, 'sess-1');
+      tracker.emitMetrics(aggregator, (id) => id === 'sess-1');
       const merged = aggregator.harvest(60_000).find((m) => m.name === 'ai.git.pr_merged');
 
       expect((merged?.value as { sum: number } | undefined)?.sum).toBe(1);

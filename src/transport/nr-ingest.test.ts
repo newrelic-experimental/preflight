@@ -44,9 +44,12 @@ import { TurnCostAttributor } from '../metrics/turn-cost-attributor.js';
 import type { TokenUsage } from '../core/index.js';
 import type { ResolvedTier } from './tier-types.js';
 import { VERSION } from '../version.js';
-import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
+import { HookEventProcessor } from '../hooks/event-processor.js';
+import { appendToHookBuffer } from '../storage/hook-buffer.js';
+import { LocalStore } from '../storage/local-store.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -1521,6 +1524,85 @@ describe('NrIngestManager', () => {
           'ai.git.pr_created': 1,
           'ai.git.pr_merged': 0,
         });
+      });
+
+      it('sends every session a --local process drained under its local- id, as its cost is', async () => {
+        const tracker = new GitEfficiencyTracker();
+        earlierSessionMadeAPr(tracker);
+        tracker.replayTimeline([
+          {
+            timestamp: 6_000,
+            toolName: 'Bash',
+            durationMs: 10,
+            success: true,
+            command: 'gh pr create --fill',
+          },
+        ]);
+        tracker.hydrateGitLog([{ timestamp: 7_000, hash: 'abc1234' }]);
+        tracker.recordToolCall(
+          makeRecord({ sessionId: 'sess-b', command: 'git commit -m "b"', timestamp: 60_000 }),
+        );
+
+        expect(await gitGauges(tracker, 'local-1700000000000')).toEqual({
+          'ai.git.commit_count': 2,
+          'ai.git.push_count': 2,
+          'ai.git.force_push_count': 1,
+          'ai.git.pr_created': 1,
+          'ai.git.pr_merged': 1,
+        });
+      });
+
+      it('sends none of the sessions drained under a pending- id, which its adopted id reports', async () => {
+        const tracker = new GitEfficiencyTracker();
+        earlierSessionMadeAPr(tracker);
+
+        expect(await gitGauges(tracker, 'pending-1700000000000')).toEqual({
+          'ai.git.commit_count': 0,
+          'ai.git.push_count': 0,
+          'ai.git.force_push_count': 0,
+          'ai.git.pr_created': 0,
+          'ai.git.pr_merged': 0,
+        });
+      });
+
+      it('leaves out a session a live --stdio engine owns when --local drains the shared store', async () => {
+        const storeDir = mkdtempSync(resolve(tmpdir(), 'nr-ingest-git-local-'));
+        try {
+          const commit = (sessionId: string, toolUseId: string, timestamp: number): void => {
+            const call = {
+              tool: 'Bash',
+              sessionId,
+              toolUseId,
+              toolInput: { command: 'git commit -m x' },
+            };
+            const buffer = resolve(storeDir, `buffer-${sessionId}.jsonl`);
+            appendToHookBuffer(buffer, JSON.stringify({ ...call, mode: 'pre', timestamp }) + '\n');
+            appendToHookBuffer(
+              buffer,
+              JSON.stringify({ ...call, mode: 'post', timestamp: timestamp + 10, success: true }) +
+                '\n',
+            );
+          };
+          commit('sess-owned', 'toolu_owned', 1_000);
+          commit('sess-ownerless', 'toolu_ownerless', 2_000);
+          writeFileSync(resolve(storeDir, 'active-sess-owned.pid'), String(process.pid));
+
+          const tracker = new GitEfficiencyTracker();
+          const processor = new HookEventProcessor({
+            store: new LocalStore(storeDir),
+            onRecord: (record) => tracker.recordToolCall(record),
+            drainAllSessions: true,
+          });
+          processor.start();
+          processor.stop();
+
+          expect(await gitGauges(tracker, 'local-1700000000000')).toMatchObject({
+            'ai.git.commit_count': 1,
+          });
+          expect(existsSync(resolve(storeDir, 'buffer-sess-owned.jsonl'))).toBe(true);
+        } finally {
+          rmSync(storeDir, { recursive: true, force: true });
+        }
       });
     });
 

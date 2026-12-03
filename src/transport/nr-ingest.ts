@@ -22,7 +22,7 @@ import {
 
 const logger = createLogger('nr-ingest');
 import { redactSensitive } from '../config.js';
-import { isSyntheticSessionId } from '../hooks/session-resolver.js';
+import { isSyntheticSessionId, isUnscopedAggregatorSessionId } from '../hooks/session-resolver.js';
 import { VERSION } from '../version.js';
 import type { SkillStamp, ToolCallRecord, SubagentTokenEvent } from '../storage/types.js';
 import type { ClosedSkillRun } from '../metrics/skill-run-ledger.js';
@@ -1122,6 +1122,13 @@ export function skillRunSummaryToNrEvent(
 // would cause an infinite retry loop since the same request will fail again. Exclude 408
 // (Request Timeout, network-level, worth retrying) and 429 (Too Many Requests, rate-limited,
 // worth retrying on the next harvest cycle).
+function sessionsReportedBy(
+  reportingId: string | undefined,
+): (sessionId: string | null) => boolean {
+  if (isUnscopedAggregatorSessionId(reportingId)) return (sessionId) => sessionId !== null;
+  return (sessionId) => sessionId === reportingId;
+}
+
 function isNonRetryable4xx(statusCode: number): boolean {
   return statusCode >= 400 && statusCode < 500 && statusCode !== 408 && statusCode !== 429;
 }
@@ -1979,7 +1986,7 @@ export class NrIngestManager {
       this.feedbackCollector?.emitMetrics(devAggregator);
       this.apiFailureTracker?.emitMetrics(devAggregator);
       this.retryDetector?.emitMetrics(devAggregator);
-      if (sessionId != null) this.gitEfficiencyTracker?.emitMetrics(devAggregator, sessionId);
+      this.gitEfficiencyTracker?.emitMetrics(devAggregator, sessionsReportedBy(sessionId));
     }
 
     // Emit aggregated proxy metrics

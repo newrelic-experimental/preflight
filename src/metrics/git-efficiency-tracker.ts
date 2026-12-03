@@ -217,8 +217,6 @@ export interface RiskIndicators {
 // Tracker
 // ---------------------------------------------------------------------------
 
-// The session whose tool call produced an event. A call replayed from a saved
-// session has none.
 type Owned<T> = T & { readonly sessionId: string | null };
 
 const isForcePush = (e: GitEvent): boolean =>
@@ -226,10 +224,7 @@ const isForcePush = (e: GitEvent): boolean =>
 
 export class GitEfficiencyTracker {
   private events: GitEvent[] = [];
-  // Every git command a tool call ran, for the per-session gauges. Unlike
-  // `events` it never merges in `git log`, so a commit that a git log refresh
-  // read before its tool call was drained still counts for its session.
-  private sessionEvents: Owned<GitEvent>[] = [];
+  private toolCallEvents: Owned<GitEvent>[] = [];
   private conflictRecords: MergeConflictRecord[] = [];
   private pendingConflicts: PendingConflict[] = [];
   private lastSyncTimestamp: number | null = null;
@@ -343,7 +338,7 @@ export class GitEfficiencyTracker {
 
     const resolveRepo = (dir: string | null): string | null => this.repoResolver.resolve(dir);
     for (const { segment, event } of classifyGitSegments(reading, record, resolveRepo)) {
-      this.sessionEvents.push({ ...event, sessionId: record.sessionId });
+      this.toolCallEvents.push({ ...event, sessionId: record.sessionId });
       // A hook-observed commit whose timestamp `hydrateGitLog()` already saw
       // is the same commit; a live event's `command` is the raw shell string,
       // not `git commit (<hash>)`, so the hash-based dedup can't catch it.
@@ -644,12 +639,12 @@ export class GitEfficiencyTracker {
     };
   }
 
-  // The gauges carry `sessionId` as `session_id`, so each counts only that
-  // session's own tool calls. The day's other sessions, and commits read from
-  // `git log`, stay in getMetrics() only.
-  emitMetrics(aggregator: MetricAggregator, sessionId: string): void {
-    const events = this.sessionEvents.filter((e) => e.sessionId === sessionId);
-    const prEvents = this.prEvents.filter((e) => e.sessionId === sessionId);
+  emitMetrics(
+    aggregator: MetricAggregator,
+    isReported: (sessionId: string | null) => boolean,
+  ): void {
+    const events = this.toolCallEvents.filter((e) => isReported(e.sessionId));
+    const prEvents = this.prEvents.filter((e) => isReported(e.sessionId));
     aggregator.record('ai.git.commit_count', events.filter(isCountedCommit).length);
     aggregator.record('ai.git.push_count', events.filter(isCountedPush).length);
     aggregator.record('ai.git.force_push_count', events.filter(isForcePush).length);
@@ -659,7 +654,7 @@ export class GitEfficiencyTracker {
 
   reset(_sessionId: string): void {
     this.events = [];
-    this.sessionEvents = [];
+    this.toolCallEvents = [];
     this.conflictRecords = [];
     this.pendingConflicts = [];
     this.lastSyncTimestamp = null;
