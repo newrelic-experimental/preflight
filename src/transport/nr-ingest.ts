@@ -1116,6 +1116,13 @@ export function skillRunSummaryToNrEvent(
   return event;
 }
 
+function sessionsReportedBy(
+  reportingId: string | undefined,
+): (sessionId: string | null) => boolean {
+  if (isUnscopedAggregatorSessionId(reportingId)) return (sessionId) => sessionId !== null;
+  return (sessionId) => sessionId === reportingId;
+}
+
 // ---------------------------------------------------------------------------
 // Retry classification
 // ---------------------------------------------------------------------------
@@ -1124,13 +1131,6 @@ export function skillRunSummaryToNrEvent(
 // would cause an infinite retry loop since the same request will fail again. Exclude 408
 // (Request Timeout, network-level, worth retrying) and 429 (Too Many Requests, rate-limited,
 // worth retrying on the next harvest cycle).
-function sessionsReportedBy(
-  reportingId: string | undefined,
-): (sessionId: string | null) => boolean {
-  if (isUnscopedAggregatorSessionId(reportingId)) return (sessionId) => sessionId !== null;
-  return (sessionId) => sessionId === reportingId;
-}
-
 function isNonRetryable4xx(statusCode: number): boolean {
   return statusCode >= 400 && statusCode < 500 && statusCode !== 408 && statusCode !== 429;
 }
