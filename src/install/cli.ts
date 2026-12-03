@@ -67,6 +67,8 @@ import {
 } from './schedule.js';
 import { detectUpdateSupport, updateBlockerLines } from './update-support.js';
 import { readJsonFileStrict, writeJsonFile, errMsg } from './json-utils.js';
+import { mergeTier, type TierPosition } from '../transport/tier-merge.js';
+import { readTierFile, TIER_POSITIONS } from './tier-file.js';
 import { kiroHooksPath, mergeKiroHooksFile, removeKiroHooksFile } from './kiro-install-helper.js';
 import { LocalStore } from '../storage/index.js';
 import { getDashboardAddress, waitForHealthyDashboard } from './dashboard-health.js';
@@ -632,11 +634,14 @@ function handleInstall(options: {
   project?: boolean;
   windowsCc?: boolean;
   linuxCc?: boolean;
+  tier?: unknown;
+  tierPosition?: TierPosition;
 }): void {
   migrateStoragePath(true);
   const scope = options.project ? 'project' : 'user';
   const binPath = resolveBinaryPath();
   const credentialsProvided = !!options.licenseKey;
+  const tierRequested = options.tier !== undefined;
   const inWsl = isWsl();
 
   // Read config.json once. Serves two purposes:
@@ -654,7 +659,7 @@ function handleInstall(options: {
     existingNrConfig = readJsonFileStrict(NR_CONFIG_PATH);
   } catch (err) {
     const isSyntaxError = err instanceof SyntaxError;
-    if (isSyntaxError || (inWsl && !explicitPlatform) || credentialsProvided) {
+    if (isSyntaxError || (inWsl && !explicitPlatform) || credentialsProvided || tierRequested) {
       eprint(`\n✗ Cannot read existing NR config to determine install target: ${errMsg(err)}`);
       eprint(
         isSyntaxError
@@ -666,6 +671,16 @@ function handleInstall(options: {
     eprint(`\n⚠ Could not read existing NR config to persist platform target: ${errMsg(err)}`);
     eprint('  Platform target not persisted — hook installation will continue. Re-run to save it.');
     skipNrConfigWrite = true;
+  }
+
+  if (tierRequested) {
+    // Dry run before any file is written, so a malformed tier leaves the machine untouched.
+    try {
+      mergeTier(existingNrConfig, options.tier, { position: options.tierPosition });
+    } catch (err) {
+      eprint(`\n✗ Invalid --tier-file: ${errMsg(err)}`);
+      throw err;
+    }
   }
 
   const savedPlatform = parsePlatformTarget(existingNrConfig.platformTarget);
@@ -699,7 +714,7 @@ function handleInstall(options: {
   let nrConfigWritten = false;
   if (!skipNrConfigWrite) {
     try {
-      const nrConfig: Record<string, unknown> = { ...existingNrConfig, platformTarget: platform };
+      let nrConfig: Record<string, unknown> = { ...existingNrConfig, platformTarget: platform };
       if (credentialsProvided) {
         Object.assign(nrConfig, generateNrConfig(options.licenseKey as string, options.accountId));
       }
@@ -708,10 +723,21 @@ function handleInstall(options: {
       } else if (nrConfig.mode === undefined && existingNrConfig.licenseKey === undefined) {
         nrConfig.mode = 'local';
       }
+      if (tierRequested) {
+        const merged = mergeTier(nrConfig, options.tier, { position: options.tierPosition });
+        nrConfig = merged.config;
+        const tierName = (options.tier as { name: string }).name;
+        print(
+          merged.changed
+            ? `\n  Added tier "${tierName}" to config.json.`
+            : `\n  Tier "${tierName}" is already in config.json; left as is.`,
+        );
+        for (const note of merged.notes) print(`  ℹ ${note}`);
+      }
       writeJsonFile(NR_CONFIG_PATH, nrConfig, DEFAULT_STORAGE_PATH);
       nrConfigWritten = credentialsProvided;
     } catch (err) {
-      if (credentialsProvided) {
+      if (credentialsProvided || tierRequested) {
         eprint(`\n✗ Failed to save New Relic config: ${errMsg(err)}`);
         throw err;
       }
@@ -1772,6 +1798,16 @@ export function createInstallProgram(): Command {
       '--target-user <name>',
       "Run as root and configure this user's home (for MDM tools such as Jamf that run scripts as root)",
     )
+    .option(
+      '--tier-file <path>',
+      'Add the telemetry tier defined in this JSON file to config.json (keeps the existing key as a "default" tier)',
+    )
+    .addOption(
+      new Option(
+        '--tier-position <position>',
+        'Where --tier-file puts the tier; the first nr tier is the primary tier (default: first)',
+      ).choices([...TIER_POSITIONS]),
+    )
     .option('--project', 'Write to project-level .claude/settings.json instead of user-level')
     .option('--windows-cc', 'Target Windows Claude Code (desktop app) when running inside WSL')
     .option('--linux-cc', 'Target Linux Claude Code (npm in WSL) when running inside WSL')
@@ -1790,12 +1826,25 @@ export function createInstallProgram(): Command {
         accountId?: string;
         targetUser?: string;
         mode?: Mode;
+        tierFile?: string;
+        tierPosition?: TierPosition;
         project?: boolean;
         windowsCc?: boolean;
         linuxCc?: boolean;
         copilot?: boolean;
         kiro?: boolean;
       }) => {
+        if (cliOptions.tierFile !== undefined || cliOptions.tierPosition !== undefined) {
+          const flag = cliOptions.tierFile !== undefined ? '--tier-file' : '--tier-position';
+          if (cliOptions.tierFile === undefined) {
+            eprint('\n✗ --tier-position needs --tier-file.');
+            process.exit(1);
+          }
+          if (cliOptions.kiro || cliOptions.copilot || cliOptions.project) {
+            eprint(`\n✗ ${flag} cannot be combined with --kiro, --copilot, or --project.`);
+            process.exit(1);
+          }
+        }
         if (cliOptions.kiro) {
           if (cliOptions.targetUser) {
             eprint('\n✗ --kiro cannot be combined with --target-user.');
@@ -1828,6 +1877,15 @@ export function createInstallProgram(): Command {
           print('\n  License key read from NEW_RELIC_LICENSE_KEY');
         }
         if (installForTargetUser(cliOptions, credentials)) return;
+        let tier: unknown;
+        if (cliOptions.tierFile !== undefined) {
+          try {
+            tier = readTierFile(cliOptions.tierFile);
+          } catch (err) {
+            eprint(`\n✗ ${errMsg(err)}`);
+            process.exit(1);
+          }
+        }
         const options = {
           ...cliOptions,
           credentialsRequested: !!(
@@ -1837,6 +1895,7 @@ export function createInstallProgram(): Command {
           ),
           licenseKey: credentials.licenseKey,
           accountId: credentials.accountId,
+          tier,
         };
         if (options.copilot) {
           handleCopilotInstall(options);
