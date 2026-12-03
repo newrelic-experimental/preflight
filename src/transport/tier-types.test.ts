@@ -241,7 +241,42 @@ describe('validateTiers()', () => {
       name: tier.name,
       type: 'nr',
       primary: true,
+      metrics: true,
       eventTypes: tier.eventTypes,
+    });
+  });
+
+  describe('metrics', () => {
+    it('leaves a tier without metrics unflagged', () => {
+      const [tier] = validateTiers([makeNrTier()]);
+      expect(tier).not.toHaveProperty('metrics');
+    });
+
+    it('keeps metrics: true on a non-primary nr tier', () => {
+      const resolved = validateTiers([makeNrTier(), makeNrTier({ name: 'team', metrics: true })]);
+      expect(resolved[1].metrics).toBe(true);
+      expect(summarizeTiers(resolved)[1].metrics).toBe(true);
+    });
+
+    it('drops metrics: false so the resolved shape matches an unset tier', () => {
+      const [, team] = validateTiers([makeNrTier(), makeNrTier({ name: 'team', metrics: false })]);
+      expect(team).not.toHaveProperty('metrics');
+    });
+
+    it('throws when metrics is not a boolean', () => {
+      expect(() => validateTiers([makeNrTier({ metrics: 'yes' })])).toThrow(
+        /Tier "personal" metrics must be true or false/,
+      );
+    });
+
+    it('throws when a local tier sets metrics: true', () => {
+      expect(() => validateTiers([makeNrTier(), makeLocalTier({ metrics: true })])).toThrow(
+        /Tier "org" sets metrics: true on a destination.type='local' tier/,
+      );
+    });
+
+    it('accepts metrics: false on a local tier', () => {
+      expect(() => validateTiers([makeNrTier(), makeLocalTier({ metrics: false })])).not.toThrow();
     });
   });
 
@@ -416,16 +451,40 @@ describe('summarizeTiers', () => {
         type: 'local',
         path: '/data/org',
         primary: false,
+        metrics: false,
         eventTypes: ['AiCodingTask'],
       },
-      { name: 'personal', type: 'nr', accountId: '111', primary: true, eventTypes: ['*'] },
-      { name: 'team', type: 'nr', accountId: '222', primary: false, eventTypes: ['AiToolCall'] },
+      {
+        name: 'personal',
+        type: 'nr',
+        accountId: '111',
+        primary: true,
+        metrics: true,
+        eventTypes: ['*'],
+      },
+      {
+        name: 'team',
+        type: 'nr',
+        accountId: '222',
+        primary: false,
+        metrics: false,
+        eventTypes: ['AiToolCall'],
+      },
     ]);
     expect(primaryTierName(tiers)).toBe('personal');
   });
 
   it('never includes a license key', () => {
     expect(JSON.stringify(summarizeTiers(tiers))).not.toContain('SECRET');
+  });
+
+  it('reports metrics for the primary tier and for a non-primary nr tier that opted in', () => {
+    const summary = summarizeTiers([...tiers.slice(0, 2), { ...tiers[2], metrics: true as const }]);
+    expect(summary.map((t) => [t.name, t.metrics])).toEqual([
+      ['org', false],
+      ['personal', true],
+      ['team', true],
+    ]);
   });
 
   it('has no primary when there are no nr tiers', () => {

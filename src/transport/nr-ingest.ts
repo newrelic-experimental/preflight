@@ -165,10 +165,12 @@ export interface NrIngestOptions {
    * `licenseKey`, reproducing the existing
    * single-scheduler behavior exactly.
    *
-   * The FIRST nr-type tier in array order is the **primary tier**: it carries
-   * the aggregated Metric API stream, the NR Logs API audit entries, the OTLP
-   * bridge/transport, and the `getEventSendHealth()` counters. At least one
-   * nr-type tier is required.
+   * The FIRST nr-type tier in array order is the **primary tier**: it always
+   * carries the aggregated Metric API stream, and alone carries the NR Logs
+   * API audit entries, the OTLP bridge/transport, and the
+   * `getEventSendHealth()` counters. Another nr tier gets the Metric API
+   * stream when it sets `metrics: true`. At least one nr-type tier is
+   * required.
    */
   tiers?: readonly ResolvedTier[];
 }
@@ -1168,8 +1170,12 @@ export class NrIngestManager {
   private readonly schedulers: Map<string, HarvestScheduler>;
   private readonly localWriters: Map<string, TierLocalWriter>;
   private readonly router: TierRouter;
-  /** First nr-type tier — carries metrics, logs, OTLP, and send-health. */
-  private readonly primaryScheduler: HarvestScheduler;
+  /**
+   * Schedulers that receive the aggregated gauges: the primary tier (the first
+   * nr-type tier, which alone also carries logs, OTLP, and send-health) plus
+   * every other `nr` tier that set `metrics: true`.
+   */
+  private readonly metricSchedulers: readonly HarvestScheduler[];
   private readonly primaryTierName: string;
   private readonly logIngest: LogIngestManager;
   private readonly sessionTracker: SessionTracker;
@@ -1297,16 +1303,19 @@ export class NrIngestManager {
     };
 
     const rawSendMetricsFn = options.sendMetricsFn ?? sendMetrics;
-    const classifyingMetricsFn: SendMetricsFn = async (metrics, licenseKey, opts) => {
-      const result = await rawSendMetricsFn(metrics, licenseKey, opts);
-      if (!result.success && result.statusCode !== null && isNonRetryable4xx(result.statusCode)) {
-        logger.warn('Dropping non-retryable metric batch', {
-          statusCode: result.statusCode,
-          batchSize: metrics.length,
-        });
-        return { ...result, success: true };
-      }
-      return result;
+    const makeClassifyingMetricsFn = (tierName: string): SendMetricsFn => {
+      return async (metrics, licenseKey, opts) => {
+        const result = await rawSendMetricsFn(metrics, licenseKey, opts);
+        if (!result.success && result.statusCode !== null && isNonRetryable4xx(result.statusCode)) {
+          logger.warn('Dropping non-retryable metric batch', {
+            tier: tierName,
+            statusCode: result.statusCode,
+            batchSize: metrics.length,
+          });
+          return { ...result, success: true };
+        }
+        return result;
+      };
     };
 
     const transportOptions: TransportOptions = {
@@ -1337,6 +1346,7 @@ export class NrIngestManager {
     this.localWriters = new Map();
 
     let primaryScheduler: HarvestScheduler | null = null;
+    const metricSchedulers: HarvestScheduler[] = [];
     let primaryTierName: string | null = null;
     let primaryLicenseKey: string | null = null;
     let primaryTransportOptions: TransportOptions | null = null;
@@ -1373,7 +1383,7 @@ export class NrIngestManager {
         eventHarvestIntervalMs: options.eventHarvestIntervalMs,
         metricHarvestIntervalMs: options.metricHarvestIntervalMs,
         sendEventsFn: makeClassifyingEventsFn(tier.name, isPrimary),
-        sendMetricsFn: classifyingMetricsFn,
+        sendMetricsFn: makeClassifyingMetricsFn(tier.name),
         // Per-tier OTLP is an explicit non-goal — OTLP stays bound to the
         // primary tier, so secondary tiers are NR-events-only.
         otlpEventBridge: isPrimary ? (otlpEventBridge ?? undefined) : undefined,
@@ -1382,6 +1392,7 @@ export class NrIngestManager {
         allowProcessExit: true,
       });
       this.schedulers.set(tier.name, scheduler);
+      if (isPrimary || tier.metrics === true) metricSchedulers.push(scheduler);
 
       if (isPrimary) {
         primaryScheduler = scheduler;
@@ -1404,7 +1415,7 @@ export class NrIngestManager {
           'and NR Logs API audit entries are delivered through the primary tier.',
       );
     }
-    this.primaryScheduler = primaryScheduler;
+    this.metricSchedulers = metricSchedulers;
     this.primaryTierName = primaryTierName;
 
     logger.info('Telemetry tiers resolved', {
@@ -1502,12 +1513,12 @@ export class NrIngestManager {
     this.routeEvent(event);
 
     const server = record.serverName;
-    this.primaryScheduler.recordMetric('ai.mcp.proxy_request_count', 1, {
+    this.recordMetric('ai.mcp.proxy_request_count', 1, {
       server,
       method: record.method,
     });
     if (record.durationMs != null) {
-      this.primaryScheduler.recordMetric('ai.mcp.proxy_request_duration_ms', record.durationMs, {
+      this.recordMetric('ai.mcp.proxy_request_duration_ms', record.durationMs, {
         server,
       });
     }
@@ -1578,19 +1589,19 @@ export class NrIngestManager {
     if (this.orgId) teamDims.org_id = this.orgId;
     if (this.repoUrl) teamDims.repo_url = this.repoUrl;
 
-    this.primaryScheduler.recordMetric(
+    this.recordMetric(
       'ai.tool.call_count',
       1,
       sessionId != null ? { tool, session_id: sessionId, ...teamDims } : { tool, ...teamDims },
     );
     if (record.durationMs != null) {
-      this.primaryScheduler.recordMetric(
+      this.recordMetric(
         'ai.tool.duration_ms',
         record.durationMs,
         sessionId != null ? { tool, session_id: sessionId, ...teamDims } : { tool, ...teamDims },
       );
     }
-    this.primaryScheduler.recordMetric(
+    this.recordMetric(
       'ai.tool.success',
       record.success ? 1 : 0,
       sessionId != null ? { tool, session_id: sessionId, ...teamDims } : { tool, ...teamDims },
@@ -1919,6 +1930,21 @@ export class NrIngestManager {
     }
   }
 
+  /**
+   * Records one gauge sample on every tier that carries metrics. Each
+   * scheduler owns its aggregator, so a tier's retry buffer and backoff stay
+   * independent of the others.
+   */
+  private recordMetric(
+    name: string,
+    value: number,
+    attributes?: Record<string, string | number>,
+  ): void {
+    for (const scheduler of this.metricSchedulers) {
+      scheduler.recordMetric(name, value, attributes);
+    }
+  }
+
   private emitSessionGauges(): void {
     if (!this.running) return;
     const sessionId = this.sessionTraceId;
@@ -1930,7 +1956,7 @@ export class NrIngestManager {
     if (this.repoUrl) teamAttrs.repo_url = this.repoUrl;
 
     const record = (name: string, value: number, attrs: Record<string, string | number> = {}) => {
-      this.primaryScheduler.recordMetric(
+      this.recordMetric(
         name,
         value,
         sessionId != null ? { session_id: sessionId, ...attrs } : attrs,
@@ -1955,7 +1981,6 @@ export class NrIngestManager {
       this.gitEfficiencyTracker
     ) {
       const developer = this.developer;
-      const scheduler = this.primaryScheduler;
       const devAggregator = new DeveloperAttributedMetricAggregator((name, value, attrs) => {
         const providerAttrs: Record<string, string> = {};
         const model = attrs.model;
@@ -1963,7 +1988,7 @@ export class NrIngestManager {
           const provider = classifyProvider(model);
           if (provider) providerAttrs.provider = provider;
         }
-        scheduler.recordMetric(
+        this.recordMetric(
           name,
           value,
           sessionId != null
@@ -1985,37 +2010,33 @@ export class NrIngestManager {
     // Emit aggregated proxy metrics
     const proxyMetrics = this.proxyMetrics.getMetrics();
     for (const [server, stats] of Object.entries(proxyMetrics.perServer)) {
-      this.primaryScheduler.recordMetric('ai.mcp.server_call_count', stats.callCount, {
+      this.recordMetric('ai.mcp.server_call_count', stats.callCount, {
         server,
         ...teamAttrs,
       });
       if (stats.latencyMs.count > 0) {
         const avg = stats.latencyMs.sum / stats.latencyMs.count;
-        this.primaryScheduler.recordMetric('ai.mcp.server_latency_ms', avg, {
+        this.recordMetric('ai.mcp.server_latency_ms', avg, {
           server,
           ...teamAttrs,
         });
       }
       if (stats.errorRate > 0) {
-        this.primaryScheduler.recordMetric('ai.mcp.server_error_rate', stats.errorRate, {
+        this.recordMetric('ai.mcp.server_error_rate', stats.errorRate, {
           server,
           ...teamAttrs,
         });
       }
     }
     if (proxyMetrics.avgProxyOverheadMs > 0) {
-      this.primaryScheduler.recordMetric(
-        'ai.mcp.proxy_overhead_ms',
-        proxyMetrics.avgProxyOverheadMs,
-        {
-          ...teamAttrs,
-        },
-      );
+      this.recordMetric('ai.mcp.proxy_overhead_ms', proxyMetrics.avgProxyOverheadMs, {
+        ...teamAttrs,
+      });
     }
     // Cap at 100 (tool, server) combinations to stay within NR Metric API cardinality limits.
     const MAX_TOOL_POPULARITY_ENTRIES = 100;
     for (const entry of proxyMetrics.toolPopularity.slice(0, MAX_TOOL_POPULARITY_ENTRIES)) {
-      this.primaryScheduler.recordMetric('ai.mcp.tool_popularity', entry.count, {
+      this.recordMetric('ai.mcp.tool_popularity', entry.count, {
         tool: entry.tool,
         server: entry.server,
         ...teamAttrs,

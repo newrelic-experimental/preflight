@@ -27,7 +27,7 @@ Logs go to the New Relic Logs API whatever the transport setting, and only on th
 
 - `mode: 'local'` sends nothing to New Relic. The ingest manager is never created.
 - With `companionMode` on (set explicitly, or detected when Claude Code's own OTel export points at New Relic), the `ai.cost.*` gauges are not sent, and cost-bearing events from `claude-code` carry `cost_authority: "external"` instead of being dropped.
-- With a `tiers` array, events fan out to several New Relic accounts and local JSONL directories by `eventType`, and each New Relic tier has its own scheduler, retry buffer and backoff. Local tiers append each event to disk at once, with no flush interval or retry buffer. The first New Relic tier is the primary tier. Only it carries the aggregated metrics, logs, OTLP and the send-health counters. Every New Relic tier's scheduler still reports its own [Delivery Self-Monitoring Metrics](#delivery-self-monitoring-metrics) to its own account.
+- With a `tiers` array, events fan out to several New Relic accounts and local JSONL directories by `eventType`, and each New Relic tier has its own scheduler, retry buffer and backoff. Local tiers append each event to disk at once, with no flush interval or retry buffer. The first New Relic tier is the primary tier. It alone carries logs, OTLP and the send-health counters, and it always carries the aggregated metrics. Another New Relic tier receives the same aggregated metrics when it sets `metrics: true`. Every New Relic tier's scheduler still reports its own [Delivery Self-Monitoring Metrics](#delivery-self-monitoring-metrics) to its own account.
 
 ### Transport Routing
 

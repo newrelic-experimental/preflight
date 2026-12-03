@@ -1448,9 +1448,9 @@ describe('NrIngestManager', () => {
       const recordMetricSpy = jest.spyOn(
         (
           manager as unknown as {
-            primaryScheduler: { recordMetric: (...args: unknown[]) => void };
+            metricSchedulers: { recordMetric: (...args: unknown[]) => void }[];
           }
-        ).primaryScheduler,
+        ).metricSchedulers[0],
         'recordMetric',
       );
 
@@ -3942,6 +3942,108 @@ describe('NrIngestManager — tier construction', () => {
 
     expect(mockSendMetrics).toHaveBeenCalledTimes(1);
     expect((mockSendMetrics.mock.calls[0] as unknown[])[1]).toBe('lk-personal');
+  });
+
+  describe('metrics: true on a non-primary tier', () => {
+    const teamTier = (overrides?: Partial<ResolvedTier>): ResolvedTier =>
+      makeTier({
+        name: 'team',
+        destination: { type: 'nr', licenseKey: 'lk-team', accountId: '67890' },
+        eventTypes: ['AiCodingTask'],
+        metrics: true,
+        ...overrides,
+      });
+
+    function metricNamesSentWithKey(licenseKey: string): string[] {
+      const names: string[] = [];
+      for (const call of mockSendMetrics.mock.calls as unknown[][]) {
+        if (call[1] !== licenseKey) continue;
+        for (const metric of call[0] as Array<{ name: string }>) names.push(metric.name);
+      }
+      return names.sort();
+    }
+
+    it('sends the same gauges through the primary tier and the opted-in tier, each with its own key', async () => {
+      const manager = new NrIngestManager(makeIngestOptions({ tiers: [makeTier(), teamTier()] }));
+
+      manager.ingestToolCall(makeRecord());
+      manager.start();
+      await manager.stop();
+
+      const primary = metricNamesSentWithKey('lk-personal');
+      expect(primary).toContain('ai.tool.call_count');
+      expect(metricNamesSentWithKey('lk-team')).toEqual(primary);
+    });
+
+    it('leaves a tier without the flag out of the metric stream', async () => {
+      const manager = new NrIngestManager(
+        makeIngestOptions({ tiers: [makeTier(), teamTier({ metrics: undefined })] }),
+      );
+
+      manager.ingestToolCall(makeRecord());
+      manager.start();
+      await manager.stop();
+
+      expect(metricNamesSentWithKey('lk-team')).toEqual([]);
+    });
+
+    it('keeps delivering to the primary tier when the opted-in tier fails', async () => {
+      mockSendMetrics.mockImplementation(async (...args: unknown[]) =>
+        args[1] === 'lk-team'
+          ? { success: false, statusCode: 503, retryCount: 0 }
+          : { success: true, statusCode: 200, retryCount: 0 },
+      );
+      try {
+        const manager = new NrIngestManager(makeIngestOptions({ tiers: [makeTier(), teamTier()] }));
+
+        manager.ingestToolCall(makeRecord());
+        manager.start();
+        await manager.stop();
+
+        expect(metricNamesSentWithKey('lk-personal')).toContain('ai.tool.call_count');
+      } finally {
+        mockSendMetrics.mockResolvedValue({ success: true, statusCode: 200, retryCount: 0 });
+      }
+    });
+
+    it('keeps delivering to the opted-in tier when the primary tier fails', async () => {
+      mockSendMetrics.mockImplementation(async (...args: unknown[]) =>
+        args[1] === 'lk-personal'
+          ? { success: false, statusCode: 503, retryCount: 0 }
+          : { success: true, statusCode: 200, retryCount: 0 },
+      );
+      try {
+        const manager = new NrIngestManager(makeIngestOptions({ tiers: [makeTier(), teamTier()] }));
+
+        manager.ingestToolCall(makeRecord());
+        manager.start();
+        await manager.stop();
+
+        expect(metricNamesSentWithKey('lk-team')).toContain('ai.tool.call_count');
+      } finally {
+        mockSendMetrics.mockResolvedValue({ success: true, statusCode: 200, retryCount: 0 });
+      }
+    });
+
+    it('names the tier when a non-retryable metric batch is dropped', async () => {
+      mockSendMetrics.mockImplementation(async (...args: unknown[]) =>
+        args[1] === 'lk-team'
+          ? { success: false, statusCode: 403, retryCount: 0 }
+          : { success: true, statusCode: 200, retryCount: 0 },
+      );
+      try {
+        const manager = new NrIngestManager(makeIngestOptions({ tiers: [makeTier(), teamTier()] }));
+
+        manager.ingestToolCall(makeRecord());
+        manager.start();
+        await manager.stop();
+
+        const logged = (stderrSpy.mock.calls as unknown[][]).map((c) => String(c[0])).join('\n');
+        expect(logged).toMatch(/"tier":"team"[^\n]*Dropping non-retryable metric batch/);
+      } finally {
+        mockSendMetrics.mockResolvedValue({ success: true, statusCode: 200, retryCount: 0 });
+      }
+    });
   });
 
   it("sends the primary tier's events with that tier's licenseKey", async () => {

@@ -82,7 +82,7 @@ export class InstructionDriftTracker {
   private readonly instructionFilePaths: readonly string[];
 
   private currentPromptHash: string | null = null;
-  private readonly records: SessionOutcomeRecord[] = [];
+  private readonly outcomeBySession = new Map<string, SessionOutcomeRecord>();
   private readonly correlations: DriftCorrelation[] = [];
 
   constructor(options?: InstructionDriftOptions) {
@@ -175,16 +175,15 @@ export class InstructionDriftTracker {
       avgEfficiency: outcome.avgEfficiency,
     };
 
-    this.records.push(record);
-    if (this.records.length > this.maxRecords) {
-      this.records.shift();
-    }
+    this.outcomeBySession.delete(record.sessionId);
+    this.outcomeBySession.set(record.sessionId, record);
+    this.evictOldest();
   }
 
   getMetrics(): InstructionDriftMetrics {
     const variantStats = this.computeVariantStats();
     const currentCount = this.currentPromptHash
-      ? this.records.filter((r) => r.promptHash === this.currentPromptHash).length
+      ? this.getRecords().filter((r) => r.promptHash === this.currentPromptHash).length
       : 0;
 
     return {
@@ -197,27 +196,35 @@ export class InstructionDriftTracker {
   }
 
   loadRecords(records: readonly SessionOutcomeRecord[]): void {
-    // Prepend external records (historical, older) before in-memory records so
-    // that trimming from the front evicts the oldest entries first (FIFO).
-    this.records.unshift(...records);
-    if (this.records.length > this.maxRecords) {
-      this.records.splice(0, this.records.length - this.maxRecords);
+    const live = [...this.outcomeBySession.values()];
+    this.outcomeBySession.clear();
+    for (const record of [...records, ...live]) {
+      this.outcomeBySession.delete(record.sessionId);
+      this.outcomeBySession.set(record.sessionId, record);
     }
+    this.evictOldest();
   }
 
   getRecords(): readonly SessionOutcomeRecord[] {
-    return this.records;
+    return [...this.outcomeBySession.values()];
+  }
+
+  private evictOldest(): void {
+    for (const sessionId of this.outcomeBySession.keys()) {
+      if (this.outcomeBySession.size <= this.maxRecords) return;
+      this.outcomeBySession.delete(sessionId);
+    }
   }
 
   reset(_sessionId: string): void {
     this.currentPromptHash = null;
-    this.records.length = 0;
+    this.outcomeBySession.clear();
     this.correlations.length = 0;
   }
 
   private computeVariantStats(): PromptVariantStats[] {
     const byHash = new Map<string, SessionOutcomeRecord[]>();
-    for (const record of this.records) {
+    for (const record of this.outcomeBySession.values()) {
       const arr = byHash.get(record.promptHash) ?? [];
       arr.push(record);
       byHash.set(record.promptHash, arr);
@@ -261,8 +268,9 @@ export class InstructionDriftTracker {
   }
 
   private computeCorrelation(fromHash: string, toHash: string): void {
-    const fromSessions = this.records.filter((r) => r.promptHash === fromHash);
-    const toSessions = this.records.filter((r) => r.promptHash === toHash);
+    const records = this.getRecords();
+    const fromSessions = records.filter((r) => r.promptHash === fromHash);
+    const toSessions = records.filter((r) => r.promptHash === toHash);
 
     if (fromSessions.length < this.minSessionsForComparison) {
       this.correlations.push({
