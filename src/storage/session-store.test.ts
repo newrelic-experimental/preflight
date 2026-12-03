@@ -666,7 +666,8 @@ describe('SessionStore', () => {
       makeSummary({ ...idle, sessionId: 'reported-only', selfReportCount: 1 }),
     );
 
-    expect(saved).not.toBeNull();
+    expect(saved).toMatchObject({ kind: 'saved' });
+    expect(store.loadSession('reported-only')).not.toBeNull();
   });
 
   it('does not create a file for a session that recorded no usage', () => {
@@ -1869,6 +1870,48 @@ describe('buildSessionSummary', () => {
 
       expect(merged.unpricedByModel).toBeUndefined();
       expect(merged.unpricedByDay).toEqual({});
+    });
+
+    it('saves, reloads, restarts and merges the calls of a replaced byte estimate once', () => {
+      const startTime = new Date('2026-11-06T10:00:00Z').getTime();
+      const unpriced = 'claude-foo-9-9';
+      const summarize = (tracker: CostTracker): FullSessionSummary => ({
+        ...buildSessionSummary({
+          sessionTracker: makeSessionTracker(),
+          costTracker: tracker,
+          developer: 'alice',
+        }),
+        sessionId: 'sess-e2e',
+        startTime,
+      });
+
+      const firstProcess = new SessionStore({ storagePath: tmpDir });
+      const first = new CostTracker();
+      first.recordEstimatedTokens(4_000, 2_000, unpriced);
+      first.recordEstimatedTokens(4_000, 2_000, unpriced);
+      expect(saveAsWriter(firstProcess, summarize(first))).toMatchObject({ kind: 'saved' });
+      const saved = firstProcess.loadSession('sess-e2e')!;
+      expect(saved.unpricedByModel?.[unpriced]?.calls).toBe(2);
+
+      const secondProcess = new SessionStore({ storagePath: tmpDir });
+      const restarted = new CostTracker();
+      restarted.seedFromPersisted(buildCostTrackerSeed(saved));
+      expect(restarted.getMetrics().unpricedByModel[unpriced]?.calls).toBe(2);
+      restarted.recordTokenUsage(
+        makeUsage({ inputTokens: 1_000, outputTokens: 500, totalTokens: 1_500 }),
+        'claude-sonnet-4',
+        { replacesEstimates: true },
+      );
+      expect(restarted.getMetrics().unpricedByModel).toEqual({});
+      expect(saveAsWriter(secondProcess, summarize(restarted))).toMatchObject({ kind: 'saved' });
+
+      const reloaded = new SessionStore({ storagePath: tmpDir }).loadSession('sess-e2e')!;
+      expect(reloaded.unpricedByModel).toBeUndefined();
+      // With no counts left, an absent day map and an empty one read the same.
+      expect(reloaded.unpricedByDay ?? {}).toEqual({});
+      const afterSecondRestart = new CostTracker();
+      afterSecondRestart.seedFromPersisted(buildCostTrackerSeed(reloaded));
+      expect(afterSecondRestart.getMetrics().unpricedByModel).toEqual({});
     });
 
     it('mergeSummaries keeps the calls of byte estimates the latest write still holds', () => {
