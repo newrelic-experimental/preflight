@@ -219,6 +219,29 @@ describe('runDiagnostics', () => {
     });
   });
 
+  describe('Check: Usage reports', () => {
+    afterEach(() => {
+      delete process.env.NEW_RELIC_AI_USAGE_REPORTS;
+    });
+
+    it('asks the developer to choose when nothing is set', async () => {
+      const checks = await runDiagnostics(makeOpts());
+      const c = checks.find((x) => x.check === 'Usage reports')!;
+      expect(c.status).toBe('warn');
+      expect(c.detail).toBe('not set: nothing is sent until you choose');
+      expect(c.fix).not.toContain('Ignored');
+    });
+
+    it('names a setting that asked to turn reports on and was ignored', async () => {
+      process.env.NEW_RELIC_AI_USAGE_REPORTS = 'true';
+      const checks = await runDiagnostics(makeOpts());
+      const c = checks.find((x) => x.check === 'Usage reports')!;
+      expect(c.status).toBe('warn');
+      expect(c.detail).toBe('not set: nothing is sent until you choose');
+      expect(c.fix).toMatch(/^Ignored NEW_RELIC_AI_USAGE_REPORTS=true\. A setting can only turn/);
+    });
+  });
+
   describe('Check: Telemetry mode', () => {
     it('reports the resolved mode and env as its source', async () => {
       process.env.NR_AI_MODE = 'both';

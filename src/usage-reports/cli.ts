@@ -11,7 +11,12 @@ import { SHOW_COMMAND, USAGE_REPORTS_ENDPOINT } from './constants.js';
 import { listPending } from './counters.js';
 import { detectAdapterName, featureFlags, installInfo } from './install-info.js';
 import { buildPreview } from './preview.js';
-import { describeReason, ignoredTurnOn, resolveUsageReports } from './resolve.js';
+import {
+  describeReason,
+  IGNORED_TURN_ON_NOTE,
+  ignoredTurnOn,
+  resolveUsageReports,
+} from './resolve.js';
 import { disable, readConsent, readInstallId, resetInstallId, usageReportsDir } from './state.js';
 import { ANSWER_MESSAGES, askInTerminal } from './wizard.js';
 
@@ -52,9 +57,7 @@ function status(config: McpServerConfig, dir: string): number {
   out(`Usage reports: ${describeReason(r)}`);
   const ignored = ignoredTurnOn(config.usageReports);
   if (ignored) {
-    out(
-      `Ignored:       ${ignored}. A setting can only turn reports off; turning them on takes your own yes.`,
-    );
+    out(`Ignored:       ${ignored}. ${IGNORED_TURN_ON_NOTE}`);
   }
   if (consent.answer) {
     out(`Answered:      ${consent.answer} on ${consent.answeredAt} (${consent.answerSurface})`);

@@ -73,6 +73,9 @@ export function resolveUsageReports(inputs: ResolveInputs): UsageReportsResoluti
   return { enabled: false, reason: 'unasked' };
 }
 
+export const IGNORED_TURN_ON_NOTE =
+  "A setting can only turn usage reports off; only each person's own yes turns them on.";
+
 /** The setting that asked to turn reports on and was ignored, if any. */
 export function ignoredTurnOn(
   configValue: boolean | undefined,

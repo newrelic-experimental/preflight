@@ -25,6 +25,8 @@ import { runReportTick, type TickResult } from './reporter.js';
 import {
   clientCantShowForms,
   describeReason,
+  IGNORED_TURN_ON_NOTE,
+  ignoredTurnOn,
   isDebug,
   resolveUsageReports,
   type UsageReportsResolution,
@@ -179,6 +181,8 @@ export class UsageReportsService {
     const first = setTimeout(() => void this.tick(), 30_000);
     first.unref?.();
     logger.info('Usage reports', { status: this.describe() });
+    const ignored = ignoredTurnOn(this.opts.config.usageReports);
+    if (ignored) logger.warn(`Ignored ${ignored}. ${IGNORED_TURN_ON_NOTE}`);
   }
 
   stop(): void {

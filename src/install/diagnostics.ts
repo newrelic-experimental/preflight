@@ -31,7 +31,12 @@ import { isWsl, resolveWindowsHome } from './platform.js';
 import { LocalStore, SessionStore } from '../storage/index.js';
 import { createDefaultRegistry } from '../platforms/index.js';
 import { resolvePricing } from '../metrics/pricing-overlay.js';
-import { describeReason, resolveUsageReports } from '../usage-reports/resolve.js';
+import {
+  describeReason,
+  IGNORED_TURN_ON_NOTE,
+  ignoredTurnOn,
+  resolveUsageReports,
+} from '../usage-reports/resolve.js';
 import { readConsent, usageReportsDir } from '../usage-reports/state.js';
 import { SHOW_COMMAND } from '../usage-reports/constants.js';
 
@@ -813,17 +818,21 @@ function checkUsageReports(loaded: LoadedConfig, storagePath: string): Diagnosti
     configValue: config?.usageReports,
     consent: readConsent(usageReportsDir(storagePath)),
   });
+  const ignored = ignoredTurnOn(config?.usageReports);
+  const ignoredNote = ignored ? `Ignored ${ignored}. ${IGNORED_TURN_ON_NOTE}` : null;
   if (r.reason === 'unasked') {
+    const choose = `Run \`preflight usage-reports enable\` or \`preflight usage-reports disable\` to choose; \`${SHOW_COMMAND}\` prints what is sent.`;
     return {
       check: 'Usage reports',
       status: 'warn',
       detail: describeReason(r),
-      fix: `Run \`preflight usage-reports enable\` or \`preflight usage-reports disable\` to choose; \`${SHOW_COMMAND}\` prints what is sent.`,
+      fix: ignoredNote ? `${ignoredNote} ${choose}` : choose,
     };
   }
   const detail = r.enabled
     ? `${describeReason(r)}; \`${SHOW_COMMAND}\` prints what is sent`
     : describeReason(r);
+  if (ignoredNote) return { check: 'Usage reports', status: 'warn', detail, fix: ignoredNote };
   return { check: 'Usage reports', status: 'ok', detail };
 }
 

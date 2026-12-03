@@ -515,6 +515,22 @@ describe('UsageReportsService.tick', () => {
   });
 });
 
+describe('UsageReportsService.start', () => {
+  it('logs a warning naming a setting that asked to turn reports on', () => {
+    process.env.NEW_RELIC_AI_USAGE_REPORTS = 'true';
+    const stderr = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const service = makeService();
+    service.start();
+    service.stop();
+    const warning = stderr.mock.calls
+      .map(([chunk]) => String(chunk))
+      .find((line) => line.includes('Ignored NEW_RELIC_AI_USAGE_REPORTS=true'));
+    expect(warning).toBeDefined();
+    expect(JSON.parse(warning!)).toMatchObject({ level: 'warn', component: 'usage-reports' });
+    expect(service.status()).toEqual({ enabled: false, reason: 'unasked' });
+  });
+});
+
 describe('UsageReportsService.askWithForm', () => {
   const makeServer = (answer: () => Promise<{ action: string; content?: object }>) =>
     ({
