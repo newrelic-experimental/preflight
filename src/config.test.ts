@@ -3078,6 +3078,51 @@ describe('loadMcpConfig() — tiers', () => {
     expect(config.tiers[1].eventTypes).toEqual(['AiCodingTask', 'AiSubagentTurn']);
   });
 
+  it('keeps metrics: true on a non-primary nr tier and reports it in the resolved tiers', () => {
+    const configPath = writeConfigFile({
+      mode: 'cloud',
+      licenseKey: 'test-key-1234567890',
+      tiers: [
+        {
+          name: 'central',
+          destination: { type: 'nr', licenseKey: 'lk-central' },
+          eventTypes: ['AiCodingTask'],
+        },
+        {
+          name: 'default',
+          destination: { type: 'nr', licenseKey: 'lk-user' },
+          eventTypes: ['*'],
+          metrics: true,
+        },
+      ],
+    });
+    const config = loadMcpConfig({ config: configPath });
+
+    expect(config.tiers.map((t) => t.metrics)).toEqual([undefined, true]);
+  });
+
+  it('throws when a local tier sets metrics: true', () => {
+    const configPath = writeConfigFile({
+      mode: 'cloud',
+      licenseKey: 'test-key-1234567890',
+      tiers: [
+        {
+          name: 'central',
+          destination: { type: 'nr', licenseKey: 'lk-central' },
+          eventTypes: ['*'],
+        },
+        {
+          name: 'org',
+          destination: { type: 'local', path: '/tmp/preflight-org' },
+          eventTypes: ['AiCodingTask'],
+          metrics: true,
+        },
+      ],
+    });
+
+    expect(() => loadMcpConfig({ config: configPath })).toThrow(/Tier "org" sets metrics: true/);
+  });
+
   it('resolves an explicit tiers array under mode=both', () => {
     process.env.NR_AI_MODE = 'both';
     const configPath = writeConfigFile({

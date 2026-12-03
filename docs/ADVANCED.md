@@ -291,6 +291,7 @@ Requires `mode: "cloud"` or `mode: "both"`. Tiers fan out the cloud export path;
 | `destination.accountId`         | no           | Optional. 1–12 decimal digits, as a JSON string. Shown in diagnostics only; the license key selects the account events go to.        |
 | `destination.path`              | `local` only | Directory for JSONL output. Relative paths are resolved to absolute at config load.                                                  |
 | `eventTypes`                    | yes          | Non-empty. Either `["*"]` (everything) or an explicit list of known event types.                                                     |
+| `metrics`                       | no           | `nr` only. `true` sends this tier the aggregated gauges too. See [Gauges on more than one tier](#gauges-on-more-than-one-tier).      |
 
 There is no environment variable or CLI flag for `tiers` — config file only.
 
@@ -312,7 +313,31 @@ The first `nr`-type tier in the array is the **primary tier**. It carries:
 - the OTLP exporter, when `otlp.transport` is `otlp` or `both`
 - the `nr_observe_health` event-send health counters
 
-Per-tier metrics, per-tier logs, and per-tier OTLP are out of scope. At least one `nr`-type tier is required; a `tiers` array containing only `local` destinations fails config load.
+Logs and OTLP stay on the primary tier. Gauges go to the primary tier and to any other `nr` tier that sets `metrics: true`. At least one `nr`-type tier is required; a `tiers` array containing only `local` destinations fails config load.
+
+### Gauges on more than one tier
+
+The dashboards, alert conditions and scorecard rules that read `FROM Metric` (efficiency score, session cost, token and cache counts, git counts) are empty in an account that never receives the gauges. Set `metrics: true` on an `nr` tier to send it the same aggregated gauges the primary tier sends, with that tier's own license key:
+
+```jsonc
+{
+  "tiers": [
+    {
+      "name": "central",
+      "destination": { "type": "nr", "licenseKeyCommand": ["/usr/local/libexec/nr-key"] },
+      "eventTypes": ["*"],
+    },
+    {
+      "name": "default",
+      "destination": { "type": "nr", "licenseKey": "..." },
+      "eventTypes": ["*"],
+      "metrics": true,
+    },
+  ],
+}
+```
+
+Each tier keeps its own retry buffer and backoff, so an unreachable account never delays another. Depending on the gauge, they carry the `developer`, `team_id`, `project_id`, `org_id`, `repo_url` and `session_id` attributes, so enable the flag only on accounts that should see them. Setting it on the primary tier changes nothing, and a `local` tier with `metrics: true` fails config load. The `nr.ai.*` delivery self-monitoring gauges already report to each tier's own account without the flag.
 
 ### Local-tier output
 

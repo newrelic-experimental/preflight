@@ -1485,6 +1485,7 @@ export interface SettingsResponse {
     readonly accountId?: string;
     readonly path?: string;
     readonly primary: boolean;
+    readonly metrics: boolean;
     readonly eventTypes: readonly string[];
   }[];
   readonly primaryTier: string | null;
