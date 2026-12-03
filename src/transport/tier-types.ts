@@ -104,6 +104,16 @@ export interface ResolvedTier {
   readonly destination: TierDestination;
   /** Either `['*']` or a de-duplicated list of `KNOWN_EVENT_TYPES` members. */
   readonly eventTypes: readonly string[];
+  /**
+   * Set only on an `nr` tier that asked for the aggregated Metric API gauges.
+   * The primary tier always carries them, so the flag is redundant there.
+   */
+  readonly metrics?: true;
+}
+
+/** Whether a tier receives the aggregated gauges: the primary tier always does, others by opt-in. */
+export function carriesMetrics(tier: ResolvedTier, primaryName: string | null): boolean {
+  return tier.destination.type === 'nr' && (tier.name === primaryName || tier.metrics === true);
 }
 
 /**
@@ -117,8 +127,10 @@ export interface TierSummary {
   readonly accountId?: string;
   /** The directory a `local` tier writes to. */
   readonly path?: string;
-  /** Whether this tier carries metrics, logs, OTLP and send-health. */
+  /** Whether this tier carries logs, OTLP and send-health. It always carries metrics too. */
   readonly primary: boolean;
+  /** Whether this tier receives the aggregated Metric API gauges: the primary tier, or an `nr` tier with `metrics: true`. */
+  readonly metrics: boolean;
   readonly eventTypes: readonly string[];
 }
 
@@ -136,6 +148,7 @@ export function summarizeTiers(tiers: readonly ResolvedTier[]): readonly TierSum
       ? t.destination.accountId !== undefined && { accountId: t.destination.accountId }
       : { path: t.destination.path }),
     primary: t.name === primaryName,
+    metrics: carriesMetrics(t, primaryName),
     eventTypes: t.eventTypes,
   }));
 }
@@ -275,6 +288,25 @@ function validateEventTypes(
   return out;
 }
 
+/** `metrics` is a boolean opt-in on an `nr` tier. A `local` tier has no Metric API to send to. */
+function validateMetricsFlag(
+  raw: unknown,
+  tierName: string,
+  destination: TierDestination,
+): boolean {
+  if (raw === undefined) return false;
+  if (typeof raw !== 'boolean') {
+    throw new Error(`Tier "${tierName}" metrics must be true or false.`);
+  }
+  if (raw && destination.type !== 'nr') {
+    throw new Error(
+      `Tier "${tierName}" sets metrics: true on a destination.type='local' tier. ` +
+        "Only an 'nr' tier can receive the aggregated Metric API gauges.",
+    );
+  }
+  return raw;
+}
+
 /**
  * Validate and normalize a raw `tiers` array from the config file.
  *
@@ -306,10 +338,10 @@ export function validateTiers(
   const seenNames = new Set<string>();
   const resolved: ResolvedTier[] = [];
 
-  // The primary tier is the FIRST nr-type tier in array order — it alone
-  // carries the aggregated Metric API stream, NR Logs API audit entries,
-  // OTLP export, and event-send-health counters, regardless of its own
-  // eventTypes. Tracked as we walk `tiers` in order so the wildcard warning
+  // The primary tier is the FIRST nr-type tier in array order — it always
+  // carries the aggregated Metric API stream, and alone carries NR Logs API
+  // audit entries, OTLP export, and event-send-health counters, regardless of
+  // its own eventTypes. Tracked as we walk `tiers` in order so the wildcard warning
   // below can exempt it (see the primary-tier warning after the loop).
   let primaryTierName: string | undefined;
 
@@ -330,6 +362,7 @@ export function validateTiers(
 
     const destination = validateDestination(raw.destination, name, resolveLicenseKey);
     const eventTypes = validateEventTypes(raw.eventTypes, name, known);
+    const metrics = validateMetricsFlag(raw.metrics, name, destination);
 
     const isPrimaryTier = destination.type === 'nr' && primaryTierName === undefined;
     if (isPrimaryTier) primaryTierName = name;
@@ -358,7 +391,7 @@ export function validateTiers(
       }
     }
 
-    resolved.push({ name, destination, eventTypes });
+    resolved.push({ name, destination, eventTypes, ...(metrics && { metrics }) });
   }
 
   if (!resolved.some((tier) => tier.destination.type === 'nr')) {
