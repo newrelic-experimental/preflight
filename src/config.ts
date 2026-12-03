@@ -174,8 +174,9 @@ export interface McpServerConfig {
    */
   readonly allowHeadlessInstall: boolean;
   /**
-   * `usageReports` from config.json. Unset leaves the choice to the person's
-   * recorded answer; see src/usage-reports/resolve.ts for the full order.
+   * `usageReports` from config.json. `false` turns usage reports off; `true` is
+   * ignored, since only the person's own yes turns them on. See
+   * src/usage-reports/resolve.ts for the full order.
    */
   readonly usageReports?: boolean;
   /** Source of the resolved companionMode value (env, config file, detected, or default). */

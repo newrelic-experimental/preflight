@@ -57,18 +57,30 @@ export function isCi(env: NodeJS.ProcessEnv = process.env): boolean {
   return CI_VENDOR_VARS.some((name) => env[name] !== undefined && env[name] !== '');
 }
 
+// An administrator's setting can only turn reports off. Turning them on takes
+// the person's own yes, the condition of the SLC approval (SLCREV-3448), so a
+// `true` from the env var or config.json is ignored.
 export function resolveUsageReports(inputs: ResolveInputs): UsageReportsResolution {
   const env = inputs.env ?? process.env;
   if (inputs.highSecurity) return { enabled: false, reason: 'high_security' };
   if (truthy(env.DO_NOT_TRACK)) return { enabled: false, reason: 'do_not_track' };
-  const fromEnv = parseBoolEnv(env[USAGE_REPORTS_ENV]);
-  if (fromEnv !== undefined) return { enabled: fromEnv, reason: 'env' };
+  if (parseBoolEnv(env[USAGE_REPORTS_ENV]) === false) return { enabled: false, reason: 'env' };
   if (isCi(env)) return { enabled: false, reason: 'ci' };
-  if (inputs.configValue !== undefined) return { enabled: inputs.configValue, reason: 'config' };
+  if (inputs.configValue === false) return { enabled: false, reason: 'config' };
   if (inputs.consent.answer !== null) {
     return { enabled: inputs.consent.answer === 'yes', reason: 'answer' };
   }
   return { enabled: false, reason: 'unasked' };
+}
+
+/** The setting that asked to turn reports on and was ignored, if any. */
+export function ignoredTurnOn(
+  configValue: boolean | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): string | null {
+  if (parseBoolEnv(env[USAGE_REPORTS_ENV]) === true) return `${USAGE_REPORTS_ENV}=true`;
+  if (configValue === true) return '"usageReports": true in config.json';
+  return null;
 }
 
 export function isDebug(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -82,11 +94,11 @@ export function describeReason(r: UsageReportsResolution): string {
     case 'do_not_track':
       return 'off: DO_NOT_TRACK is set';
     case 'env':
-      return `${r.enabled ? 'on' : 'off'}: set by ${USAGE_REPORTS_ENV}`;
+      return `off: set by ${USAGE_REPORTS_ENV}`;
     case 'ci':
-      return `off: running in CI (set ${USAGE_REPORTS_ENV}=true to override)`;
+      return 'off: running in CI';
     case 'config':
-      return `${r.enabled ? 'on' : 'off'}: set by usageReports in config.json`;
+      return 'off: set by usageReports in config.json';
     case 'answer':
       return r.enabled ? 'on: you said yes' : 'off: you said no';
     case 'unasked':

@@ -56,14 +56,14 @@ One managed settings document does three jobs.
 > gets a server that follows npm's `latest`. See
 > [PLUGIN.md](./PLUGIN.md#pinning-the-version-for-managed-deployments).
 
-| `env` key                    | Purpose                                                                                                                         |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `NR_AI_MODE`                 | `cloud` or `both`. Required, or a license key stops the server starting.                                                        |
-| `NEW_RELIC_LICENSE_KEY`      | Ingest license key for the destination account.                                                                                 |
-| `NEW_RELIC_ACCOUNT_ID`       | Optional. Numeric account ID, 1 to 12 digits.                                                                                   |
-| `NEW_RELIC_AI_ORG_ID`        | Organization identifier stamped on every event.                                                                                 |
-| `NEW_RELIC_AI_TEAM_ID`       | Team identifier stamped on every event.                                                                                         |
-| `NEW_RELIC_AI_USAGE_REPORTS` | Optional. `true` or `false` sets [usage reports](../PRIVACY.md#usage-reports-opt-in) for every developer, who then isn't asked. |
+| `env` key                    | Purpose                                                                                                                                                                     |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `NR_AI_MODE`                 | `cloud` or `both`. Required, or a license key stops the server starting.                                                                                                    |
+| `NEW_RELIC_LICENSE_KEY`      | Ingest license key for the destination account.                                                                                                                             |
+| `NEW_RELIC_ACCOUNT_ID`       | Optional. Numeric account ID, 1 to 12 digits.                                                                                                                               |
+| `NEW_RELIC_AI_ORG_ID`        | Organization identifier stamped on every event.                                                                                                                             |
+| `NEW_RELIC_AI_TEAM_ID`       | Team identifier stamped on every event.                                                                                                                                     |
+| `NEW_RELIC_AI_USAGE_REPORTS` | Optional. `false` turns [usage reports](../PRIVACY.md#usage-reports-opt-in) off for every developer, who then isn't asked. `true` is ignored: each developer still chooses. |
 
 Set `<version>` in `ref` to the release you want. `ref` holds the plugin on
 that release tag, and with it the hook collector bundled with the plugin and

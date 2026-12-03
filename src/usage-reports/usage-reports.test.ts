@@ -24,7 +24,7 @@ import { buildPreview } from './preview.js';
 import { UsageCounters } from './counters.js';
 import { buildEvent } from './events.js';
 import { runReportTick, type ReportInputs } from './reporter.js';
-import { resolveUsageReports } from './resolve.js';
+import { ignoredTurnOn, resolveUsageReports } from './resolve.js';
 import { UsageReportSender, type FetchFn } from './sender.js';
 import {
   disable,
@@ -155,13 +155,29 @@ describe('resolveUsageReports', () => {
       enabled: false,
       reason: 'do_not_track',
     });
+    expect(r({ NEW_RELIC_AI_USAGE_REPORTS: 'false' })).toEqual({ enabled: false, reason: 'env' });
     expect(r({ NEW_RELIC_AI_USAGE_REPORTS: 'true', CI: 'true' })).toEqual({
-      enabled: true,
-      reason: 'env',
+      enabled: false,
+      reason: 'ci',
     });
     expect(r({ GITHUB_ACTIONS: 'true' }, false, true)).toEqual({ enabled: false, reason: 'ci' });
     expect(r({}, false, false)).toEqual({ enabled: false, reason: 'config' });
     expect(r({})).toEqual({ enabled: true, reason: 'answer' });
+  });
+
+  it('ignores an administrator setting that turns reports on, so only a yes does', () => {
+    const r = (env: NodeJS.ProcessEnv, configValue?: boolean) =>
+      resolveUsageReports({ highSecurity: false, configValue, consent: unasked(), env });
+    expect(r({ NEW_RELIC_AI_USAGE_REPORTS: 'true' })).toEqual({
+      enabled: false,
+      reason: 'unasked',
+    });
+    expect(r({}, true)).toEqual({ enabled: false, reason: 'unasked' });
+    expect(ignoredTurnOn(undefined, { NEW_RELIC_AI_USAGE_REPORTS: '1' })).toBe(
+      'NEW_RELIC_AI_USAGE_REPORTS=true',
+    );
+    expect(ignoredTurnOn(true, {})).toBe('"usageReports": true in config.json');
+    expect(ignoredTurnOn(false, { NEW_RELIC_AI_USAGE_REPORTS: 'false' })).toBeNull();
   });
 });
 
@@ -716,12 +732,11 @@ describe('preflight usage-reports disable', () => {
     expect(readInstallId(dir)).toBeNull();
   });
 
-  it('refuses when an env var turned reports on, since a "no" would be ignored', async () => {
+  it('records the no even when an env var asks to turn reports on', async () => {
     process.env.NEW_RELIC_AI_USAGE_REPORTS = 'true';
-    const { code, out } = await run(['disable']);
-    expect(code).toBe(1);
-    expect(out).toContain('NEW_RELIC_AI_USAGE_REPORTS');
-    expect(readConsent(dir).answer).toBeNull();
+    const { code } = await run(['disable']);
+    expect(code).toBe(0);
+    expect(readConsent(dir).answer).toBe('no');
   });
 });
 
@@ -743,6 +758,14 @@ describe('preflight usage-reports status, enable, show and reset-id', () => {
     expect(out).toContain('Install ID:    none');
     expect(out).toContain(SHOW_COMMAND);
     expect(out).toContain('preflight usage-reports enable');
+  });
+
+  it('status names an ignored setting that asked to turn reports on', async () => {
+    process.env.NEW_RELIC_AI_USAGE_REPORTS = 'true';
+    const { code, out } = await run(['status']);
+    expect(code).toBe(0);
+    expect(out).toContain('not set: nothing is sent until you choose');
+    expect(out).toContain('Ignored:       NEW_RELIC_AI_USAGE_REPORTS=true');
   });
 
   it('enable needs a terminal, so a shell tool without one cannot turn reports on', async () => {

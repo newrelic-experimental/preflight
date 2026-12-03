@@ -11,7 +11,7 @@ import { SHOW_COMMAND, USAGE_REPORTS_ENDPOINT } from './constants.js';
 import { listPending } from './counters.js';
 import { detectAdapterName, featureFlags, installInfo } from './install-info.js';
 import { buildPreview } from './preview.js';
-import { describeReason, resolveUsageReports, USAGE_REPORTS_ENV } from './resolve.js';
+import { describeReason, ignoredTurnOn, resolveUsageReports } from './resolve.js';
 import { disable, readConsent, readInstallId, resetInstallId, usageReportsDir } from './state.js';
 import { ANSWER_MESSAGES, askInTerminal } from './wizard.js';
 
@@ -50,6 +50,12 @@ function status(config: McpServerConfig, dir: string): number {
   const r = resolveFor(config, dir);
   const consent = readConsent(dir);
   out(`Usage reports: ${describeReason(r)}`);
+  const ignored = ignoredTurnOn(config.usageReports);
+  if (ignored) {
+    out(
+      `Ignored:       ${ignored}. A setting can only turn reports off; turning them on takes your own yes.`,
+    );
+  }
   if (consent.answer) {
     out(`Answered:      ${consent.answer} on ${consent.answeredAt} (${consent.answerSurface})`);
   } else {
@@ -73,8 +79,7 @@ async function enable(config: McpServerConfig, dir: string): Promise<number> {
     return 1;
   }
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
-    out('`preflight usage-reports enable` needs a terminal to confirm. Run it yourself in one,');
-    out(`or set ${USAGE_REPORTS_ENV}=true.`);
+    out('`preflight usage-reports enable` needs a terminal to confirm. Run it yourself in one.');
     return 1;
   }
   const answer = await askInTerminal('cli_enable', dir);
@@ -83,12 +88,6 @@ async function enable(config: McpServerConfig, dir: string): Promise<number> {
 }
 
 function disableReports(config: McpServerConfig, dir: string): number {
-  const r = resolveFor(config, dir);
-  // An env var or config key that turns reports on outranks a recorded "no".
-  if (r.enabled && r.reason !== 'answer') {
-    out(`Usage reports are ${describeReason(r)}. Change that setting to turn them off.`);
-    return 1;
-  }
   disable(dir);
   out('Usage reports are off. The install ID, queued data and sent log are deleted.');
   return 0;
