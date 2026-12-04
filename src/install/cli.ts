@@ -68,6 +68,7 @@ import {
 import { detectUpdateSupport, updateBlockerLines } from './update-support.js';
 import { readJsonFileStrict, writeJsonFile, errMsg } from './json-utils.js';
 import { mergeTier, type TierPosition } from '../transport/tier-merge.js';
+import { validateTiers } from '../transport/tier-types.js';
 import { readTierFile, TIER_POSITIONS } from './tier-file.js';
 import { kiroHooksPath, mergeKiroHooksFile, removeKiroHooksFile } from './kiro-install-helper.js';
 import { LocalStore } from '../storage/index.js';
@@ -676,7 +677,8 @@ function handleInstall(options: {
   if (tierRequested) {
     // Dry run before any file is written, so a malformed tier leaves the machine untouched.
     try {
-      mergeTier(existingNrConfig, options.tier, { position: options.tierPosition });
+      const dry = mergeTier(existingNrConfig, options.tier, { position: options.tierPosition });
+      if (dry.changed) validateTiers(dry.config.tiers as unknown[]);
     } catch (err) {
       eprint(`\n✗ Invalid --tier-file: ${errMsg(err)}`);
       throw err;
@@ -1805,7 +1807,7 @@ export function createInstallProgram(): Command {
     .addOption(
       new Option(
         '--tier-position <position>',
-        'Where --tier-file puts the tier; the first nr tier is the primary tier (default: first)',
+        'Where --tier-file puts the tier; the first nr tier is the primary tier (default: last, so your own account stays primary)',
       ).choices([...TIER_POSITIONS]),
     )
     .option('--project', 'Write to project-level .claude/settings.json instead of user-level')

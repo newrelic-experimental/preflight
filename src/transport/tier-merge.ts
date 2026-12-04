@@ -17,7 +17,7 @@
 export type TierPosition = 'first' | 'last';
 
 export interface MergeTierOptions {
-  /** Where the new tier goes among the tiers. Default `first`, which makes an `nr` tier the primary tier. */
+  /** Where the new tier goes among the tiers. Default `last`, which leaves the user's existing account primary; `first` makes an `nr` tier the primary tier. */
   readonly position?: TierPosition;
 }
 
@@ -72,7 +72,7 @@ export function mergeTier(
   options: MergeTierOptions = {},
 ): MergeTierResult {
   assertTierShape(tier);
-  const position = options.position ?? 'first';
+  const position = options.position ?? 'last';
 
   const existingTiers = config.tiers;
   if (existingTiers !== undefined && !Array.isArray(existingTiers)) {

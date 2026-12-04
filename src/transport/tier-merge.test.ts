@@ -25,18 +25,18 @@ function makeConfig(overrides?: Record<string, unknown>): Record<string, unknown
 }
 
 describe('mergeTier', () => {
-  it('writes the flat key out as a default tier with metrics, new tier first', () => {
+  it('writes the flat key out as a default tier with metrics, new tier last', () => {
     const { config, changed } = mergeTier(makeConfig(), makeTier());
 
     expect(changed).toBe(true);
     expect(config.tiers).toEqual([
-      makeTier(),
       {
         name: 'default',
         destination: { type: 'nr', licenseKey: 'user-own-key', accountId: '999' },
         eventTypes: ['*'],
         metrics: true,
       },
+      makeTier(),
     ]);
     expect(config.licenseKey).toBe('user-own-key');
     expect(config.developer).toBe('dev');
@@ -48,7 +48,7 @@ describe('mergeTier', () => {
       makeTier(),
     );
 
-    expect((config.tiers as unknown[])[1]).toEqual({
+    expect((config.tiers as unknown[])[0]).toEqual({
       name: 'default',
       destination: { type: 'nr', licenseKeyCommand: ['/bin/key'] },
       eventTypes: ['*'],
@@ -56,12 +56,12 @@ describe('mergeTier', () => {
     });
   });
 
-  it('puts the new tier last when asked, leaving the default tier primary', () => {
-    const { config } = mergeTier(makeConfig(), makeTier(), { position: 'last' });
+  it('puts the new tier first when asked, making it primary', () => {
+    const { config } = mergeTier(makeConfig(), makeTier(), { position: 'first' });
 
     expect((config.tiers as Array<{ name: string }>).map((t) => t.name)).toEqual([
-      'default',
       'nr-it',
+      'default',
     ]);
   });
 
@@ -73,7 +73,7 @@ describe('mergeTier', () => {
     };
     const { config } = mergeTier(makeConfig({ tiers: [mine] }), makeTier());
 
-    expect(config.tiers).toEqual([makeTier(), mine]);
+    expect(config.tiers).toEqual([mine, makeTier()]);
   });
 
   it('is idempotent by tier name and reports no change', () => {

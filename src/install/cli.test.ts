@@ -846,19 +846,19 @@ describe('platform transition matrix', () => {
 
       const written = findConfigWrite(mFs);
       expect((written?.tiers as Array<{ name: string }>).map((t) => t.name)).toEqual([
-        'nr-it',
         'default',
+        'nr-it',
       ]);
       expect(written?.licenseKey).toBe('own-key');
     });
 
-    it('puts the tier last with --tier-position last', async () => {
+    it('puts the tier first with --tier-position first', async () => {
       serveFiles({ licenseKey: 'own-key', mode: 'both' }, JSON.stringify(tier));
 
-      await runInstallCli(['install', '--tier-file', '/tmp/tier.json', '--tier-position', 'last']);
+      await runInstallCli(['install', '--tier-file', '/tmp/tier.json', '--tier-position', 'first']);
 
       const names = (findConfigWrite(mFs)?.tiers as Array<{ name: string }>).map((t) => t.name);
-      expect(names).toEqual(['default', 'nr-it']);
+      expect(names).toEqual(['nr-it', 'default']);
     });
 
     it('writes nothing when the tier file is not valid JSON', async () => {
@@ -873,6 +873,33 @@ describe('platform transition matrix', () => {
 
     it('writes no hooks or config when the tier has no destination', async () => {
       serveFiles({}, JSON.stringify({ name: 'x', eventTypes: ['*'] }));
+
+      await expect(runInstallCli(['install', '--tier-file', '/tmp/tier.json'])).rejects.toThrow();
+
+      expect(mFs.writeFileSync).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['an nr tier with no key', { name: 't', destination: { type: 'nr' }, eventTypes: ['*'] }],
+      [
+        'an unknown event type',
+        { name: 't', destination: { type: 'nr', licenseKey: 'k' }, eventTypes: ['NotAType'] },
+      ],
+      [
+        'metrics on a local tier',
+        {
+          name: 't',
+          destination: { type: 'local', path: '/tmp/x' },
+          eventTypes: ['*'],
+          metrics: true,
+        },
+      ],
+      [
+        'the name of the carried default tier',
+        { name: 'default', destination: { type: 'nr', licenseKey: 'k' }, eventTypes: ['*'] },
+      ],
+    ])('writes no hooks or config for %s', async (_label, bad) => {
+      serveFiles({ licenseKey: 'own-key', mode: 'cloud' }, JSON.stringify(bad));
 
       await expect(runInstallCli(['install', '--tier-file', '/tmp/tier.json'])).rejects.toThrow();
 
