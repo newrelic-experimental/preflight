@@ -10,8 +10,10 @@
  * - `tiers` under `mode: 'local'` fails config load, so local or unset becomes `both`.
  * - Cloud and both modes still require a top-level key, so a config that has none
  *   takes the new `nr` tier's key.
- * - `collectorHost` is not a per-tier setting, so a tier's value is lifted to the
- *   top level, and only when the config has none.
+ * - A tier's `collectorHost` belongs to that tier's `destination`. A tier file may
+ *   still put it beside `destination`; it is moved inside. The top level is left
+ *   alone, except when the tier's key is copied there (see above): the top-level key
+ *   then comes with the tier's host, unless the config already has one.
  */
 
 export type TierPosition = 'first' | 'last';
@@ -83,7 +85,19 @@ export function mergeTier(
   }
 
   const notes: string[] = [];
-  const { collectorHost: tierCollectorHost, ...tierBody } = tier;
+  const { collectorHost: besideDestination, ...tierWithoutHost } = tier;
+  const destinationHost = (tier.destination as Json).collectorHost;
+  const tierCollectorHost = nonEmptyString(destinationHost) ? destinationHost : besideDestination;
+  const tierBody: Json =
+    (tier.destination as Json).type === 'nr' && nonEmptyString(tierCollectorHost)
+      ? {
+          ...tierWithoutHost,
+          destination: { ...(tier.destination as Json), collectorHost: tierCollectorHost },
+        }
+      : tierWithoutHost;
+  if ((tier.destination as Json).type !== 'nr' && nonEmptyString(besideDestination)) {
+    notes.push(`Ignored collectorHost on the "${tier.name}" tier: only an nr tier has a region.`);
+  }
 
   let base: unknown[];
   if (existingTiers) {
@@ -104,21 +118,6 @@ export function mergeTier(
   };
   if (merged.mode !== config.mode) notes.push('Changed mode to "both": tiers need cloud or both.');
 
-  if (nonEmptyString(tierCollectorHost)) {
-    if (nonEmptyString(config.collectorHost)) {
-      if (config.collectorHost !== tierCollectorHost) {
-        notes.push(
-          `Kept the config's collectorHost "${config.collectorHost}"; it applies to every tier and the tier asked for "${tierCollectorHost}".`,
-        );
-      }
-    } else {
-      merged.collectorHost = tierCollectorHost;
-      notes.push(
-        `Set collectorHost "${tierCollectorHost}" at the top level; it applies to every tier.`,
-      );
-    }
-  }
-
   const hasTopLevelKey =
     nonEmptyString(config.licenseKey) || Array.isArray(config.licenseKeyCommand);
   const destination = tier.destination as Json;
@@ -127,6 +126,12 @@ export function mergeTier(
       merged.licenseKeyCommand = destination.licenseKeyCommand;
     } else if (nonEmptyString(destination.licenseKey)) {
       merged.licenseKey = destination.licenseKey;
+    }
+    if (nonEmptyString(tierCollectorHost) && !nonEmptyString(config.collectorHost)) {
+      merged.collectorHost = tierCollectorHost;
+      notes.push(
+        `Set collectorHost "${tierCollectorHost}" at the top level too: the top-level key is the tier's key.`,
+      );
     }
   }
 

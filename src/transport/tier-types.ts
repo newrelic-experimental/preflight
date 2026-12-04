@@ -6,6 +6,7 @@
 import { resolve } from 'node:path';
 
 import { createLogger } from '../core/index.js';
+import { resolveRegion } from '../core/transport/http-client.js';
 
 const logger = createLogger('tier-types');
 
@@ -95,7 +96,13 @@ export const WILDCARD_EVENT_TYPE = '*';
  * `TierLocalWriter`, JSONL append).
  */
 export type TierDestination =
-  | { readonly type: 'nr'; readonly licenseKey: string; readonly accountId?: string }
+  | {
+      readonly type: 'nr';
+      readonly licenseKey: string;
+      readonly accountId?: string;
+      /** Region keyword or host for this tier. Unset falls back to the top-level `collectorHost`. */
+      readonly collectorHost?: string;
+    }
   | { readonly type: 'local'; readonly path: string };
 
 /** A tier after `validateTiers()` has checked and normalized it. */
@@ -125,6 +132,8 @@ export interface TierSummary {
   readonly type: 'nr' | 'local';
   /** The account ID configured for this `nr` tier. Display only: the license key selects the account. */
   readonly accountId?: string;
+  /** The region this `nr` tier sends to: its own `collectorHost`, else the top-level one, else the key's prefix. A literal host is shown as written. */
+  readonly region?: string;
   /** The directory a `local` tier writes to. */
   readonly path?: string;
   /** Whether this tier carries logs, OTLP and send-health. It always carries metrics too. */
@@ -139,13 +148,36 @@ export function primaryTierName(tiers: readonly ResolvedTier[]): string | null {
   return tiers.find((t) => t.destination.type === 'nr')?.name ?? null;
 }
 
-export function summarizeTiers(tiers: readonly ResolvedTier[]): readonly TierSummary[] {
+/** The `collectorHost` an `nr` tier sends with: its own, else the top-level one. */
+export function effectiveCollectorHost(
+  destination: Extract<TierDestination, { type: 'nr' }>,
+  topLevelCollectorHost: string | null | undefined,
+): string | null {
+  return destination.collectorHost ?? topLevelCollectorHost ?? null;
+}
+
+function tierRegion(
+  destination: Extract<TierDestination, { type: 'nr' }>,
+  topLevelCollectorHost: string | null | undefined,
+): string {
+  const host = effectiveCollectorHost(destination, topLevelCollectorHost);
+  if (host !== null && (host.includes('.') || host.includes(':'))) return host;
+  return resolveRegion(destination.licenseKey, host);
+}
+
+export function summarizeTiers(
+  tiers: readonly ResolvedTier[],
+  topLevelCollectorHost?: string | null,
+): readonly TierSummary[] {
   const primaryName = primaryTierName(tiers);
   return tiers.map((t) => ({
     name: t.name,
     type: t.destination.type,
     ...(t.destination.type === 'nr'
-      ? t.destination.accountId !== undefined && { accountId: t.destination.accountId }
+      ? {
+          ...(t.destination.accountId !== undefined && { accountId: t.destination.accountId }),
+          region: tierRegion(t.destination, topLevelCollectorHost),
+        }
       : { path: t.destination.path }),
     primary: t.name === primaryName,
     metrics: carriesMetrics(t, primaryName),
@@ -224,16 +256,36 @@ function validateDestination(
       licenseKey = raw.licenseKey;
     }
     // Optional: the license key selects the account, so the ID is for display only.
-    if (raw.accountId === undefined) return { type: 'nr', licenseKey };
-    if (typeof raw.accountId !== 'string' || !/^\d{1,12}$/.test(raw.accountId)) {
+    if (
+      raw.accountId !== undefined &&
+      (typeof raw.accountId !== 'string' || !/^\d{1,12}$/.test(raw.accountId))
+    ) {
       throw new Error(
         `Tier "${tierName}" destination.accountId must be 1–12 decimal digits (as a JSON string).`,
       );
     }
-    return { type: 'nr', licenseKey, accountId: raw.accountId };
+    // Optional: a free string like the top-level `collectorHost` (a region keyword or a host).
+    if (
+      raw.collectorHost !== undefined &&
+      (typeof raw.collectorHost !== 'string' || raw.collectorHost.trim() === '')
+    ) {
+      throw new Error(`Tier "${tierName}" destination.collectorHost must be a non-empty string.`);
+    }
+    return {
+      type: 'nr',
+      licenseKey,
+      ...(raw.accountId !== undefined && { accountId: raw.accountId }),
+      ...(raw.collectorHost !== undefined && { collectorHost: raw.collectorHost.trim() }),
+    };
   }
 
   if (raw.type === 'local') {
+    if (raw.collectorHost !== undefined) {
+      throw new Error(
+        `Tier "${tierName}" sets collectorHost on a destination.type='local' tier. ` +
+          "Only an 'nr' tier sends to a New Relic region.",
+      );
+    }
     if (typeof raw.path !== 'string' || raw.path.trim() === '') {
       throw new Error(`Tier "${tierName}" destination.type='local' requires a non-empty path.`);
     }
