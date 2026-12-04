@@ -16,6 +16,8 @@ import {
   readFileSync,
 } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -1915,6 +1917,73 @@ describe('stdio integration', () => {
       expect(savedCalls(storage, 'guessed-session')).toBe(1);
       expect(savedCalls(storage, 'corrected-session') ?? 0).toBe(0);
     }, 30000);
+
+    describe('forwarding to a homelab server', () => {
+      const servers: Server[] = [];
+      afterEach(async () => {
+        for (const server of servers.splice(0)) await new Promise((r) => server.close(r));
+      });
+      // The calls a homelab server receives, counted by the session it files them under.
+      const startHomelab = async () => {
+        const forwarded: Record<string, number> = {};
+        const server = createServer((req, res) => {
+          let body = '';
+          req.on('data', (chunk) => (body += chunk));
+          req.on('end', () => {
+            const { sessionId, records } = JSON.parse(body) as {
+              sessionId: string;
+              records: unknown[];
+            };
+            forwarded[sessionId] = (forwarded[sessionId] ?? 0) + records.length;
+            res.writeHead(204).end();
+          });
+        });
+        servers.push(server);
+        await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+        const { port } = server.address() as AddressInfo;
+        const env = {
+          NEW_RELIC_AI_HOMELAB_URL: `http://127.0.0.1:${port}`,
+          NEW_RELIC_AI_HOMELAB_TOKEN: 'homelab-token',
+        };
+        return { env, forwarded };
+      };
+      const adopt = async (storage: string, id: string) => {
+        writeFileSync(resolve(storage, 'session-by-ppid', `${process.pid}.txt`), id);
+        await waitFor(() => existsSync(resolve(storage, `active-${id}.pid`)));
+      };
+
+      it('forwards the calls it drained while pending under the session it adopts', async () => {
+        const storage = makeStorage();
+        const homelab = await startHomelab();
+        const client = await startEngine(storage, undefined, homelab.env);
+        await drainCalls(storage, 'own-real-session', 2);
+        // A call that names no session waits for an engine that owns one.
+        for (const mode of ['pre', 'post']) {
+          const call = { mode, tool: 'Read', timestamp: Date.now(), toolUseId: 'toolu_x' };
+          appendToHookBuffer(resolve(storage, 'buffer-unknown.jsonl'), JSON.stringify(call) + '\n');
+        }
+        await adopt(storage, 'own-real-session');
+        await waitFor(() => !existsSync(resolve(storage, 'buffer-unknown.jsonl')));
+        await client.close();
+
+        expect(homelab.forwarded).toEqual({ 'own-real-session': 3 });
+      }, 30000);
+
+      it('forwards each call under its own session when a correction replaces a cwd guess', async () => {
+        const storage = makeStorage();
+        const cwd = makeCwd();
+        const homelab = await startHomelab();
+        const client = await startEngine(storage, cwd, homelab.env);
+        await drainCalls(storage, 'guessed-session', 2);
+        guessFromCwd(storage, cwd);
+        await waitFor(() => existsSync(resolve(storage, 'active-guessed-session.pid')));
+        await adopt(storage, 'corrected-session');
+        await drainCalls(storage, 'corrected-session', 1);
+        await client.close();
+
+        expect(homelab.forwarded).toEqual({ 'guessed-session': 2, 'corrected-session': 1 });
+      }, 30000);
+    });
 
     // Writes token events until `adopted` holds, so the store swap's final drain reaches some.
     const writeTokensUntil = async (
