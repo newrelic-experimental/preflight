@@ -273,7 +273,10 @@ function passEscaped(level, c) {
   return pass(level, c);
 }
 function skipQuiet(level, text, from, to) {
-  const end = Math.min(skipPlain(text, from), to);
+  let end = from;
+  for (let c = text.charCodeAt(end); end < to && (c >= 128 || SPECIAL[c] !== 1); ) {
+    c = text.charCodeAt(++end);
+  }
   if (end === from || text.charCodeAt(from) === HASH) return from;
   for (let l = level; l !== void 0; l = l.inner) {
     if (l.escaped || l.dollar) return from;

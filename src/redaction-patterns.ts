@@ -343,7 +343,10 @@ function passEscaped(level: Level, c: number): number {
 
 // A run of characters that no level treats as special changes only what each level saw last.
 function skipQuiet(level: Level, text: string, from: number, to: number): number {
-  const end = Math.min(skipPlain(text, from), to);
+  let end = from;
+  for (let c = text.charCodeAt(end); end < to && (c >= 128 || SPECIAL[c] !== 1);) {
+    c = text.charCodeAt(++end);
+  }
   if (end === from || text.charCodeAt(from) === HASH) return from;
   for (let l: Level | undefined = level; l !== undefined; l = l.inner) {
     if (l.escaped || l.dollar) return from;
