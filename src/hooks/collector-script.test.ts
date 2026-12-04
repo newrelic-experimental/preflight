@@ -1604,7 +1604,7 @@ describe('collector-script', () => {
         env: 'export API_TOKEN="a b"',
       };
       const redacted = {
-        steps: [{ run: '\x1b[32mcurl [REDACTED] x' }, 'curl -"[REDACTED] y'],
+        steps: [{ run: '\x1b[32mcurl [REDACTED] x' }, 'curl -"u" [REDACTED] y'],
         'mysql [REDACTED]': 1,
         env: 'export API_[REDACTED]',
       };
