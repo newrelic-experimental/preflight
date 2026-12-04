@@ -99,9 +99,7 @@ export interface LocalSessionRollup {
   modelBreakdown: Map<string, ModelBreakdownTally>;
   /**
    * Every API call this rollup saw, keyed by its id; the cost and token
-   * fields of `toSummaries()` are computed from it. The session file may
-   * hold calls another writer saw: `SessionStore.saveSession` merges the two
-   * ledgers as a union, so this rollup only has to carry its own.
+   * fields of `toSummaries()` are computed from it.
    */
   ledger: UsageLedger;
   selfReportCount: number;
