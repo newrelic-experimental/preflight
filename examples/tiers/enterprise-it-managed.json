@@ -1,0 +1,44 @@
+{
+  "mode": "both",
+  "licenseKeyCommand": ["/usr/local/libexec/nr-preflight-key-personal"],
+  "accountId": "1111111",
+  "teamId": "platform",
+  "orgId": "example-org",
+  "tiers": [
+    {
+      "name": "default",
+      "destination": {
+        "type": "nr",
+        "licenseKeyCommand": ["/usr/local/libexec/nr-preflight-key-personal"],
+        "accountId": "1111111"
+      },
+      "eventTypes": ["*"],
+      "metrics": true
+    },
+    {
+      "name": "team",
+      "destination": {
+        "type": "nr",
+        "licenseKeyCommand": ["/usr/local/libexec/nr-preflight-key-team"],
+        "accountId": "2222222"
+      },
+      "eventTypes": [
+        "AiCodingTask",
+        "AiTurnCost",
+        "AiSkillRunSummary",
+        "AiSubagentTurn",
+        "AiRetryAlert",
+        "AiBudgetWarning"
+      ],
+      "metrics": true
+    },
+    {
+      "name": "org-archive",
+      "destination": {
+        "type": "local",
+        "path": "/var/preflight/org-archive"
+      },
+      "eventTypes": ["AiCodingTask", "AiTurnCost", "AiBudgetWarning"]
+    }
+  ]
+}

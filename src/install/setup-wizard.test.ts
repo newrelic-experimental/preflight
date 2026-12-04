@@ -88,6 +88,16 @@ function isRetentionPrompt(prompt: unknown): boolean {
   return String(prompt).includes('Retention policy');
 }
 
+// The tier questions sit between the last settings question and the config write.
+// The positional answer lists predate them, so they take no slot: each is answered
+// with Enter (no tier) unless a test queues answers in `tierAnswers`.
+const TIER_PROMPT =
+  /^(Add another tier|Tier |Which events does this tier|Event types, separated|Send this tier|Where does this tier)/;
+function isTierPrompt(prompt: unknown): boolean {
+  return TIER_PROMPT.test(String(prompt));
+}
+let tierAnswers: string[] = [];
+
 // Typed handles to the mocked module functions.
 const mockedKeyValidator = {
   validateLicenseKey: keyValidator.validateLicenseKey as jest.MockedFunction<
@@ -119,7 +129,10 @@ const mockedPrompts = promptsMod as unknown as { createWizardPrompts: jest.Mock 
  * its 1-based position.
  */
 function scriptedPrompts(rl: { question: jest.Mock }): WizardPrompts {
-  const next = async (message: string) => String((await rl.question(message)) ?? '').trim();
+  const next = async (message: string) =>
+    isTierPrompt(message)
+      ? (tierAnswers.shift() ?? '')
+      : String((await rl.question(message)) ?? '').trim();
   const text: WizardPrompts['text'] = async (q) =>
     (await next(q.message)) || (q.defaultValue ?? '');
   return {
@@ -577,6 +590,122 @@ describe('setup-wizard idempotency and env-detection', () => {
     expect(written.otlpEndpoint).toBe('https://otlp.example.com');
     expect(written.retainSessionsDays).toBe(90);
     expect(written.accountId).toBe('12345');
+  });
+
+  describe('adding a tier', () => {
+    const CLOUD_ANSWERS = ['cloud', '', '', '', '', '', '', '', '', '', 'n'];
+
+    afterEach(() => {
+      tierAnswers = [];
+    });
+
+    function writtenConfig(): Record<string, unknown> {
+      return JSON.parse(mockedFs.writeFileSync.mock.calls[0][1] as string) as Record<
+        string,
+        unknown
+      >;
+    }
+
+    beforeEach(() => {
+      mockedFs.readFileSync.mockReturnValue(
+        JSON.stringify({ accountId: '12345', licenseKey: 'NRLIC-existing', developer: 'alice' }),
+      );
+    });
+
+    it('merges a tier with a key command after the existing account, keeping that account as the default tier', async () => {
+      tierAnswers = [
+        'y',
+        'team',
+        'nr',
+        '2222222',
+        '/usr/local/libexec/team-key',
+        'safe',
+        'y',
+        'last',
+      ];
+      sequenceAnswers(...CLOUD_ANSWERS);
+
+      await runSetupWizard();
+
+      const written = writtenConfig();
+      const tiers = written.tiers as Record<string, unknown>[];
+      expect(tiers.map((t) => t.name)).toEqual(['default', 'team']);
+      expect(tiers[0]).toMatchObject({ eventTypes: ['*'], metrics: true });
+      expect(tiers[1]).toMatchObject({
+        destination: {
+          type: 'nr',
+          accountId: '2222222',
+          licenseKeyCommand: ['/usr/local/libexec/team-key'],
+        },
+        metrics: true,
+      });
+      expect(JSON.stringify(tiers[1])).not.toContain('licenseKey"');
+      expect(tiers[1].eventTypes).toContain('AiCodingTask');
+      expect(tiers[1].eventTypes).not.toContain('AiToolCall');
+      expect(written.mode).toBe('cloud');
+    });
+
+    it('puts the tier first when asked, making it the primary tier', async () => {
+      tierAnswers = ['y', 'org', 'nr', '', '/usr/local/libexec/org-key', 'all', 'n', 'first'];
+      sequenceAnswers(...CLOUD_ANSWERS);
+
+      await runSetupWizard();
+
+      const tiers = writtenConfig().tiers as Record<string, unknown>[];
+      expect(tiers.map((t) => t.name)).toEqual(['org', 'default']);
+      expect(tiers[0].eventTypes).toEqual(['*']);
+      expect(tiers[0].metrics).toBeUndefined();
+    });
+
+    it('adds a local directory tier', async () => {
+      tierAnswers = ['y', 'archive', 'local', '/var/preflight/archive', 'safe', 'last'];
+      sequenceAnswers(...CLOUD_ANSWERS);
+
+      await runSetupWizard();
+
+      const tiers = writtenConfig().tiers as { name: string; destination: unknown }[];
+      expect(tiers[1]).toMatchObject({
+        name: 'archive',
+        destination: { type: 'local', path: '/var/preflight/archive' },
+      });
+    });
+
+    it('writes no tiers array when the user declines', async () => {
+      sequenceAnswers(...CLOUD_ANSWERS);
+
+      await runSetupWizard();
+
+      expect(writtenConfig().tiers).toBeUndefined();
+    });
+
+    it('does not ask about a tier in local mode', async () => {
+      tierAnswers = ['y', 'team'];
+      sequenceAnswers('local', '', '', '', '', '', '', '', 'n');
+
+      await runSetupWizard();
+
+      expect(tierAnswers).toEqual(['y', 'team']);
+      expect(writtenConfig().tiers).toBeUndefined();
+    });
+
+    it('leaves the config unchanged and says so when the tier would fail to load', async () => {
+      tierAnswers = [
+        'y',
+        'team',
+        'nr',
+        '',
+        '/usr/local/libexec/team-key',
+        'custom',
+        'NotAnEventType',
+      ];
+      sequenceAnswers(...CLOUD_ANSWERS);
+
+      await runSetupWizard();
+
+      expect(writtenConfig().tiers).toBeUndefined();
+      const output = stdoutSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('');
+      expect(output).toContain('Tier not added');
+    });
   });
 
   it('$USER env var auto-populates the developer name when existing config lacks one', async () => {
