@@ -173,6 +173,12 @@ export interface McpServerConfig {
    * See docs/ADVANCED.md § allowHeadlessInstall.
    */
   readonly allowHeadlessInstall: boolean;
+  /**
+   * `usageReports` from config.json. `false` turns usage reports off; `true` is
+   * ignored, since only the person's own yes turns them on. See
+   * src/usage-reports/resolve.ts for the full order.
+   */
+  readonly usageReports?: boolean;
   /** Source of the resolved companionMode value (env, config file, detected, or default). */
   readonly companionModeSource: CompanionModeSource;
   readonly redactionPatterns: readonly RegExp[];
@@ -341,6 +347,7 @@ export const ConfigFileSchema = z
     experimentalArtifacts: z.boolean().optional(),
     companionMode: z.boolean().optional(),
     allowHeadlessInstall: z.boolean().optional(),
+    usageReports: z.boolean().optional(),
     storagePath: z.string().optional(),
     hookBufferPath: z.string().optional(),
     harvestEventsMs: z.number().optional(),
@@ -535,7 +542,7 @@ function inferProjectId(): string | null {
   return projectIdFromRemote(getGitRemoteUrl());
 }
 
-function parseEnvBool(raw: string | undefined): boolean | undefined {
+export function parseEnvBool(raw: string | undefined): boolean | undefined {
   const val = raw?.trim().toLowerCase();
   if (val === 'true' || val === '1' || val === 'yes' || val === 'y' || val === 'on') return true;
   if (val === 'false' || val === '0' || val === 'no' || val === 'n' || val === 'off') return false;
@@ -1313,6 +1320,8 @@ export function loadMcpConfig(
           'NEW_RELIC_AI_ALLOW_HEADLESS_INSTALL',
           typeof file.allowHeadlessInstall === 'boolean' ? file.allowHeadlessInstall : false,
         ),
+
+    ...(typeof file.usageReports === 'boolean' && { usageReports: file.usageReports }),
 
     redactionPatterns: DEFAULT_REDACTION_PATTERNS,
 

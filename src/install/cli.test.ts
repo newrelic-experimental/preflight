@@ -2891,6 +2891,11 @@ describe('preflight validate', () => {
 
 describe('preflight setup', () => {
   let output: string[];
+  const ttyBefore = { stdin: process.stdin.isTTY, stdout: process.stdout.isTTY };
+  const setTty = (value: boolean | undefined): void => {
+    Object.defineProperty(process.stdin, 'isTTY', { value, configurable: true });
+    Object.defineProperty(process.stdout, 'isTTY', { value, configurable: true });
+  };
 
   beforeEach(() => {
     output = [];
@@ -2899,11 +2904,22 @@ describe('preflight setup', () => {
       return true;
     });
     jest.clearAllMocks();
+    setTty(true);
   });
 
   afterEach(() => {
     process.exitCode = undefined;
     jest.restoreAllMocks();
+    Object.defineProperty(process.stdin, 'isTTY', { value: ttyBefore.stdin, configurable: true });
+    Object.defineProperty(process.stdout, 'isTTY', { value: ttyBefore.stdout, configurable: true });
+  });
+
+  it('exits with a message instead of running the wizard without a terminal', async () => {
+    setTty(undefined);
+    await runInstallCli(['setup']);
+    expect(output.join('')).toContain('`preflight setup` needs a terminal');
+    expect(mockedSetupWizard.runSetupWizard).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(1);
   });
 
   it('prints "Setup failed" and sets exitCode 1 when the wizard rejects', async () => {

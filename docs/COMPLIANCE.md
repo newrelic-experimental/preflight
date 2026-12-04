@@ -13,7 +13,7 @@ This page does not constitute legal advice.
 
 ## Data handling chain
 
-Preflight runs on the developer's machine. It records tool calls from the AI coding assistant to local storage. In `mode: "local"` the chain stops there. In `mode: "cloud"` or `"both"` it also sends events, metrics and audit log entries to New Relic.
+Preflight runs on the developer's machine. It records tool calls from the AI coding assistant to local storage. In `mode: "local"` the chain stops there. In `mode: "cloud"` or `"both"` it also sends events, metrics and audit log entries to New Relic. Opt-in usage reports are a separate path to the Preflight team, in every mode; see [PRIVACY.md § Usage Reports](../PRIVACY.md#usage-reports-opt-in).
 
 ```text
 +---------------------------+
@@ -30,7 +30,7 @@ Preflight runs on the developer's machine. It records tool calls from the AI cod
 |   buffers, sessions,      |
 |   audit log               |
 +-------------+-------------+
-              |  mode "local": nothing leaves the machine
+              |  mode "local": nothing sent to New Relic
               |  mode "cloud" / "both": HTTPS, gzip
               |  controls: redaction, highSecurity, recordContent off,
               |            field opt-outs, region choice, tier routing
@@ -64,7 +64,7 @@ For how long local data is kept and how to shorten it, see [ADVANCED.md § Data 
 
 ### Hop 2: Preflight to New Relic ingest APIs
 
-This hop exists only in `mode: "cloud"` or `"both"`. In `mode: "local"` Preflight does not construct its New Relic transport at all (`src/index.ts`), so nothing is sent. See [PRIVACY.md § `mode: 'local'`](../PRIVACY.md#mode-local--no-data-leaves-the-machine).
+This hop exists only in `mode: "cloud"` or `"both"`. In `mode: "local"` Preflight does not construct its New Relic transport at all (`src/index.ts`), so nothing is sent to New Relic ingest. See [PRIVACY.md § `mode: 'local'`](../PRIVACY.md#mode-local--no-telemetry-to-your-new-relic-account).
 
 - Preflight sends events to the Events API, metrics to the Metric API, and audit records to the Logs API. Every endpoint URL is built with `https://`, including a custom `collectorHost` (`src/core/transport/http-client.ts`). Audit records become log entries in `src/transport/log-ingest.ts`.
 - Payloads are gzip-compressed before sending (`src/core/transport/http-client.ts`).
