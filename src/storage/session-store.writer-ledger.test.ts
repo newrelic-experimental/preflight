@@ -9,6 +9,7 @@ import {
   SessionStore,
   costFieldsOfLedger,
   deserializeFullSessionSummary,
+  mergeSummaries,
   type FullSessionSummary,
 } from './session-store.js';
 import { WRITERS_DIR } from './session-writers.js';
@@ -16,6 +17,7 @@ import { WRITERS_DIR } from './session-writers.js';
 const SID = 'ledger-shared-1';
 const START = Date.parse('2026-03-01T10:00:00Z');
 const DAY = localDateKey(START);
+const DAY_MS = 86_400_000;
 
 let storagePath: string;
 let store: SessionStore;
@@ -75,6 +77,28 @@ function share(
   };
 }
 
+function preLedger(tools: readonly string[], usd: number, start = START): FullSessionSummary {
+  return {
+    ...share(tools, [], start),
+    estimatedCostUsd: usd,
+    costByDayUsd: { [DAY]: usd },
+    tokensInput: 100 * usd,
+    usageLedger: undefined,
+  };
+}
+
+function writeIndex(s: FullSessionSummary): void {
+  const dir = join(storagePath, 'sessions');
+  mkdirSync(dir, { recursive: true });
+  const name = `${localDateKey(s.startTime)}_${s.sessionId}.json`;
+  writeFileSync(join(dir, name), JSON.stringify(s, null, 2));
+}
+
+function saveAsOlderBuild(s: FullSessionSummary): void {
+  const existing = store.loadSession(SID);
+  writeIndex(existing ? mergeSummaries(existing, s) : s);
+}
+
 const totals = (s: FullSessionSummary | null) => ({
   calls: s?.toolCallCount,
   usd: s?.estimatedCostUsd,
@@ -101,6 +125,26 @@ describe('writer files that carry usage ledgers', () => {
     });
   });
 
+  it('keep a file an older build saved without a timeline or a ledger under the sum', () => {
+    writeIndex(share(['t1'], [call('msg_1', 1)]));
+    writeIndex(preLedger([], 0.5, START + DAY_MS));
+
+    expect(store.loadSession(SID)?.estimatedCostUsd).toBe(1);
+  });
+
+  it('add three split files, a pre-ledger one between two with ledgers', () => {
+    const third = START + 2 * DAY_MS;
+    writeIndex(share(['t1'], [call('msg_1', 1)]));
+    writeIndex(preLedger(['t2'], 0.5, START + DAY_MS));
+    const olderBuildSaveOnPreLedger = mergeSummaries(
+      preLedger(['p3'], 1, third),
+      share(['t3'], [call('msg_2', 2, { ts: third + 5000 })], third),
+    );
+    writeIndex(olderBuildSaveOnPreLedger);
+
+    expect(store.loadSession(SID)?.estimatedCostUsd).toBe(4.5);
+  });
+
   it('retire one writer estimate with another writer report that replays history', () => {
     store.writer('engine').save({
       summary: share(['t1'], [call('est:a:1', 1, { provisional: true, replaces: false })]),
@@ -117,7 +161,7 @@ describe('writer files that carry usage ledgers', () => {
   it('count a call once when a rollup saves the index on top of a writer that holds it', () => {
     const writer = store.writer('engine');
     writer.save({ summary: share(['t1'], [call('msg_1', 1), call('msg_2', 2)]), retracted: false });
-    store.saveSession(share(['t2'], [call('msg_2', 2), call('msg_3', 4)]));
+    saveAsOlderBuild(share(['t2'], [call('msg_2', 2), call('msg_3', 4)]));
     expect(store.loadSession(SID)?.estimatedCostUsd).toBe(7);
 
     // The next writer save captures that index; the capture keeps its ledger.
@@ -134,7 +178,7 @@ describe('writer files that carry usage ledgers', () => {
   });
 
   it('count a writer file saved without a ledger once beside an index saved on top of it', () => {
-    store.saveSession(share(['p0'], [call('msg_0', 0.25)]));
+    saveAsOlderBuild(share(['p0'], [call('msg_0', 0.25)]));
     const dir = join(storagePath, 'sessions', WRITERS_DIR, SID);
     mkdirSync(dir, { recursive: true });
     const plain = { ...share(['w1'], []), estimatedCostUsd: 0.5, tokensInput: 500 };
@@ -147,7 +191,7 @@ describe('writer files that carry usage ledgers', () => {
       }),
     );
     // The index saved on top of that file holds its spend in the ledger's base.
-    store.saveSession(share(['r1'], [call('msg_1', 1, { ts: START + 5000 })]));
+    saveAsOlderBuild(share(['r1'], [call('msg_1', 1, { ts: START + 5000 })]));
     store.writer('engine').save({ summary: share(['e1'], [call('msg_2', 2)]), retracted: false });
 
     expect(store.loadSession(SID)?.estimatedCostUsd).toBeCloseTo(3.75, 12);
@@ -155,14 +199,7 @@ describe('writer files that carry usage ledgers', () => {
   });
 
   it('add an index an older build saved without a ledger', () => {
-    const older = share(['p1', 'p2'], []);
-    store.saveSession({
-      ...older,
-      estimatedCostUsd: 0.5,
-      costByDayUsd: { [DAY]: 0.5 },
-      tokensInput: 50,
-      usageLedger: undefined,
-    });
+    saveAsOlderBuild(preLedger(['p1', 'p2'], 0.5));
     store.writer('engine').save({
       summary: share(['a1'], [call('msg_1', 1, { ts: START + 5000 })], START + 5000),
       retracted: false,
@@ -178,32 +215,25 @@ describe('writer files that carry usage ledgers', () => {
 });
 
 describe('merging new calls into a file an older build saved without a ledger', () => {
-  /** $0.50, all of it on DAY, last saved at START + 1000. */
-  const older = (): FullSessionSummary => ({
-    ...share(['p1'], []),
-    estimatedCostUsd: 0.5,
-    costByDayUsd: { [DAY]: 0.5 },
-    tokensInput: 50,
-    usageLedger: undefined,
-  });
+  const older = (): FullSessionSummary => preLedger(['p1'], 0.5);
 
   it('treats a call before its last save, on a day it spent on, as possibly in it', () => {
-    store.saveSession(older());
-    store.saveSession(share(['p1'], [call('msg_1', 0.2, { ts: START + 500 })]));
+    saveAsOlderBuild(older());
+    saveAsOlderBuild(share(['p1'], [call('msg_1', 0.2, { ts: START + 500 })]));
 
     expect(store.loadSession(SID)?.estimatedCostUsd).toBeCloseTo(0.5, 12);
   });
 
   it('adds a call on a day it spent nothing on', () => {
-    store.saveSession(older());
-    store.saveSession(share(['p1'], [call('msg_1', 0.2, { ts: START + 500, day: '2026-02-27' })]));
+    saveAsOlderBuild(older());
+    saveAsOlderBuild(share(['p1'], [call('msg_1', 0.2, { ts: START + 500, day: '2026-02-27' })]));
 
     expect(store.loadSession(SID)?.estimatedCostUsd).toBeCloseTo(0.7, 12);
   });
 
   it('adds a call recorded late when all its spend is in its day buckets', () => {
-    store.saveSession(older());
-    store.saveSession(share(['p1'], [call('msg_late', 1, { ts: START - 100, day: null })]));
+    saveAsOlderBuild(older());
+    saveAsOlderBuild(share(['p1'], [call('msg_late', 1, { ts: START - 100, day: null })]));
 
     expect(store.loadSession(SID)?.estimatedCostUsd).toBeCloseTo(1.5, 12);
   });
