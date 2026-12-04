@@ -6,7 +6,6 @@ import { join } from 'node:path';
 
 import type { TokenUsage } from '../core/index.js';
 import { createApiHandler } from '../dashboard/routes/api-handler.js';
-import { localDateKey } from '../lib/date.js';
 import { SessionStore, type FullSessionSummary } from '../storage/session-store.js';
 import type { SessionWriter } from '../storage/session-writers.js';
 import {
@@ -308,7 +307,7 @@ describe('LocalSessionAggregator byte estimates for Cursor and Windsurf', () => 
       toolSelectionScorer: new ToolSelectionScorer(),
     });
     const { usageLedger: _ledger, ...preLedger } = rollup as unknown as FullSessionSummary;
-    const costByDayUsd = { [localDateKey(t0)]: exact.costUsd };
+    const costByDayUsd = { [new Date(t0).toISOString().slice(0, 10)]: exact.costUsd };
     const summary: FullSessionSummary = {
       ...preLedger,
       estimatedCostUsd: exact.costUsd,
