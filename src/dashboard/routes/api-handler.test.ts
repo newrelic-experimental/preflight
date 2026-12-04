@@ -9402,7 +9402,7 @@ describe('api-handler GET /api/git-efficiency', () => {
       };
 
       expect(await prCounts()).toEqual({ created: 3, merged: 2 });
-      store.saveSession(makeSummary({ sessionId, startTime: t0, timeline: calls }));
+      saveAsWriter(store, makeSummary({ sessionId, startTime: t0, timeline: calls }));
       expect(await prCounts()).toEqual({ created: 3, merged: 2 });
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
@@ -9424,7 +9424,8 @@ describe('api-handler GET /api/git-efficiency', () => {
         cwd: dir,
       };
       reporter.recordToolCall({ id: call.toolUseId, sessionId, ...call });
-      store.saveSession(
+      saveAsWriter(
+        store,
         makeSummary({
           sessionId,
           startTime: call.timestamp,
