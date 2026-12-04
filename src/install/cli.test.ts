@@ -826,6 +826,93 @@ describe('platform transition matrix', () => {
     expect(written?.platformTarget).toBe('wsl-linux-cc');
   });
 
+  describe('--tier-file', () => {
+    const tier = {
+      name: 'nr-it',
+      destination: { type: 'nr', licenseKeyCommand: ['/usr/local/libexec/nr-preflight-key'] },
+      eventTypes: ['*'],
+    };
+
+    function serveFiles(config: Record<string, unknown>, tierJson: string): void {
+      mFs.readFileSync.mockImplementation((path: unknown) =>
+        String(path).endsWith('tier.json') ? tierJson : JSON.stringify(config),
+      );
+    }
+
+    it('adds the tier and keeps the existing key as a default tier', async () => {
+      serveFiles({ licenseKey: 'own-key', accountId: '999', mode: 'cloud' }, JSON.stringify(tier));
+
+      await runInstallCli(['install', '--tier-file', '/tmp/tier.json']);
+
+      const written = findConfigWrite(mFs);
+      expect((written?.tiers as Array<{ name: string }>).map((t) => t.name)).toEqual([
+        'default',
+        'nr-it',
+      ]);
+      expect(written?.licenseKey).toBe('own-key');
+    });
+
+    it('puts the tier first with --tier-position first', async () => {
+      serveFiles({ licenseKey: 'own-key', mode: 'both' }, JSON.stringify(tier));
+
+      await runInstallCli(['install', '--tier-file', '/tmp/tier.json', '--tier-position', 'first']);
+
+      const names = (findConfigWrite(mFs)?.tiers as Array<{ name: string }>).map((t) => t.name);
+      expect(names).toEqual(['nr-it', 'default']);
+    });
+
+    it('writes nothing when the tier file is not valid JSON', async () => {
+      serveFiles({}, '{not json');
+
+      await expect(runInstallCli(['install', '--tier-file', '/tmp/tier.json'])).rejects.toThrow(
+        'process.exit(1)',
+      );
+
+      expect(mFs.writeFileSync).not.toHaveBeenCalled();
+    });
+
+    it('writes no hooks or config when the tier has no destination', async () => {
+      serveFiles({}, JSON.stringify({ name: 'x', eventTypes: ['*'] }));
+
+      await expect(runInstallCli(['install', '--tier-file', '/tmp/tier.json'])).rejects.toThrow();
+
+      expect(mFs.writeFileSync).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['an nr tier with no key', { name: 't', destination: { type: 'nr' }, eventTypes: ['*'] }],
+      [
+        'an unknown event type',
+        { name: 't', destination: { type: 'nr', licenseKey: 'k' }, eventTypes: ['NotAType'] },
+      ],
+      [
+        'metrics on a local tier',
+        {
+          name: 't',
+          destination: { type: 'local', path: '/tmp/x' },
+          eventTypes: ['*'],
+          metrics: true,
+        },
+      ],
+      [
+        'the name of the carried default tier',
+        { name: 'default', destination: { type: 'nr', licenseKey: 'k' }, eventTypes: ['*'] },
+      ],
+    ])('writes no hooks or config for %s', async (_label, bad) => {
+      serveFiles({ licenseKey: 'own-key', mode: 'cloud' }, JSON.stringify(bad));
+
+      await expect(runInstallCli(['install', '--tier-file', '/tmp/tier.json'])).rejects.toThrow();
+
+      expect(mFs.writeFileSync).not.toHaveBeenCalled();
+    });
+
+    it('rejects --tier-position without --tier-file', async () => {
+      await expect(runInstallCli(['install', '--tier-position', 'last'])).rejects.toThrow(
+        'process.exit(1)',
+      );
+    });
+  });
+
   it('bare WSL install with savedPlatform wsl-linux-cc re-persists wsl-linux-cc', async () => {
     mFs.readFileSync.mockReturnValue(JSON.stringify({ platformTarget: 'wsl-linux-cc' }));
 
