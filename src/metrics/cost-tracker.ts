@@ -26,6 +26,7 @@ import {
   ZERO_TOTALS,
   dayOf,
   encodeUsageLedger,
+  estimatedUsage,
   foldUsage,
   isZeroTotals,
   retireMark,
@@ -519,16 +520,8 @@ export class CostTracker implements Resettable {
     model: string,
     atMs: number = Date.now(),
   ): CostBreakdown {
-    const inputTokens = Math.round(inputChars / 4);
-    const outputTokens = Math.round(outputChars / 4);
-    const usage: TokenUsage = {
-      inputTokens,
-      outputTokens,
-      thinkingTokens: 0,
-      cacheReadTokens: 0,
-      cacheCreationTokens: 0,
-      totalTokens: inputTokens + outputTokens,
-    };
+    const usage = estimatedUsage(inputChars, outputChars);
+    const { inputTokens, outputTokens } = usage;
     const { breakdown, pricing } = this.price(usage, model);
     const nowMs = Date.now();
     // Stamped at the tool call, not at when this process drained it: the
