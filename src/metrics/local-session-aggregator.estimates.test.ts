@@ -67,8 +67,13 @@ function startProcess(dir: string): Process {
         repoResolver: new StubRepoResolver(),
         toolSelectionScorer: new ToolSelectionScorer(),
       });
+      // As index.ts saves a rollup: the aggregator learns of each save it made.
       for (const summary of rollups) {
-        writer.save({ summary: summary as unknown as FullSessionSummary, retracted: false });
+        const saved = writer.save({
+          summary: summary as unknown as FullSessionSummary,
+          retracted: false,
+        });
+        if (saved.kind === 'saved') agg.markSaved(String(summary.sessionId));
       }
     },
   };
@@ -171,6 +176,36 @@ describe('LocalSessionAggregator byte estimates for Cursor and Windsurf', () => 
     expect(saved.toolCallCount).toBe(2);
     expect(saved.estimatedCostUsd).toBeCloseTo(2.25);
     expect(saved.byteEstimates?.costUsd).toBeCloseTo(2.25);
+  });
+
+  it('stops estimating at its next save once another process saved a self-report', () => {
+    const dir = storageDir();
+    const dashboard = startProcess(dir);
+    const engine = startProcess(dir);
+    dashboard.agg.recordToolCall(toolCall('cursor', 6000, t0));
+    dashboard.save();
+    engine.agg.recordTokenUsage(CONV, {
+      timestamp: t0 + 1000,
+      model: MODEL,
+      inputTokens: 2000,
+      outputTokens: 100,
+      costUsd: 3,
+      usageId: 'self-report:1',
+      selfReported: true,
+    });
+    engine.save();
+    // Drained before the dashboard's next save, so its gate is still open.
+    dashboard.agg.recordToolCall(toolCall('cursor', 6000, t0 + 2000));
+    dashboard.save();
+    dashboard.agg.recordToolCall(toolCall('cursor', 6000, t0 + 3000));
+    dashboard.agg.recordToolCall(toolCall('cursor', 6000, t0 + 4000));
+    dashboard.save();
+
+    const saved = load(dir);
+    expect(saved.toolCallCount).toBe(4);
+    expect(saved.byteEstimates?.costUsd).toBeCloseTo(3);
+    expect(saved.exactTotals?.costUsd).toBeCloseTo(3);
+    expect(saved.estimatedCostUsd).toBeCloseTo(6);
   });
 
   it('retires the estimates once another writer saves a report that replays the conversation', () => {

@@ -283,10 +283,18 @@ export class LocalSessionAggregator {
     return this.sessions.get(sessionId)?.unsaved === true;
   }
 
-  /** Records that the store wrote this session's file with what the rollup holds now. */
+  /**
+   * Records that the store wrote this session's file with what the rollup
+   * holds now. A rollup still estimating reads the saved session again, so a
+   * report another process saved ends its estimates here.
+   */
   markSaved(sessionId: string): void {
     const rollup = this.sessions.get(sessionId);
-    if (rollup) rollup.unsaved = false;
+    if (!rollup) return;
+    rollup.unsaved = false;
+    if (rollup.estimates === 'open' && this.estimator?.hasExactUsageOnFile(sessionId)) {
+      rollup.estimates = 'closed';
+    }
   }
 
   amendToolCall(record: ToolCallRecord): void {
