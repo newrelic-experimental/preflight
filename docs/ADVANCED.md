@@ -293,7 +293,7 @@ Requires `mode: "cloud"` or `mode: "both"`. Tiers fan out the cloud export path;
 | `eventTypes`                    | yes          | Non-empty. Either `["*"]` (everything) or an explicit list of known event types.                                                     |
 | `metrics`                       | no           | `nr` only. `true` sends this tier the aggregated gauges too. See [Gauges on more than one tier](#gauges-on-more-than-one-tier).      |
 
-There is no environment variable for `tiers`. Edit the config file, or add one tier with `preflight install --tier-file`.
+There is no environment variable for `tiers`. Edit the config file, add one tier with `preflight install --tier-file`, or answer the tier questions in `preflight setup`.
 
 ### Adding a tier with `preflight install`
 
