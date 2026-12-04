@@ -1831,16 +1831,18 @@ describe('stdio integration', () => {
       for (const event of lines.flat()) appendToHookBuffer(buffer, JSON.stringify(event) + '\n');
       await waitFor(() => !existsSync(buffer));
     };
+    const adopt = async (storage: string, id: string) => {
+      writeFileSync(resolve(storage, 'session-by-ppid', `${process.pid}.txt`), id);
+      await waitFor(() => existsSync(resolve(storage, `active-${id}.pid`)));
+    };
     const adoptAndStop = async (
       storage: string,
       client: { close(): Promise<void> },
       id: string,
     ) => {
-      const heartbeat = resolve(storage, `active-${id}.pid`);
-      writeFileSync(resolve(storage, 'session-by-ppid', `${process.pid}.txt`), id);
-      await waitFor(() => existsSync(heartbeat));
+      await adopt(storage, id);
       await client.close();
-      await waitFor(() => !existsSync(heartbeat));
+      await waitFor(() => !existsSync(resolve(storage, `active-${id}.pid`)));
     };
 
     it('saves a call drained for another session under that session, not its own', async () => {
@@ -1923,7 +1925,6 @@ describe('stdio integration', () => {
       afterEach(async () => {
         for (const server of servers.splice(0)) await new Promise((r) => server.close(r));
       });
-      // The calls a homelab server receives, counted by the session it files them under.
       const startHomelab = async () => {
         const forwarded: Record<string, number> = {};
         const server = createServer((req, res) => {
@@ -1947,9 +1948,12 @@ describe('stdio integration', () => {
         };
         return { env, forwarded };
       };
-      const adopt = async (storage: string, id: string) => {
-        writeFileSync(resolve(storage, 'session-by-ppid', `${process.pid}.txt`), id);
-        await waitFor(() => existsSync(resolve(storage, `active-${id}.pid`)));
+
+      const writeSessionlessCall = (storage: string) => {
+        for (const mode of ['pre', 'post']) {
+          const call = { mode, tool: 'Read', timestamp: Date.now(), toolUseId: 'toolu_x' };
+          appendToHookBuffer(resolve(storage, 'buffer-unknown.jsonl'), JSON.stringify(call) + '\n');
+        }
       };
 
       it('forwards the calls it drained while pending under the session it adopts', async () => {
@@ -1957,11 +1961,7 @@ describe('stdio integration', () => {
         const homelab = await startHomelab();
         const client = await startEngine(storage, undefined, homelab.env);
         await drainCalls(storage, 'own-real-session', 2);
-        // A call that names no session waits for an engine that owns one.
-        for (const mode of ['pre', 'post']) {
-          const call = { mode, tool: 'Read', timestamp: Date.now(), toolUseId: 'toolu_x' };
-          appendToHookBuffer(resolve(storage, 'buffer-unknown.jsonl'), JSON.stringify(call) + '\n');
-        }
+        writeSessionlessCall(storage);
         await adopt(storage, 'own-real-session');
         await waitFor(() => !existsSync(resolve(storage, 'buffer-unknown.jsonl')));
         await client.close();
