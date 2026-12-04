@@ -212,42 +212,56 @@ var NO_WORD_END = MAX_DEPTH + 1;
 var ESCAPED_IN_DOUBLE = charTable('"\\$`');
 var ESCAPED_IN_ANSI = charTable(`"'\\`);
 var HIDDEN = 91;
-function feed(level, c) {
-  const previous = level.previous;
-  level.previous = c;
-  if (level.escaped) {
-    level.previous = BACKSLASH;
-    level.escaped = false;
-    return level.quote === "none" ? pass(level, c) : passEscaped(level, c);
-  }
-  if (level.quote === "comment") {
-    if (c !== LF) return NO_WORD_END;
-    level.quote = "none";
-    return endWord(level);
-  }
-  if (level.quote === "single") {
-    if (c !== SINGLE_QUOTE) return pass(level, c);
-    level.quote = "none";
+function feed(top, read) {
+  let c = read;
+  for (let level = top; level !== void 0; level = level.inner) {
+    const previous = level.previous;
+    level.previous = c;
+    if (level.escaped) {
+      level.previous = BACKSLASH;
+      level.escaped = false;
+      if (level.quote === "none") continue;
+      if (c === 110) c = LF;
+      else if (c === 114) c = CR;
+      else if (c === 116) c = 9;
+      else if (c === LF && level.quote === "double") return NO_WORD_END;
+      else {
+        const escapes = level.quote === "double" ? ESCAPED_IN_DOUBLE : ESCAPED_IN_ANSI;
+        if ((c >= 128 || escapes[c] !== 1) && level.inner !== void 0)
+          feed(level.inner, BACKSLASH);
+      }
+      continue;
+    }
+    if (level.quote === "comment") {
+      if (c !== LF) return NO_WORD_END;
+      level.quote = "none";
+      return endWord(level);
+    }
+    if (level.quote === "single") {
+      if (c !== SINGLE_QUOTE) continue;
+      level.quote = "none";
+      return NO_WORD_END;
+    }
+    if (level.quote !== "none") {
+      if (c === BACKSLASH) level.escaped = true;
+      else if (c === (level.quote === "double" ? DOUBLE_QUOTE : SINGLE_QUOTE)) level.quote = "none";
+      else continue;
+      return NO_WORD_END;
+    }
+    if (level.dollar) {
+      level.dollar = false;
+      if (c === SINGLE_QUOTE) return open(level, "ansi");
+      if (level.inner !== void 0) feed(level.inner, DOLLAR);
+    }
+    if (c === DOLLAR) level.dollar = true;
+    else if (c === BACKSLASH) level.escaped = true;
+    else if (c === DOUBLE_QUOTE) open(level, "double");
+    else if (c === SINGLE_QUOTE) open(level, "single");
+    else if (c === HASH && (previous < 0 || isBlankOrOperator(previous))) level.quote = "comment";
+    else if (isBlankOrOperator(c)) return endWord(level);
+    else continue;
     return NO_WORD_END;
   }
-  if (level.quote !== "none") {
-    if (c === BACKSLASH) level.escaped = true;
-    else if (c === (level.quote === "double" ? DOUBLE_QUOTE : SINGLE_QUOTE)) level.quote = "none";
-    else return pass(level, c);
-    return NO_WORD_END;
-  }
-  if (level.dollar) {
-    level.dollar = false;
-    if (c === SINGLE_QUOTE) return open(level, "ansi");
-    pass(level, DOLLAR);
-  }
-  if (c === DOLLAR) level.dollar = true;
-  else if (c === BACKSLASH) level.escaped = true;
-  else if (c === DOUBLE_QUOTE) open(level, "double");
-  else if (c === SINGLE_QUOTE) open(level, "single");
-  else if (c === HASH && (previous < 0 || isBlankOrOperator(previous))) level.quote = "comment";
-  else if (isBlankOrOperator(c)) return endWord(level);
-  else return pass(level, c);
   return NO_WORD_END;
 }
 function open(level, quote) {
@@ -259,18 +273,6 @@ function open(level, quote) {
 function endWord(level) {
   level.inner = void 0;
   return level.depth;
-}
-function pass(level, c) {
-  return level.inner === void 0 ? NO_WORD_END : feed(level.inner, c);
-}
-function passEscaped(level, c) {
-  if (c === 110) return pass(level, LF);
-  if (c === 114) return pass(level, CR);
-  if (c === 116) return pass(level, 9);
-  if (c === LF && level.quote === "double") return NO_WORD_END;
-  const escapes = level.quote === "double" ? ESCAPED_IN_DOUBLE : ESCAPED_IN_ANSI;
-  if (c >= 128 || escapes[c] !== 1) pass(level, BACKSLASH);
-  return pass(level, c);
 }
 function skipQuiet(level, text, from, to) {
   let end = from;
@@ -288,17 +290,11 @@ function skipQuiet(level, text, from, to) {
   }
   return end;
 }
-var QUOTE_CODE = {
-  none: 0,
-  single: 1,
-  double: 2,
-  ansi: 3,
-  comment: 4
-};
+var quoteCode = (quote) => quote === "none" ? 0 : quote === "double" ? 1 : quote === "single" ? 2 : quote === "ansi" ? 3 : 4;
 function shapeOf(level, depth) {
   let shape = 0;
   for (let l = level; l !== void 0 && l.depth <= depth; l = l.inner) {
-    shape |= QUOTE_CODE[l.quote] * 4 + (l.escaped ? 2 : 0) + (l.dollar ? 1 : 0) << 5 * l.depth;
+    shape |= quoteCode(l.quote) * 4 + (l.escaped ? 2 : 0) + (l.dollar ? 1 : 0) << 5 * l.depth;
   }
   return shape;
 }

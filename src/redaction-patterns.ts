@@ -273,43 +273,59 @@ const ESCAPED_IN_ANSI = charTable(`"'\\`);
 const HIDDEN = 0x5b;
 
 /** Reads one character, and returns the depth of the outermost level whose word it ends. */
-function feed(level: Level, c: number): number {
-  const previous = level.previous;
-  level.previous = c;
-  if (level.escaped) {
-    // An escaped blank does not end the word, so a # after it starts no comment.
-    level.previous = BACKSLASH;
-    level.escaped = false;
-    return level.quote === 'none' ? pass(level, c) : passEscaped(level, c);
-  }
-  if (level.quote === 'comment') {
-    if (c !== LF) return NO_WORD_END;
-    level.quote = 'none';
-    return endWord(level);
-  }
-  if (level.quote === 'single') {
-    if (c !== SINGLE_QUOTE) return pass(level, c);
-    level.quote = 'none';
+function feed(top: Level, read: number): number {
+  let c = read;
+  for (let level: Level | undefined = top; level !== undefined; level = level.inner) {
+    const previous = level.previous;
+    level.previous = c;
+    if (level.escaped) {
+      // An escaped blank does not end the word, so a # after it starts no comment.
+      level.previous = BACKSLASH;
+      level.escaped = false;
+      if (level.quote === 'none') continue;
+      // Inside "…" a backslash escapes only " \ $ ` and a line break, and inside $'…' it escapes
+      // quotes and backslashes. JSON and $'…' write a blank as \n, \r or \t.
+      if (c === 0x6e) c = LF;
+      else if (c === 0x72) c = CR;
+      else if (c === 0x74) c = 0x09;
+      else if (c === LF && level.quote === 'double') return NO_WORD_END;
+      else {
+        const escapes = level.quote === 'double' ? ESCAPED_IN_DOUBLE : ESCAPED_IN_ANSI;
+        if ((c >= 128 || escapes[c] !== 1) && level.inner !== undefined)
+          feed(level.inner, BACKSLASH);
+      }
+      continue;
+    }
+    if (level.quote === 'comment') {
+      if (c !== LF) return NO_WORD_END;
+      level.quote = 'none';
+      return endWord(level);
+    }
+    if (level.quote === 'single') {
+      if (c !== SINGLE_QUOTE) continue;
+      level.quote = 'none';
+      return NO_WORD_END;
+    }
+    if (level.quote !== 'none') {
+      if (c === BACKSLASH) level.escaped = true;
+      else if (c === (level.quote === 'double' ? DOUBLE_QUOTE : SINGLE_QUOTE)) level.quote = 'none';
+      else continue;
+      return NO_WORD_END;
+    }
+    if (level.dollar) {
+      level.dollar = false;
+      if (c === SINGLE_QUOTE) return open(level, 'ansi');
+      if (level.inner !== undefined) feed(level.inner, DOLLAR);
+    }
+    if (c === DOLLAR) level.dollar = true;
+    else if (c === BACKSLASH) level.escaped = true;
+    else if (c === DOUBLE_QUOTE) open(level, 'double');
+    else if (c === SINGLE_QUOTE) open(level, 'single');
+    else if (c === HASH && (previous < 0 || isBlankOrOperator(previous))) level.quote = 'comment';
+    else if (isBlankOrOperator(c)) return endWord(level);
+    else continue;
     return NO_WORD_END;
   }
-  if (level.quote !== 'none') {
-    if (c === BACKSLASH) level.escaped = true;
-    else if (c === (level.quote === 'double' ? DOUBLE_QUOTE : SINGLE_QUOTE)) level.quote = 'none';
-    else return pass(level, c);
-    return NO_WORD_END;
-  }
-  if (level.dollar) {
-    level.dollar = false;
-    if (c === SINGLE_QUOTE) return open(level, 'ansi');
-    pass(level, DOLLAR);
-  }
-  if (c === DOLLAR) level.dollar = true;
-  else if (c === BACKSLASH) level.escaped = true;
-  else if (c === DOUBLE_QUOTE) open(level, 'double');
-  else if (c === SINGLE_QUOTE) open(level, 'single');
-  else if (c === HASH && (previous < 0 || isBlankOrOperator(previous))) level.quote = 'comment';
-  else if (isBlankOrOperator(c)) return endWord(level);
-  else return pass(level, c);
   return NO_WORD_END;
 }
 
@@ -323,22 +339,6 @@ function open(level: Level, quote: Quote): number {
 function endWord(level: Level): number {
   level.inner = undefined;
   return level.depth;
-}
-
-function pass(level: Level, c: number): number {
-  return level.inner === undefined ? NO_WORD_END : feed(level.inner, c);
-}
-
-// Inside "…" a backslash escapes only " \ $ ` and a line break, and inside $'…' it escapes quotes
-// and backslashes. JSON and $'…' write a blank as \n, \r or \t.
-function passEscaped(level: Level, c: number): number {
-  if (c === 0x6e) return pass(level, LF);
-  if (c === 0x72) return pass(level, CR);
-  if (c === 0x74) return pass(level, 0x09);
-  if (c === LF && level.quote === 'double') return NO_WORD_END;
-  const escapes = level.quote === 'double' ? ESCAPED_IN_DOUBLE : ESCAPED_IN_ANSI;
-  if (c >= 128 || escapes[c] !== 1) pass(level, BACKSLASH);
-  return pass(level, c);
 }
 
 // A run of characters that no level treats as special changes only what each level saw last.
@@ -359,20 +359,16 @@ function skipQuiet(level: Level, text: string, from: number, to: number): number
   return end;
 }
 
-const QUOTE_CODE: Readonly<Record<Quote, number>> = {
-  none: 0,
-  single: 1,
-  double: 2,
-  ansi: 3,
-  comment: 4,
-};
+// An object lookup here made shapeOf() a third slower.
+const quoteCode = (quote: Quote): number =>
+  quote === 'none' ? 0 : quote === 'double' ? 1 : quote === 'single' ? 2 : quote === 'ansi' ? 3 : 4;
 
 // The quote, escape and $ of each level down to `depth`, five bits a level. A missing level reads
 // as a new one.
 function shapeOf(level: Level, depth: number): number {
   let shape = 0;
   for (let l: Level | undefined = level; l !== undefined && l.depth <= depth; l = l.inner) {
-    shape |= (QUOTE_CODE[l.quote] * 4 + (l.escaped ? 2 : 0) + (l.dollar ? 1 : 0)) << (5 * l.depth);
+    shape |= (quoteCode(l.quote) * 4 + (l.escaped ? 2 : 0) + (l.dollar ? 1 : 0)) << (5 * l.depth);
   }
   return shape;
 }
