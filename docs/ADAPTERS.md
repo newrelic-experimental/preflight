@@ -75,6 +75,8 @@ Each `MCP_CLIENT === '<name>'` or `NEW_RELIC_AI_PLATFORM === '<name>'` check bel
 
 **Sizes:** each tool call records the size of its input and output, in characters of the payload text. Shell calls count the `command` and the `output`, MCP calls the `tool_input` and the `result_json`, reads the `file_path` and the `content`, and edits the `edits`. `beforeReadFile` and `afterFileEdit` have no pre event, so the post event carries the input size. An `nr_observe_report_tokens` call that the hook records as a self-report carries no output size, so a size estimate cannot count its result on top of the report.
 
+**Cost:** until a conversation's first exact token report, the dashboard estimates each of its tool calls from these sizes, at about 4 characters per token, priced at the configured `model` (default `claude-sonnet-4-6`). No engine estimates a Cursor conversation, because none resolves its session. The estimate counts tool payloads only, not prompts or replies, so it undercounts. A self-report stops new estimates and keeps the earlier ones, since it covers one response. The session file keeps the estimate in `byteEstimates`, apart from `exactTotals`.
+
 **Setup:**
 
 1. Register the Preflight MCP server for `nr_observe_*` tools: Cursor Settings → MCP → add server under a key that contains `preflight`, such as `newrelic-preflight` (no installer writes Cursor's `mcp.json`, so you register the key by hand), command `npx preflight --stdio`, env `NEW_RELIC_LICENSE_KEY`, `NEW_RELIC_ACCOUNT_ID`, `NR_AI_MODE=cloud`
@@ -112,6 +114,8 @@ Each `MCP_CLIENT === '<name>'` or `NEW_RELIC_AI_PLATFORM === '<name>'` check bel
 **Pairing:** Cascade Hooks carry no tool-use id, so the collector mints one at each `pre_*` event and hands it to the oldest open pre of the same tool at the matching `post_*` event.
 
 **Sizes:** each tool call records the size of its input and output, in characters of the payload text. Commands count the command line, edits the `edits`, MCP calls the `mcp_tool_arguments` and the `mcp_result`, and reads the file path and the file. `post_read_code` names the file but sends none of its content, so the collector stats the file and counts its whole size on disk in bytes, even when the agent read only part of it. `post_run_command` sends no command output, so a command records no output size.
+
+**Cost:** each trajectory is estimated from these sizes until its first exact token report, as for Cursor.
 
 **Setup:**
 

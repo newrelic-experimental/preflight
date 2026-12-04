@@ -1,0 +1,312 @@
+import { afterEach, describe, expect, it } from '@jest/globals';
+import { mkdtempSync, rmSync } from 'node:fs';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import type { TokenUsage } from '../core/index.js';
+import { createApiHandler } from '../dashboard/routes/api-handler.js';
+import { SessionStore, type FullSessionSummary } from '../storage/session-store.js';
+import type { SessionWriter } from '../storage/session-writers.js';
+import {
+  holdsExactUsage,
+  LocalSessionAggregator,
+  RepoNameResolver,
+} from './local-session-aggregator.js';
+import { ToolSelectionScorer } from './tool-selection-scorer.js';
+
+const CONV = '668320d2-2fd8-4888-b33c-2a466fec86e7';
+const MODEL = 'claude-sonnet-4-6';
+
+/** One dollar per thousand estimated tokens, so a test can name its cost. */
+const price = (u: TokenUsage) => ({
+  model: MODEL,
+  costUsd: (u.inputTokens + u.outputTokens) / 1000,
+});
+
+class StubRepoResolver extends RepoNameResolver {
+  override resolve(): string | null {
+    return null;
+  }
+}
+
+/** One process: its own aggregator and its own writer file in a shared store. */
+interface Process {
+  readonly agg: LocalSessionAggregator;
+  save(): void;
+}
+
+const dirs: string[] = [];
+
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function storageDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'aggregator-estimates-'));
+  dirs.push(dir);
+  return dir;
+}
+
+function startProcess(dir: string): Process {
+  const store = new SessionStore({ storagePath: dir });
+  const agg = new LocalSessionAggregator({
+    price,
+    hasExactUsageOnFile: (sessionId) => {
+      const saved = store.loadSession(sessionId);
+      return saved !== null && holdsExactUsage(saved);
+    },
+  });
+  const writer: SessionWriter = store.writer('aggregator');
+  return {
+    agg,
+    save: () => {
+      const rollups = agg.toSummaries({
+        developer: 'tester',
+        outcome: 'in progress',
+        repoResolver: new StubRepoResolver(),
+        toolSelectionScorer: new ToolSelectionScorer(),
+      });
+      for (const summary of rollups) {
+        writer.save({ summary: summary as unknown as FullSessionSummary, retracted: false });
+      }
+    },
+  };
+}
+
+/** A tool call whose payloads come to `chars` characters: input 2/3, output 1/3. */
+function toolCall(platform: string, chars: number, timestamp: number) {
+  return {
+    sessionId: CONV,
+    toolName: 'Bash',
+    platform,
+    timestamp,
+    durationMs: 10,
+    success: true,
+    inputSizeBytes: (chars * 2) / 3,
+    outputSizeBytes: chars / 3,
+  };
+}
+
+function load(dir: string): FullSessionSummary {
+  const saved = new SessionStore({ storagePath: dir }).loadSession(CONV);
+  if (!saved) throw new Error('session not saved');
+  return saved;
+}
+
+describe('LocalSessionAggregator byte estimates for Cursor and Windsurf', () => {
+  const t0 = Date.now() - 60_000;
+
+  it.each(['cursor', 'windsurf'])(
+    'saves a %s conversation with its tool calls estimated at 4 characters a token',
+    (platform) => {
+      const dir = storageDir();
+      const dashboard = startProcess(dir);
+      dashboard.agg.recordToolCall(toolCall(platform, 6000, t0));
+      dashboard.agg.recordToolCall(toolCall(platform, 3000, t0 + 1000));
+      dashboard.save();
+
+      const saved = load(dir);
+      expect(saved.estimatedCostUsd).toBeCloseTo(2.25);
+      expect(saved.tokensInput).toBe(1500);
+      expect(saved.tokensOutput).toBe(750);
+      expect(saved.byteEstimates?.costUsd).toBeCloseTo(2.25);
+      expect(saved.exactTotals?.costUsd).toBe(0);
+    },
+  );
+
+  it('leaves a Claude Code session to its own engine', () => {
+    const dir = storageDir();
+    const dashboard = startProcess(dir);
+    dashboard.agg.recordToolCall(toolCall('claude-code', 6000, t0));
+    dashboard.save();
+
+    const saved = load(dir);
+    expect(saved.estimatedCostUsd).toBeNull();
+    expect(saved.byteEstimates).toBeUndefined();
+  });
+
+  it('saves no estimate for a call with no payload', () => {
+    const dir = storageDir();
+    const dashboard = startProcess(dir);
+    dashboard.agg.recordToolCall(toolCall('cursor', 0, t0));
+    dashboard.save();
+
+    expect(load(dir).byteEstimates).toBeUndefined();
+  });
+
+  it('keeps the estimates before a self-report and estimates nothing after it', () => {
+    const dir = storageDir();
+    const dashboard = startProcess(dir);
+    dashboard.agg.recordToolCall(toolCall('cursor', 6000, t0));
+    dashboard.agg.recordTokenUsage(CONV, {
+      timestamp: t0 + 1000,
+      model: MODEL,
+      inputTokens: 2000,
+      outputTokens: 100,
+      costUsd: 3,
+      usageId: 'self-report:1',
+      selfReported: true,
+    });
+    dashboard.agg.recordToolCall(toolCall('cursor', 6000, t0 + 2000));
+    dashboard.save();
+
+    const saved = load(dir);
+    expect(saved.estimatedCostUsd).toBeCloseTo(4.5);
+    expect(saved.byteEstimates?.costUsd).toBeCloseTo(1.5);
+    expect(saved.exactTotals?.costUsd).toBeCloseTo(3);
+  });
+
+  it('adds the estimates of two processes that drained one conversation', () => {
+    const dir = storageDir();
+    const dashboard = startProcess(dir);
+    const pendingEngine = startProcess(dir);
+    dashboard.agg.recordToolCall(toolCall('cursor', 6000, t0));
+    pendingEngine.agg.recordToolCall(toolCall('cursor', 3000, t0 + 1000));
+    dashboard.save();
+    pendingEngine.save();
+    dashboard.save();
+
+    const saved = load(dir);
+    expect(saved.toolCallCount).toBe(2);
+    expect(saved.estimatedCostUsd).toBeCloseTo(2.25);
+    expect(saved.byteEstimates?.costUsd).toBeCloseTo(2.25);
+  });
+
+  it('retires the estimates once another writer saves a report that replays the conversation', () => {
+    const dir = storageDir();
+    const dashboard = startProcess(dir);
+    const watcher = startProcess(dir);
+    dashboard.agg.recordToolCall(toolCall('cursor', 6000, t0));
+    dashboard.save();
+    watcher.agg.recordTokenUsage(CONV, {
+      timestamp: t0 + 1000,
+      model: MODEL,
+      inputTokens: 2000,
+      outputTokens: 100,
+      costUsd: 3,
+      usageId: 'msg_1',
+    });
+    watcher.save();
+
+    const saved = load(dir);
+    expect(saved.estimatedCostUsd).toBeCloseTo(3);
+    expect(saved.byteEstimates?.costUsd).toBe(0);
+  });
+
+  it('keeps the saved estimates across a restart and estimates the calls after it', () => {
+    const dir = storageDir();
+    const before = startProcess(dir);
+    before.agg.recordToolCall(toolCall('cursor', 6000, t0));
+    before.save();
+
+    const after = startProcess(dir);
+    after.agg.recordToolCall(toolCall('cursor', 3000, t0 + 1000));
+    after.save();
+
+    const saved = load(dir);
+    expect(saved.estimatedCostUsd).toBeCloseTo(2.25);
+    expect(saved.byteEstimates?.costUsd).toBeCloseTo(2.25);
+  });
+
+  it('estimates nothing after a restart once the saved conversation holds a report', () => {
+    const dir = storageDir();
+    const before = startProcess(dir);
+    before.agg.recordToolCall(toolCall('cursor', 6000, t0));
+    before.agg.recordTokenUsage(CONV, {
+      timestamp: t0 + 1000,
+      model: MODEL,
+      inputTokens: 2000,
+      outputTokens: 100,
+      costUsd: 3,
+      usageId: 'self-report:1',
+      selfReported: true,
+    });
+    before.save();
+
+    const after = startProcess(dir);
+    after.agg.recordToolCall(toolCall('cursor', 6000, t0 + 2000));
+    after.save();
+
+    const saved = load(dir);
+    expect(saved.toolCallCount).toBe(2);
+    expect(saved.estimatedCostUsd).toBeCloseTo(4.5);
+    expect(saved.byteEstimates?.costUsd).toBeCloseTo(1.5);
+  });
+
+  it('estimates nothing after a restart once an older build saved exact cost', () => {
+    const dir = storageDir();
+    const older = new LocalSessionAggregator();
+    older.recordToolCall(toolCall('cursor', 0, t0));
+    older.recordTokenUsage(CONV, { timestamp: t0 + 1000, model: MODEL, costUsd: 3 });
+    const [rollup] = older.toSummaries({
+      developer: 'tester',
+      outcome: 'in progress',
+      repoResolver: new StubRepoResolver(),
+      toolSelectionScorer: new ToolSelectionScorer(),
+    });
+    const { usageLedger: _ledger, ...preLedger } = rollup as unknown as FullSessionSummary;
+    new SessionStore({ storagePath: dir })
+      .writer('engine')
+      .save({ summary: preLedger as FullSessionSummary, retracted: false });
+
+    const after = startProcess(dir);
+    after.agg.recordToolCall(toolCall('cursor', 6000, t0 + 2000));
+    after.save();
+
+    const saved = load(dir);
+    expect(saved.estimatedCostUsd).toBeCloseTo(3);
+    expect(saved.byteEstimates).toBeUndefined();
+  });
+
+  it('counts an estimate priced at an unpriced model as an unpriced call', () => {
+    const dir = storageDir();
+    const store = new SessionStore({ storagePath: dir });
+    const agg = new LocalSessionAggregator({
+      price: () => ({ model: 'claude-foo-9-9', costUsd: 0 }),
+      hasExactUsageOnFile: () => false,
+    });
+    agg.recordToolCall(toolCall('cursor', 6000, t0));
+    const [rollup] = agg.toSummaries({
+      developer: 'tester',
+      outcome: 'in progress',
+      repoResolver: new StubRepoResolver(),
+      toolSelectionScorer: new ToolSelectionScorer(),
+    });
+    store.writer('aggregator').save({
+      summary: rollup as unknown as FullSessionSummary,
+      retracted: false,
+    });
+
+    expect(load(dir).unpricedByModel).toEqual({ 'claude-foo-9-9': { calls: 1, tokens: 1500 } });
+  });
+
+  it('serves the estimate on the dashboard API', async () => {
+    const dir = storageDir();
+    const dashboard = startProcess(dir);
+    dashboard.agg.recordToolCall(toolCall('cursor', 6000, Date.now() - 1000));
+    dashboard.save();
+
+    const handler = createApiHandler({ sessionStore: new SessionStore({ storagePath: dir }) });
+    const get = async (url: string): Promise<unknown> => {
+      let body = '';
+      const res = {
+        writeHead: () => res,
+        setHeader: () => undefined,
+        end: (chunk?: string | Buffer) => {
+          if (chunk) body += chunk.toString();
+        },
+        headersSent: false,
+      } as unknown as ServerResponse;
+      await handler({ method: 'GET', url } as IncomingMessage, res);
+      return JSON.parse(body);
+    };
+
+    const sessions = (await get('/api/sessions')) as FullSessionSummary[];
+    const row = sessions.find((s) => s.sessionId === CONV);
+    expect(row?.estimatedCostUsd).toBeCloseTo(1.5);
+    expect(row?.byteEstimates?.costUsd).toBeCloseTo(1.5);
+    const today = (await get('/api/sessions/today/aggregate')) as { totalCostUsd: number };
+    expect(today.totalCostUsd).toBeCloseTo(1.5);
+  });
+});

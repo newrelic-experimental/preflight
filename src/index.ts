@@ -95,6 +95,7 @@ import { LatencyTracker } from './metrics/latency-tracker.js';
 import { LiveSessionRegistry } from './metrics/live-session-registry.js';
 import {
   collectCommitsAcrossRepos,
+  holdsExactUsage,
   LocalSessionAggregator,
   RepoNameResolver,
   resolveAuthorEmail,
@@ -1509,7 +1510,20 @@ async function main(): Promise<void> {
     // persistSession() skips a synthetic id, so without this rollup the
     // sessions it observes are never written to disk at all. See
     // local-session-aggregator.ts for why that hits Copilot but not Claude Code.
-    const localSessionAggregator = new LocalSessionAggregator();
+    // It prices its estimates at the configured model: in --local the
+    // tracker's model is whichever session last reported, not this one.
+    const estimateModel = config.model;
+    const estimateStore = sessionStore;
+    const localSessionAggregator = new LocalSessionAggregator({
+      price: (usage) => ({
+        model: estimateModel,
+        costUsd: costTracker.priceUsage(usage, estimateModel).totalUsd,
+      }),
+      hasExactUsageOnFile: (sessionId) => {
+        const saved = estimateStore.loadSession(sessionId);
+        return saved !== null && holdsExactUsage(saved);
+      },
+    });
     const usageSinks = { costTracker, modelUsageTracker, localSessionAggregator };
     const markOwnTaskBoundary = (timestamp: number): void =>
       localSessionAggregator.markTaskBoundary(
