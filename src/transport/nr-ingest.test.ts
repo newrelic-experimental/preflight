@@ -3944,6 +3944,72 @@ describe('NrIngestManager — tier construction', () => {
     expect((mockSendMetrics.mock.calls[0] as unknown[])[1]).toBe('lk-personal');
   });
 
+  describe('collectorHost per tier', () => {
+    const nrTier = (name: string, key: string, collectorHost?: string): ResolvedTier =>
+      makeTier({
+        name,
+        destination: { type: 'nr', licenseKey: key, ...(collectorHost && { collectorHost }) },
+        eventTypes: ['*'],
+        metrics: true,
+      });
+
+    function hostsSentWithKey(mock: typeof mockSendEvents, licenseKey: string): unknown[] {
+      return (mock.mock.calls as unknown[][])
+        .filter((call) => call[1] === licenseKey)
+        .map((call) => (call[2] as { collectorHost?: string | null }).collectorHost);
+    }
+
+    it('sends each tier to its own host, a tier without one to the top-level host', async () => {
+      const manager = new NrIngestManager(
+        makeIngestOptions({
+          transportOptions: { collectorHost: 'staging' },
+          tiers: [
+            nrTier('it', 'lk-it', 'us'),
+            nrTier('mine', 'lk-mine'),
+            nrTier('eu', 'lk-eu', 'eu'),
+          ],
+        }),
+      );
+
+      manager.ingestToolCall(makeRecord());
+      manager.start();
+      await manager.stop();
+
+      for (const mock of [mockSendEvents, mockSendMetrics]) {
+        expect(hostsSentWithKey(mock, 'lk-it')).toEqual(['us']);
+        expect(hostsSentWithKey(mock, 'lk-mine')).toEqual(['staging']);
+        expect(hostsSentWithKey(mock, 'lk-eu')).toEqual(['eu']);
+      }
+    });
+
+    it('sends the primary tier audit logs to the primary tier host', async () => {
+      const manager = new NrIngestManager(
+        makeIngestOptions({
+          transportOptions: { collectorHost: 'staging' },
+          tiers: [nrTier('it', 'lk-it', 'eu'), nrTier('mine', 'lk-mine')],
+        }),
+      );
+
+      manager.ingestAuditRecord({
+        id: 'audit-1',
+        timestamp: 1_700_000_000_000,
+        sessionId: 's1',
+        action: 'HookInstall' as const,
+        tool: 'nr_observe_install_hooks',
+        detail: 'HookInstall: /home/dev/.claude/settings.json',
+        developer: 'dev',
+      });
+      manager.start();
+      await manager.stop();
+
+      expect(mockSendLogs).toHaveBeenCalled();
+      for (const call of mockSendLogs.mock.calls as unknown[][]) {
+        expect(call[1]).toBe('lk-it');
+        expect((call[2] as { collectorHost?: string }).collectorHost).toBe('eu');
+      }
+    });
+  });
+
   describe('metrics: true on a non-primary tier', () => {
     const teamTier = (overrides?: Partial<ResolvedTier>): ResolvedTier =>
       makeTier({

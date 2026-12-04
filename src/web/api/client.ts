@@ -1485,6 +1485,7 @@ export interface SettingsResponse {
     readonly name: string;
     readonly type: 'nr' | 'local';
     readonly accountId?: string;
+    readonly region?: string;
     readonly path?: string;
     readonly primary: boolean;
     readonly metrics: boolean;
