@@ -32,6 +32,16 @@ const json = ([command, ...parts]: Row): Row => [
 
 const KEEPS_COMMAND: Row[] = [
   ...NESTED,
+  // Inside the inner command an escaped blank or a quoted part comes before #, so no comment
+  // starts, and a comment ends at the line break.
+  [`bash -c "curl \\"-u\\" S3\\\\ #C9 ; rm -rf /tmp/x"`, 'S3\\\\ #C9'],
+  [`bash -c "curl \\"-u\\" S3'x'#C9 y ; rm -rf /tmp/x"`, "S3'x'#C9"],
+  [`bash -c "# curl \\"-u\\" S3\nrm -rf /tmp/x"`, 'S3'],
+  [
+    `bash -c 'it'\\''s curl -H Authorization:Basic\\ S3\\'\\''C9\\ Q1;rm -rf /tmp/x'`,
+    'Authorization:Basic\\ S3',
+    'C9',
+  ],
   ['curl --token S3CRET9;rm -rf /tmp/x', '--token S3CRET9'],
   ['curl --token "S3CRET9";rm -rf /tmp/x', '--token "S3CRET9"'],
   ['curl --token S3CRET9|sh', '--token S3CRET9'],
@@ -190,6 +200,8 @@ const KEEPS_COMMAND: Row[] = [
 
 const REDACTS: Row[] = [
   ...NESTED.map(json),
+  json(json(NESTED[1])),
+  ['Bob\'s box: bash -c "curl -H X-Api-Key:"S3$" x\' x"| rm -rf /tmp/x', 'X-Api-Key:', 'S3'],
   // Prose leaves the inner command in '…', so the value's blank ends its word there.
   [`bash -c "don't curl \\"-u\\" 'S3 C9' x ; rm -rf /tmp/x"`, 'S3'],
   ["echo o'clock && curl -sH X-Auth-Token:'S3$C9\tQ1' x|rm -rf /tmp/x", "Token:'S3$C9\tQ1'"],
