@@ -428,11 +428,14 @@ export const maxTotals = (a: CostTotals, b: CostTotals): CostTotals =>
 export const subtractTotals = (a: CostTotals, b: CostTotals): CostTotals =>
   combineTotals(a, b, (x, y) => Math.max(0, x - y), false);
 
+const isZeroRecord = (r: Readonly<Record<string, number>>): boolean =>
+  Object.values(r).every((v) => Math.abs(v) <= EPSILON);
+
 export function isZeroTotals(t: CostTotals): boolean {
   return (
     SCALAR_KEYS.every((k) => Math.abs(t[k]) <= EPSILON) &&
-    DAY_MAP_KEYS.every((k) => Object.keys(t[k]).length === 0) &&
-    Object.keys(t.costByWorkflowRunId).length === 0 &&
+    DAY_MAP_KEYS.every((k) => isZeroRecord(t[k])) &&
+    Object.values(t.costByWorkflowRunId).every(isZeroRecord) &&
     Object.keys(t.unpricedByModel).length === 0 &&
     Object.keys(t.estimatedByModel).length === 0 &&
     Object.keys(t.unpricedByDay).length === 0 &&

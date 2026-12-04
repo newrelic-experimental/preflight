@@ -6,6 +6,7 @@ import { join } from 'node:path';
 
 import type { TokenUsage } from '../core/index.js';
 import { createApiHandler } from '../dashboard/routes/api-handler.js';
+import { localDateKey } from '../lib/date.js';
 import { SessionStore, type FullSessionSummary } from '../storage/session-store.js';
 import type { SessionWriter } from '../storage/session-writers.js';
 import {
@@ -292,6 +293,60 @@ describe('LocalSessionAggregator byte estimates for Cursor and Windsurf', () => 
     const saved = load(dir);
     expect(saved.estimatedCostUsd).toBeCloseTo(3);
     expect(saved.byteEstimates).toBeUndefined();
+  });
+
+  function saveAsPreLedgerBuild(
+    dir: string,
+    exact: { costUsd: number; inputTokens: number },
+  ): void {
+    const older = new LocalSessionAggregator();
+    older.recordToolCall(toolCall('cursor', 0, t0));
+    const [rollup] = older.toSummaries({
+      developer: 'tester',
+      outcome: 'in progress',
+      repoResolver: new StubRepoResolver(),
+      toolSelectionScorer: new ToolSelectionScorer(),
+    });
+    const { usageLedger: _ledger, ...preLedger } = rollup as unknown as FullSessionSummary;
+    const costByDayUsd = { [localDateKey(t0)]: exact.costUsd };
+    const summary: FullSessionSummary = {
+      ...preLedger,
+      estimatedCostUsd: exact.costUsd,
+      tokensInput: exact.inputTokens,
+      tokensOutput: 0,
+      costByDayUsd,
+      exactTotals: { ...exact, outputTokens: 0, costByDayUsd },
+    };
+    new SessionStore({ storagePath: dir }).writer('engine').save({ summary, retracted: false });
+  }
+
+  it('keeps estimating after an older build saves the conversation with zero exact usage', () => {
+    const dir = storageDir();
+    const dashboard = startProcess(dir);
+    dashboard.agg.recordToolCall(toolCall('cursor', 6000, t0));
+    dashboard.save();
+    saveAsPreLedgerBuild(dir, { costUsd: 0, inputTokens: 0 });
+    dashboard.agg.recordToolCall(toolCall('cursor', 6000, t0 + 1000));
+    dashboard.save();
+    dashboard.agg.recordToolCall(toolCall('cursor', 6000, t0 + 2000));
+    dashboard.save();
+
+    const saved = load(dir);
+    expect(saved.byteEstimates?.costUsd).toBeCloseTo(4.5);
+    expect(saved.estimatedCostUsd).toBeCloseTo(4.5);
+  });
+
+  it('estimates nothing once an older build saved exact tokens of an unpriced model', () => {
+    const dir = storageDir();
+    saveAsPreLedgerBuild(dir, { costUsd: 0, inputTokens: 2000 });
+
+    const after = startProcess(dir);
+    after.agg.recordToolCall(toolCall('cursor', 6000, t0 + 1000));
+    after.save();
+
+    const saved = load(dir);
+    expect(saved.byteEstimates).toBeUndefined();
+    expect(saved.estimatedCostUsd).toBe(0);
   });
 
   it('counts an estimate priced at an unpriced model as an unpriced call', () => {
