@@ -132,7 +132,7 @@ export interface TierSummary {
   readonly type: 'nr' | 'local';
   /** The account ID configured for this `nr` tier. Display only: the license key selects the account. */
   readonly accountId?: string;
-  /** The region this `nr` tier sends to: its own `collectorHost`, else the top-level one, else the key's prefix. A literal host is shown as written. */
+  /** The region this `nr` tier sends to: its own `collectorHost`, else the top-level one (an `eu01` top-level key counts as `eu`), else its own key's prefix. A literal host is shown as written. */
   readonly region?: string;
   /** The directory a `local` tier writes to. */
   readonly path?: string;
