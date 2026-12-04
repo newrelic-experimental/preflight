@@ -4485,8 +4485,11 @@ describe('stdio integration', () => {
         expect(reported?.estimatedCostUsd).toBeGreaterThan(0);
         const silent = await sessionFile('conv-silent');
         expect(silent?.toolCallCount).toBe(1);
-        expect(silent?.tokensInput).toBe(0);
-        expect(silent?.estimatedCostUsd).toBeNull();
+        const exact = silent?.exactTotals as { costUsd: number } | undefined;
+        const estimate = silent?.byteEstimates as { costUsd: number } | undefined;
+        expect(exact?.costUsd).toBe(0);
+        expect(estimate?.costUsd).toBeGreaterThan(0);
+        expect(silent?.estimatedCostUsd).toBe(estimate?.costUsd);
       });
     }, 30000);
 
