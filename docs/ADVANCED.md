@@ -309,6 +309,10 @@ There is no environment variable for `tiers`. Edit the config file, or add one t
 
 Use `licenseKeyCommand` in the tier file so the key is never written to `config.json`. `tier.json` is read and validated like the config loader would before any file is written, so a malformed tier leaves the machine unchanged. With `--target-user` the file is read as that user, so it must be readable by them, and the path must be absolute because that install runs from the user's home.
 
+### Example configs
+
+[`examples/tiers/`](../examples/tiers) holds a full `config.json` for a solo developer (`solo-dev.json`, local only), a small team (`small-team.json`, one shared account) and an IT-managed organization (`enterprise-it-managed.json`: the developer's own account, a team account that takes only safe-shared event types, and a local archive directory). For rolling a tier out to many machines, see [Adding an org-wide tier](./FLEET_DEPLOYMENT.md#adding-an-org-wide-tier).
+
 ### Event-type sensitivity
 
 | Category                                                                                                                   | Event types                                                                                                                                                                                        |
