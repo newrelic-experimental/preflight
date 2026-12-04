@@ -259,6 +259,102 @@ describe('InstructionDriftTracker', () => {
     expect(tracker.getMetrics().currentVariantSessionCount).toBe(1);
   });
 
+  describe('counts each session once', () => {
+    const outcome = (sessionId: string, totalTokens: number) => ({
+      sessionId,
+      successRate: 0.5,
+      totalTokens,
+      thrashingIncidents: 0,
+      taskCount: 1,
+      avgEfficiency: 0.5,
+    });
+    const saved = (sessionId: string, promptHash: string, totalTokens: number) => ({
+      ...outcome(sessionId, totalTokens),
+      promptHash,
+      timestamp: 1000,
+    });
+
+    it('keeps only the latest outcome of a session recorded at every checkpoint', () => {
+      const tracker = new InstructionDriftTracker();
+      tracker.setPrompt('v1');
+      tracker.recordSessionOutcome(outcome('s1', 1000));
+      tracker.recordSessionOutcome(outcome('s1', 3000));
+
+      const [variant] = tracker.getMetrics().variantStats;
+      expect(variant.sessionCount).toBe(1);
+      expect(variant.avgTokensPerSession).toBe(3000);
+    });
+
+    it("replaces a saved session's history record with its live outcome once adopted", () => {
+      const tracker = new InstructionDriftTracker();
+      const hash = tracker.setPrompt('v1');
+      tracker.loadRecords([saved('s1', hash, 1000), saved('s2', hash, 5000)]);
+      tracker.recordSessionOutcome(outcome('s1', 3000));
+
+      const [variant] = tracker.getMetrics().variantStats;
+      expect(variant.sessionCount).toBe(2);
+      expect(variant.avgTokensPerSession).toBe(4000);
+    });
+
+    it('keeps the live outcome when the same session is loaded from history later', () => {
+      const tracker = new InstructionDriftTracker();
+      const hash = tracker.setPrompt('v1');
+      tracker.recordSessionOutcome(outcome('s1', 3000));
+      tracker.loadRecords([saved('s1', hash, 1000)]);
+
+      const [variant] = tracker.getMetrics().variantStats;
+      expect(variant.sessionCount).toBe(1);
+      expect(variant.avgTokensPerSession).toBe(3000);
+    });
+
+    it('drops the oldest sessions past maxRecords', () => {
+      const tracker = new InstructionDriftTracker({ maxRecords: 2 });
+      const hash = tracker.setPrompt('v1');
+      tracker.loadRecords([saved('a', hash, 1000), saved('b', hash, 2000), saved('c', hash, 3000)]);
+      expect(tracker.getRecords().map((r) => r.sessionId)).toEqual(['b', 'c']);
+
+      tracker.recordSessionOutcome(outcome('d', 4000));
+      expect(tracker.getRecords().map((r) => r.sessionId)).toEqual(['c', 'd']);
+    });
+
+    it('drops saved history before a live outcome past maxRecords', () => {
+      const tracker = new InstructionDriftTracker({ maxRecords: 1 });
+      const hash = tracker.setPrompt('v1');
+      tracker.recordSessionOutcome(outcome('live', 3000));
+      tracker.loadRecords([saved('old', hash, 1000)]);
+
+      expect(tracker.getRecords().map((r) => r.sessionId)).toEqual(['live']);
+    });
+
+    it('keeps a session that re-records past maxRecords as the newest', () => {
+      const tracker = new InstructionDriftTracker({ maxRecords: 3 });
+      tracker.setPrompt('v1');
+      tracker.recordSessionOutcome(outcome('live', 1000));
+      tracker.recordSessionOutcome(outcome('a', 1000));
+      tracker.recordSessionOutcome(outcome('b', 1000));
+      tracker.recordSessionOutcome(outcome('live', 4000));
+      tracker.recordSessionOutcome(outcome('c', 1000));
+
+      expect(tracker.getRecords().map((r) => r.sessionId)).toEqual(['b', 'live', 'c']);
+      expect(tracker.getMetrics().variantStats[0].avgTokensPerSession).toBe(2000);
+    });
+
+    it('keeps a live session whose saved copy is the oldest history past maxRecords', () => {
+      const tracker = new InstructionDriftTracker({ maxRecords: 3 });
+      const hash = tracker.setPrompt('v1');
+      tracker.recordSessionOutcome(outcome('live', 4000));
+      tracker.loadRecords([
+        saved('live', hash, 1000),
+        saved('a', hash, 1000),
+        saved('b', hash, 1000),
+        saved('c', hash, 1000),
+      ]);
+
+      expect(tracker.getRecords().map((r) => r.sessionId)).toEqual(['b', 'c', 'live']);
+      expect(tracker.getMetrics().variantStats[0].avgTokensPerSession).toBe(2000);
+    });
+  });
+
   it('reset clears all state', () => {
     const tracker = new InstructionDriftTracker();
     tracker.setPrompt('test');

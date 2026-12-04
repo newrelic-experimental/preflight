@@ -10,6 +10,18 @@ entry here; see [Changesets](CONTRIBUTING.md#changesets) in CONTRIBUTING.md. Rel
 (Added, Fixed, and so on). Later releases group them by semver bump: Major, Minor, or Patch
 Changes.
 
+## 1.78.0 - 2026-12-03
+
+### Minor Changes
+
+- Preflight can now share anonymous usage statistics with the Preflight team at New Relic, if you say yes. Nothing is sent unless you say yes. An administrator can turn reports off for your machine with `NEW_RELIC_AI_USAGE_REPORTS=false` or `"usageReports": false`, but no setting can turn them on for you. You can choose in `preflight setup`, in a form your assistant shows when a session starts or at the first Preflight tool call, in a dashboard banner, or with `preflight usage-reports enable` and `disable`. Each place Preflight asks lists what a report holds and links to the field list in PRIVACY.md, and `preflight usage-reports show` or Settings in the dashboard shows exactly what is sent. Usage reports stay off with `highSecurity` or `DO_NOT_TRACK`, and in CI.
+
+  `preflight setup` has a new look: you choose from menus with the arrow keys, keys you type are masked, and a mistyped value such as a port is caught as you type instead of ending the wizard. It needs a terminal, and exits with a message when its input is piped.
+
+### Patch Changes
+
+- **Instruction drift now counts each session once.** The engine added a new outcome for its session at every 30-second checkpoint, so one session counted as many sessions in `nr_observe_get_instruction_drift` and on the dashboard's `/api/instruction-drift`. When a waiting engine adopted a session that was already saved, the saved outcome counted again. Drift now holds one outcome per session id, and the newest one wins. Past the 200-session cap, the session recorded least recently is dropped first. A `--local` dashboard no longer counts its own placeholder session id, a count that grew by one at every checkpoint.
+
 ## 1.77.0 - 2026-12-03
 
 ### Minor Changes

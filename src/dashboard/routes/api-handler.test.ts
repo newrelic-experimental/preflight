@@ -12,6 +12,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { loadMcpConfig } from '../../config.js';
+import { setActiveUsageReports, type UsageReportsSink } from '../../usage-reports/active.js';
 import { LocalAlertEngine } from '../../alerts/local-alert-engine.js';
 import { readRulesFile, validateRulesForSave } from '../../alerts/rules-file.js';
 import { WeeklySummaryGenerator, getIsoWeekId } from '../../storage/weekly-summary.js';
@@ -11338,4 +11339,84 @@ describe('api-handler GET /api/task-completion', () => {
       avgToolCallsPerTask: null,
     });
   });
+});
+
+describe('api-handler PATCH /api/settings usageReports', () => {
+  const tmpDirs: string[] = [];
+
+  afterEach(() => {
+    setActiveUsageReports(undefined);
+    for (const dir of tmpDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  function makeHandler(): ReturnType<typeof createApiHandler> {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'preflight-usage-reports-patch-'));
+    tmpDirs.push(dir);
+    const configFilePath = path.join(dir, 'config.json');
+    fs.writeFileSync(configFilePath, '{}');
+    return createApiHandler({ configFilePath });
+  }
+
+  function makeSink(canAsk: boolean): UsageReportsSink & { answer: jest.Mock } {
+    return {
+      recordPageLoad: () => undefined,
+      recordLiveConnection: () => undefined,
+      status: () => ({ enabled: false, reason: canAsk ? 'unasked' : 'high_security' }),
+      describe: () => 'not set',
+      canAsk: () => canAsk,
+      answer: jest.fn(),
+      preview: () => ({}) as ReturnType<UsageReportsSink['preview']>,
+    };
+  }
+
+  async function patch(
+    handler: ReturnType<typeof createApiHandler>,
+    usageReports: unknown,
+    secFetchSite?: string,
+  ): Promise<{ status: number; json: Record<string, unknown> }> {
+    const req = Readable.from([
+      Buffer.from(JSON.stringify({ usageReports })),
+    ]) as unknown as IncomingMessage;
+    req.method = 'PATCH';
+    req.url = '/api/settings';
+    req.headers = secFetchSite ? { 'sec-fetch-site': secFetchSite } : {};
+    const { res, status, body } = fakeRes();
+    await handler(req, res);
+    return { status: status(), json: JSON.parse(body()) as Record<string, unknown> };
+  }
+
+  it('rejects a value other than yes, no or dismissed', async () => {
+    const sink = makeSink(true);
+    setActiveUsageReports(sink);
+    expect((await patch(makeHandler(), 'maybe', 'same-origin')).status).toBe(400);
+    expect(sink.answer).not.toHaveBeenCalled();
+  });
+
+  it('takes a yes only from the dashboard page itself', async () => {
+    const sink = makeSink(true);
+    setActiveUsageReports(sink);
+    expect((await patch(makeHandler(), 'yes', 'cross-site')).status).toBe(403);
+    expect((await patch(makeHandler(), 'yes')).status).toBe(403);
+    expect(sink.answer).not.toHaveBeenCalled();
+  });
+
+  it('records the answer while one is being asked for', async () => {
+    const sink = makeSink(true);
+    setActiveUsageReports(sink);
+    const { status, json } = await patch(makeHandler(), 'yes', 'same-origin');
+    expect(status).toBe(200);
+    expect(json).toMatchObject({ ok: true, restartRequired: false });
+    expect(sink.answer).toHaveBeenCalledWith('yes', 'dashboard_banner');
+  });
+
+  it.each(['yes', 'no', 'dismissed'])(
+    'stores no %s once the setting is already decided',
+    async (answer) => {
+      const sink = makeSink(false);
+      setActiveUsageReports(sink);
+      const { status } = await patch(makeHandler(), answer, 'same-origin');
+      expect(status).toBe(409);
+      expect(sink.answer).not.toHaveBeenCalled();
+    },
+  );
 });
