@@ -58,6 +58,9 @@ const OPERATOR = charTable(OPERATORS);
 const SPECIAL = charTable(`\t\n\v\f\r ${OPERATORS}"'\\$`);
 const QUOTING = charTable(`"'\\$`);
 const KEPT = charTable(`\t\n\v\f\r ${OPERATORS}"'\\$#`);
+// The letters of \n, \r and \t, which JSON reads as blanks.
+const JSON_BLANK = charTable('nrt');
+const JSON_SEPARATOR = charTable(',:');
 
 const isSpace = (c: number): boolean => c === 0x20 || (c >= 0x09 && c <= 0x0d);
 const isBlank = (c: number): boolean => c === 0x20 || c === 0x09;
@@ -251,255 +254,49 @@ function plainPrefix(text: string, from: number): number {
   return i;
 }
 
-/** One level of bash quoting. Level 0 reads the text. A word that holds a quoted part may be a
- * command, as the word after bash -c is, or a JSON string, so the next level reads that word's
- * characters with this level's quotes and escapes removed, until the word ends. */
-class Level {
-  quote: Quote = 'none';
-  escaped = false;
-  // An unquoted $ waits for the next character, which may open $'…'.
-  dollar = false;
-  previous = -1;
-  inner: Level | undefined;
-
-  constructor(readonly depth: number) {}
-}
-
-const MAX_DEPTH = 4;
-const NO_WORD_END = MAX_DEPTH + 1;
-const ESCAPED_IN_DOUBLE = charTable('"\\$`');
-const ESCAPED_IN_ANSI = charTable(`"'\\`);
-// A hidden span reads as the plain characters of [REDACTED].
-const HIDDEN = 0x5b;
-
-/** Reads one character, and returns the depth of the outermost level whose word it ends. */
-function feed(top: Level, read: number): number {
-  let c = read;
-  for (let level: Level | undefined = top; level !== undefined; level = level.inner) {
-    const previous = level.previous;
-    level.previous = c;
-    if (level.escaped) {
-      // An escaped blank does not end the word, so a # after it starts no comment.
-      level.previous = BACKSLASH;
-      level.escaped = false;
-      if (level.quote === 'none') continue;
-      // Inside "…" a backslash escapes only " \ $ ` and a line break, and inside $'…' it escapes
-      // quotes and backslashes. JSON and $'…' write a blank as \n, \r or \t.
-      if (c === 0x6e) c = LF;
-      else if (c === 0x72) c = CR;
-      else if (c === 0x74) c = 0x09;
-      else if (c === LF && level.quote === 'double') return NO_WORD_END;
-      else {
-        const escapes = level.quote === 'double' ? ESCAPED_IN_DOUBLE : ESCAPED_IN_ANSI;
-        if ((c >= 128 || escapes[c] !== 1) && level.inner !== undefined)
-          feed(level.inner, BACKSLASH);
-      }
-      continue;
-    }
-    if (level.quote === 'comment') {
-      if (c !== LF) return NO_WORD_END;
-      level.quote = 'none';
-      return endWord(level);
-    }
-    if (level.quote === 'single') {
-      if (c !== SINGLE_QUOTE) continue;
-      level.quote = 'none';
-      return NO_WORD_END;
-    }
-    if (level.quote !== 'none') {
-      if (c === BACKSLASH) level.escaped = true;
-      else if (c === (level.quote === 'double' ? DOUBLE_QUOTE : SINGLE_QUOTE)) level.quote = 'none';
-      else continue;
-      return NO_WORD_END;
-    }
-    if (level.dollar) {
-      level.dollar = false;
-      if (c === SINGLE_QUOTE) return open(level, 'ansi');
-      if (level.inner !== undefined) feed(level.inner, DOLLAR);
-    }
-    if (c === DOLLAR) level.dollar = true;
-    else if (c === BACKSLASH) level.escaped = true;
-    else if (c === DOUBLE_QUOTE) open(level, 'double');
-    else if (c === SINGLE_QUOTE) open(level, 'single');
-    else if (c === HASH && (previous < 0 || isBlankOrOperator(previous))) level.quote = 'comment';
-    else if (isBlankOrOperator(c)) return endWord(level);
-    else continue;
-    return NO_WORD_END;
-  }
-  return NO_WORD_END;
-}
-
-function open(level: Level, quote: Quote): number {
-  level.quote = quote;
-  if (level.inner === undefined && level.depth < MAX_DEPTH)
-    level.inner = new Level(level.depth + 1);
-  return NO_WORD_END;
-}
-
-function endWord(level: Level): number {
-  level.inner = undefined;
-  return level.depth;
-}
-
-// A run of characters that no level treats as special changes only what each level saw last.
-function skipQuiet(level: Level, text: string, from: number, to: number): number {
-  let end = from;
-  for (let c = text.charCodeAt(end); end < to && (c >= 128 || SPECIAL[c] !== 1);) {
-    c = text.charCodeAt(++end);
-  }
-  if (end === from || text.charCodeAt(from) === HASH) return from;
-  for (let l: Level | undefined = level; l !== undefined; l = l.inner) {
-    if (l.escaped || l.dollar) return from;
-    if (l.quote === 'comment') break;
-  }
-  for (let l: Level | undefined = level; l !== undefined; l = l.inner) {
-    l.previous = text.charCodeAt(end - 1);
-    if (l.quote === 'comment') break;
-  }
-  return end;
-}
-
-// An object lookup here made shapeOf() a third slower.
-const quoteCode = (quote: Quote): number =>
-  quote === 'none' ? 0 : quote === 'double' ? 1 : quote === 'single' ? 2 : quote === 'ansi' ? 3 : 4;
-
-// The quote, escape and $ of each level down to `depth`, five bits a level. A missing level reads
-// as a new one.
-function shapeOf(level: Level, depth: number): number {
-  let shape = 0;
-  for (let l: Level | undefined = level; l !== undefined && l.depth <= depth; l = l.inner) {
-    shape |= (quoteCode(l.quote) * 4 + (l.escaped ? 2 : 0) + (l.dollar ? 1 : 0)) << (5 * l.depth);
-  }
-  return shape;
-}
-
-function copyOf(level: Level): Level {
-  const copy = new Level(level.depth);
-  copy.quote = level.quote;
-  copy.escaped = level.escaped;
-  copy.dollar = level.dollar;
-  copy.previous = level.previous;
-  copy.inner = level.inner === undefined ? undefined : copyOf(level.inner);
-  return copy;
-}
-
-function deepest(level: Level): number {
-  let l = level;
-  while (l.inner !== undefined) l = l.inner;
-  return l.depth;
-}
-
-interface WordRead {
-  readonly end: number;
-  // Whether every level is in the quote it was in at the word's start, as it is after a hidden
-  // value.
-  readonly settles: boolean;
-}
-
-/** The quotes of the stored text, read up to a position at every level. A hidden span reads as
- * the plain characters of [REDACTED]. */
-class Nest {
+class QuoteTracker {
   private index = 0;
-  private next = 0;
-  private readonly top = new Level(0);
+  private quote: Quote = 'none';
+  private dollar = false;
 
-  constructor(
-    private readonly text: string,
-    private readonly spans: readonly number[],
-  ) {}
+  constructor(private readonly text: string) {}
 
-  advanceTo(to: number, throughSpans = false): Quote {
-    const { text, top, spans } = this;
-    let i = this.index;
-    let next = this.next;
-    while (i < to || (throughSpans && next < spans.length && spans[next] <= i)) {
-      if (next < spans.length && spans[next] <= i) {
-        const end = spans[next + 1];
-        next += 2;
-        if (end > i) {
-          feed(top, HIDDEN);
-          i = end;
-        }
-        continue;
+  advanceTo(to: number): Quote {
+    const { text } = this;
+    let { index: i, quote, dollar } = this;
+    for (; i < to; i++) {
+      const c = text.charCodeAt(i);
+      if (quote === 'comment') {
+        if (c === LF) quote = 'none';
+      } else if (quote === 'single') {
+        if (c === SINGLE_QUOTE) quote = 'none';
+      } else if (c === BACKSLASH) {
+        i++;
+      } else if (quote === 'none') {
+        if (c === DOUBLE_QUOTE) quote = 'double';
+        else if (c === SINGLE_QUOTE) quote = dollar ? 'ansi' : 'single';
+        else if (c === HASH && (i === 0 || isBlankOrOperator(text.charCodeAt(i - 1))))
+          quote = 'comment';
+      } else if (c === (quote === 'double' ? DOUBLE_QUOTE : SINGLE_QUOTE)) {
+        quote = 'none';
       }
-      const quiet = skipQuiet(top, text, i, next < spans.length ? Math.min(to, spans[next]) : to);
-      if (quiet > i) i = quiet;
-      else feed(top, text.charCodeAt(i++));
+      dollar = c === DOLLAR;
     }
     this.index = i;
-    this.next = next;
-    return top.quote;
+    this.quote = quote;
+    this.dollar = dollar;
+    return quote;
   }
 
-  /** Reads up to `to`, or past it to the end of a hidden span it starts or lies in, and returns
-   * where. */
-  readTo(to: number): number {
-    this.advanceTo(to, true);
-    return this.index;
-  }
-
-  /** Whether the reading is inside a quote, or a word that holds one. */
-  nested(): boolean {
-    const { top } = this;
-    return top.inner !== undefined || (top.quote !== 'none' && top.quote !== 'comment');
-  }
-
-  // Reads ahead, without moving the reading, the word at its position to where it ends at a level
-  // of quoting the text holds there, or where the text's quote closes, for at most
-  // MAX_QUOTED_PART characters, since the stored text may hide it otherwise. A JSON
-  // escape such as \t ends it before its backslash. Inside '…' the command writes its own quote as
-  // '\'' or '"'"', which closes the text's quote and opens it again, and a word that starts with
-  // the quote that closes the text's goes on unquoted. The word's own quotes hold no command, so a
-  // level they open neither ends it nor counts in whether it settles.
-  readWord(): WordRead {
-    const { text, index: from } = this;
-    const top = copyOf(this.top);
-    const watched = deepest(top);
-    const start = shapeOf(top, watched);
-    let { quote } = top;
-    const limit = Math.min(text.length, from + MAX_QUOTED_PART);
-    let before = start;
-    let unit = from;
-    let reopens = 0;
-    for (let i = from; i < limit; i++) {
-      i = skipQuiet(top, text, i, limit);
-      if (i === limit) break;
-      if (!top.escaped) {
-        unit = i;
-        before = shapeOf(top, watched);
-      }
-      const ends = feed(top, text.charCodeAt(i)) <= watched;
-      if (!ends && (quote === 'none' || top.quote === quote || i < reopens)) continue;
-      const width = ends || quote !== 'single' ? 1 : quoteWidth(text, i);
-      if (width === 1 && i === from && !ends) {
-        quote = top.quote;
-        continue;
-      }
-      if (width === 1) return { end: unit, settles: before === start };
-      reopens = i + width;
-    }
-    if (top.escaped) return { end: unit, settles: before === start };
-    return { end: limit, settles: shapeOf(top, watched) === start };
-  }
-}
-
-/** The spans a rule hides, in order, and the quotes of the text they leave. */
-class Spans {
-  readonly list: number[] = [];
-  readonly nest: Nest;
-
-  constructor(text: string) {
-    this.nest = new Nest(text, this.list);
-  }
-
-  push(start: number, end: number): void {
-    const from = Math.max(start, this.list[this.list.length - 1] ?? 0);
-    if (end > from) this.list.push(from, end);
+  skipRedacted(start: number, end: number): void {
+    this.advanceTo(start);
+    this.index = Math.max(this.index, end);
+    this.dollar = false;
   }
 }
 
 /** Appends start and end pairs to redact, in order, and returns where the next search starts. */
-type Redact = (text: string, match: RegExpExecArray, quote: Quote, spans: Spans) => number;
+type Redact = (text: string, match: RegExpExecArray, quote: Quote, spans: number[]) => number;
 
 interface ArgumentRule {
   // Starts with a literal: a leading lookbehind runs at every position and tripled the cost of
@@ -508,57 +305,65 @@ interface ArgumentRule {
   readonly redact: Redact;
 }
 
-function pushValue(spans: Spans, spanStart: number, from: number, end: number): number {
+function pushValue(spans: number[], spanStart: number, from: number, end: number): number {
   if (end > from) spans.push(spanStart, end);
   return end;
 }
 
-/** Where the earlier rule's span for a value starts and where it read the value from, when they
- * differ from the value's own, or null when it left the value in clear. */
-type EarlierSpan = readonly [start: number, word: number] | null | undefined;
+// A value with a blank, an operator, a # or a JSON blank (\n, \r, \t) may end its word at some level
+// of quoting, so it may hold a command.
+function breaksWord(text: string, from: number, end: number): boolean {
+  for (let i = from; i < end; i++) {
+    const c = text.charCodeAt(i);
+    if (isBlankOrOperator(c) || c === HASH) return true;
+    if (c === BACKSLASH && i + 1 < end && JSON_BLANK[text.charCodeAt(i + 1)] === 1) return true;
+  }
+  return false;
+}
 
-// Inside a quote, as in bash -c "…" or a JSON string, a value is read at every level of quoting
-// the text holds there, and its word ends where it ends at any of them. A value that leaves each
-// level in the quote it found is hidden whole, and any other keeps the characters that quote,
-// split or comment the text. When the word the earlier rule read goes on past that end, the value
-// is hidden as that rule hid it.
+// Whether every level of quoting reads an even number of the value's quotes: it has no backslash
+// or $, and its quotes are all ' or all ", an even number of them.
+function pairsAlike(text: string, from: number, end: number): boolean {
+  let single = 0;
+  let double = 0;
+  for (let i = from; i < end; i++) {
+    const c = text.charCodeAt(i);
+    if (c === BACKSLASH || c === DOLLAR) return false;
+    if (c === SINGLE_QUOTE) single++;
+    else if (c === DOUBLE_QUOTE) double++;
+  }
+  return (single === 0 || double === 0) && (single + double) % 2 === 0;
+}
+
+// Inside a quote, as in bash -c "…" or a JSON string, the text's quote hides how the value's own
+// quotes are read, and a level that reads an odd number of them would pair the rest otherwise once
+// they are hidden. A value there that cannot hold a command, at most 4096 characters long, keeps
+// each character that quotes the text, and only the text between them is hidden, so the rest reads the same whichever way bash
+// reads the value. Any other value is hidden whole, or, when its quoted part outlasts the text's
+// quote, around each quote, backslash and $, and so is one that holds an earlier pattern's
+// [REDACTED], which may have lost a quote to it. Nothing past the value's word is hidden.
 function hideValue(
   text: string,
   quote: Quote,
-  spans: Spans,
-  start: number,
-  word: number,
-  end: number,
-  earlier?: EarlierSpan,
-): number {
-  // A value that starts inside a span hidden before it is read from that span's end.
-  const from = end > word ? spans.nest.readTo(word) : end;
-  if (from >= end || !spans.nest.nested()) return pushValue(spans, start, word, end);
-  const read = spans.nest.readWord();
-  // An earlier rule may have hidden quotes inside the word, so its levels cannot be read.
-  if (earlier !== null && (end > read.end || text.slice(from, end).includes(REDACTED))) {
-    return hideAsBefore(text, quote, spans, earlier?.[0] ?? start, earlier?.[1] ?? word, end);
-  }
-  let i = Math.max(start, from);
-  while (i < read.end && QUOTING[text.charCodeAt(i)] !== 1) i++;
-  if (i === read.end || read.settles) return pushValue(spans, start, from, read.end);
-  return hideBetween(text, spans, start, read.end, i);
-}
-
-// The earlier rule hid a value whole, but kept each quote, backslash and $ of one whose quoted part
-// the text's quote outlasts.
-function hideAsBefore(
-  text: string,
-  quote: Quote,
-  spans: Spans,
+  spans: number[],
   start: number,
   word: number,
   end: number,
 ): number {
-  let i = Math.max(start, word);
+  const from = Math.max(start, word);
+  let i = from;
   while (i < end && QUOTING[text.charCodeAt(i)] !== 1) i++;
-  if (i === end || !outlastsQuote(text, word, end, quote))
-    return pushValue(spans, start, word, end);
+  if (i === end) return pushValue(spans, start, word, end);
+  const nested = quote !== 'none' && quote !== 'comment';
+  if (
+    nested &&
+    end - from <= MAX_QUOTED_PART &&
+    !pairsAlike(text, from, end) &&
+    !breaksWord(text, from, end) &&
+    !text.slice(from, end).includes(REDACTED)
+  )
+    return hideBetween(text, spans, start, end, from);
+  if (!outlastsQuote(text, word, end, quote)) return pushValue(spans, start, word, end);
   for (; i < end; i++) {
     if (QUOTING[text.charCodeAt(i)] !== 1) continue;
     pushValue(spans, start, start, i);
@@ -567,14 +372,33 @@ function hideAsBefore(
   return pushValue(spans, start, start, end);
 }
 
+// Hides a value up to where its word may end at some level of quoting: its first blank or
+// operator, or a backslash before one or before a JSON blank. Its quotes, backslashes, $ and #
+// stay, so however bash reads the value, no command is hidden.
+function hideToWordBreak(text: string, spans: number[], from: number, end: number): number {
+  let i = from;
+  for (; i < end; i++) {
+    const c = text.charCodeAt(i);
+    if (isBlankOrOperator(c)) break;
+    if (c !== BACKSLASH) continue;
+    let next = i + 1;
+    while (next < end && text.charCodeAt(next) === BACKSLASH) next++;
+    const after = text.charCodeAt(next);
+    if (next < end && (isBlankOrOperator(after) || JSON_BLANK[after] === 1)) break;
+    i = next;
+  }
+  return hideBetween(text, spans, from, i, from);
+}
+
 // Hides [start, end) but, from `from` on, the characters that quote, split or comment the text, so
 // bash and classifyBash() read the rest the same whichever way they read the hidden part. A run of
 // backslashes escapes the character after it at some level of quoting, so both stay when that
-// character quotes, or is the n, r or t of a JSON blank, and with `splitters` when it splits or
-// comments too. They are hidden together otherwise.
+// character quotes, and with `splitters` when it splits or comments, or is the n, r or t of a JSON
+// blank. They are hidden together otherwise. JSON ends a field with ", and a name with ":, so a , or
+// : right after a quote stays with it.
 function hideBetween(
   text: string,
-  spans: Spans,
+  spans: number[],
   start: number,
   end: number,
   from: number,
@@ -587,12 +411,16 @@ function hideBetween(
     if (c === BACKSLASH) {
       while (next < end && text.charCodeAt(next) === BACKSLASH) next++;
       const after = text.charCodeAt(next);
-      if (next < end && kept[after] !== 1 && after !== 0x6e && after !== 0x72 && after !== 0x74) {
+      if (next < end && kept[after] !== 1 && (!splitters || JSON_BLANK[after] !== 1)) {
         i = next;
         continue;
       }
       next = Math.min(next + 1, end);
-    } else if (KEPT[c] !== 1) continue;
+    } else if (
+      KEPT[c] !== 1 &&
+      !(JSON_SEPARATOR[c] === 1 && text.charCodeAt(i - 1) === DOUBLE_QUOTE)
+    )
+      continue;
     pushValue(spans, start, start, i);
     start = next;
     i = next - 1;
@@ -656,7 +484,7 @@ const closesQuote = (text: string, end: number, outside: Quote, inside: Quote): 
 // the quote outside the header's, is redacted after the closing quote, which stays.
 function pushGlued(
   text: string,
-  spans: Spans,
+  spans: number[],
   close: number,
   outside: Quote,
   width = unitLength(text, close, outside),
@@ -671,13 +499,18 @@ function pushGlued(
 // the text, since bash may read it either way.
 function hideHeaderValue(
   text: string,
-  spans: Spans,
+  spans: number[],
   start: number,
   from: number,
   end: number,
   parts: number,
 ): number {
-  if (parts >= 0 || end === from) return pushValue(spans, start, from, end);
+  if (parts >= 0 || end === from) {
+    // An unescaped $ before the closing quote may open $'…' at another level, or on a second pass,
+    // so it stays.
+    const dollar = text.charCodeAt(end - 1) === DOLLAR && text.charCodeAt(end - 2) !== BACKSLASH;
+    return pushValue(spans, start, from, dollar ? end - 1 : end);
+  }
   // The name and scheme are hidden whole, but for an unescaped blank before a # that starts a
   // comment. An escaped blank or operator is hidden, so a later rule reads on past it.
   const comment = text.charCodeAt(from) === HASH && text.charCodeAt(from - 2) !== BACKSLASH;
@@ -734,7 +567,7 @@ function innerHeaderWord(
   match: RegExpExecArray,
   opener: string,
   quote: Quote,
-  spans: Spans,
+  spans: number[],
 ): number {
   const after: string | undefined = match[2];
   const start = match.index + 1 + (after?.length ?? 0);
@@ -767,7 +600,7 @@ function quotedHeaderWord(
   match: RegExpExecArray,
   nameQuote: string | undefined,
   quote: Quote,
-  spans: Spans,
+  spans: number[],
 ): number {
   const after: string | undefined = match[2];
   const from = match.index + match[0].length;
@@ -989,18 +822,26 @@ const curlShortValue = (c: number): CurlValue => {
   return CURL_CREDENTIAL[c] === 1 ? 'credential' : 'other';
 };
 
+// Where a quote sits in a short flag's word. curl reads -"u", "-u" and \-u as -u. A quote before
+// the letter, as in -"u", may close after it, so the value is hidden alone or with all of its word,
+// keeping its quotes. A word that starts with a quote or a backslash, as "-u" or \-u, may close a
+// quote the text holds, so its value is hidden only up to where its word may end.
+type FlagQuote = 'none' | 'inside' | 'leading';
+
 // Not a closure in curlCredentials: one per curl command made 1 MB of curl -H commands 25% slower.
 function redactCurlValue(
   text: string,
   quote: Quote,
-  spans: Spans,
+  spans: number[],
   kind: CurlValue,
   start: number,
   from: number,
   end: number,
-  earlier?: EarlierSpan,
+  flag: FlagQuote = 'none',
 ): void {
-  if (kind === 'credential') hideValue(text, quote, spans, start, from, end, earlier);
+  if (kind === 'credential' && flag === 'none') hideValue(text, quote, spans, start, from, end);
+  else if (kind === 'credential' && flag === 'inside') hideBetween(text, spans, from, end, from);
+  else if (kind === 'credential') hideToWordBreak(text, spans, from, end);
   if (kind !== 'header') return;
   CURL_HEADER.lastIndex = from;
   const header = CURL_HEADER.exec(text);
@@ -1011,12 +852,10 @@ function redactCurlValue(
 // (-uuser:pw, -sSu user:pw, --user=user:pw) or the next. So is a credential header after a bundled
 // -H (-sSH X-Api-Key:…, -sHX-Api-Key:…). Another option's value, as in -o -t.txt, is skipped.
 const curlCredentials: Redact = (text, match, quote, spans) => {
-  let pending: { start?: number; kind: CurlValue; earlierStart?: number } | undefined;
+  let pending: { start: number; kind: CurlValue; flag: FlagQuote } | undefined;
   return commandWords(text, match, quote, (from, end) => {
     if (pending !== undefined) {
-      const { start, kind, earlierStart } = pending;
-      const earlier: EarlierSpan = earlierStart === undefined ? null : [earlierStart, from];
-      redactCurlValue(text, quote, spans, kind, start ?? from, from, end, earlier);
+      redactCurlValue(text, quote, spans, pending.kind, pending.start, from, end, pending.flag);
       pending = undefined;
       return;
     }
@@ -1027,7 +866,7 @@ const curlCredentials: Redact = (text, match, quote, spans) => {
       if (word.includes('=')) {
         if (credential) hideValue(text, quote, spans, from, from, end);
       } else if (credential || CURL_LONG_TAKES_VALUE.has(name)) {
-        pending = { start: from, kind: credential ? 'credential' : 'other', earlierStart: from };
+        pending = { start: from, kind: credential ? 'credential' : 'other', flag: 'none' };
       }
       return;
     }
@@ -1035,20 +874,14 @@ const curlCredentials: Redact = (text, match, quote, spans) => {
     for (let k = 1; k < word.length; k++) {
       const c = word.charCodeAt(k);
       if (c >= 128 || CURL_TAKES_VALUE[c] !== 1) continue;
-      const kind = curlShortValue(c);
-      // A quote before the letter, as in -"u" or "-u", may close after it, so the value is hidden
-      // alone when it is the next word, or with all of its own.
-      const quoted = QUOTED.test(word.slice(0, k));
       const start = k === 1 ? from : from + k;
-      // The earlier rule left the value of a word that starts with a quote or backslash, as "-u"
-      // or \-u, in clear, and hid the value of -"u" from the letter on.
-      const earlierStart = word[0] === '-' ? start : undefined;
-      const earlier: EarlierSpan = earlierStart === undefined ? null : [start, from + k + 1];
-      if (ONLY_QUOTES.test(word.slice(k + 1)))
-        pending = { start: quoted ? undefined : start, kind, earlierStart };
-      else if (quoted && kind === 'credential')
-        hideValue(text, quote, spans, from, from, end, earlier);
-      else redactCurlValue(text, quote, spans, kind, start, from + k + 1, end, earlier);
+      const kind = curlShortValue(c);
+      const flag: FlagQuote =
+        word[0] !== '-' ? 'leading' : QUOTED.test(word.slice(0, k)) ? 'inside' : 'none';
+      if (ONLY_QUOTES.test(word.slice(k + 1))) pending = { start, kind, flag };
+      else if (flag === 'none' || kind !== 'credential')
+        redactCurlValue(text, quote, spans, kind, start, from + k + 1, end);
+      else redactCurlValue(text, quote, spans, kind, from, from, end, flag);
       return;
     }
   });
@@ -1115,19 +948,23 @@ export function redactSecrets(text: string, counts?: MatchFilter): string {
 function applyRule(text: string, rule: RedactionRule, counts?: MatchFilter): string {
   if (rule instanceof RegExp && counts === undefined) return text.replace(rule, REDACTED);
   const pattern = rule instanceof RegExp ? rule : rule.start;
-  const spans = new Spans(text);
+  const quotes = rule instanceof RegExp ? undefined : new QuoteTracker(text);
+  const spans: number[] = [];
   pattern.lastIndex = 0;
   for (let match = pattern.exec(text); match !== null; match = pattern.exec(text)) {
     if (counts !== undefined && !counts(text, match.index)) {
       pattern.lastIndex = match.index + 1;
       continue;
     }
-    if (rule instanceof RegExp) spans.list.push(match.index, pattern.lastIndex);
-    else pattern.lastIndex = rule.redact(text, match, spans.nest.advanceTo(match.index), spans);
+    const first = spans.length;
+    let resume = pattern.lastIndex;
+    if (quotes === undefined || rule instanceof RegExp) spans.push(match.index, resume);
+    else resume = rule.redact(text, match, quotes.advanceTo(match.index), spans);
+    for (let k = first; k < spans.length; k += 2) quotes?.skipRedacted(spans[k], spans[k + 1]);
+    pattern.lastIndex = resume;
   }
-  const { list } = spans;
-  if (list.length === 0) return text;
-  const kept = [text.slice(0, list[0])];
-  for (let k = 1; k < list.length; k += 2) kept.push(text.slice(list[k], list[k + 1]));
+  if (spans.length === 0) return text;
+  const kept = [text.slice(0, spans[0])];
+  for (let k = 1; k < spans.length; k += 2) kept.push(text.slice(spans[k], spans[k + 1]));
   return kept.join(REDACTED);
 }
