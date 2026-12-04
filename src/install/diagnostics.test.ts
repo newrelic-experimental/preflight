@@ -219,6 +219,41 @@ describe('runDiagnostics', () => {
     });
   });
 
+  describe('Check: Usage reports', () => {
+    // CI turns usage reports off, so these run as if outside it.
+    const CI_KEYS = ['CI', 'GITHUB_ACTIONS'] as const;
+    const savedCi = Object.fromEntries(CI_KEYS.map((k) => [k, process.env[k]]));
+
+    beforeEach(() => {
+      for (const k of CI_KEYS) delete process.env[k];
+    });
+
+    afterEach(() => {
+      delete process.env.NEW_RELIC_AI_USAGE_REPORTS;
+      for (const k of CI_KEYS) {
+        if (savedCi[k] === undefined) delete process.env[k];
+        else process.env[k] = savedCi[k];
+      }
+    });
+
+    it('asks the developer to choose when nothing is set', async () => {
+      const checks = await runDiagnostics(makeOpts());
+      const c = checks.find((x) => x.check === 'Usage reports')!;
+      expect(c.status).toBe('warn');
+      expect(c.detail).toBe('not set: nothing is sent until you choose');
+      expect(c.fix).not.toContain('Ignored');
+    });
+
+    it('names a setting that asked to turn reports on and was ignored', async () => {
+      process.env.NEW_RELIC_AI_USAGE_REPORTS = 'true';
+      const checks = await runDiagnostics(makeOpts());
+      const c = checks.find((x) => x.check === 'Usage reports')!;
+      expect(c.status).toBe('warn');
+      expect(c.detail).toBe('not set: nothing is sent until you choose');
+      expect(c.fix).toMatch(/^Ignored NEW_RELIC_AI_USAGE_REPORTS=true\. A setting can only turn/);
+    });
+  });
+
   describe('Check: Telemetry mode', () => {
     it('reports the resolved mode and env as its source', async () => {
       process.env.NR_AI_MODE = 'both';
@@ -1193,7 +1228,7 @@ describe('runDiagnostics', () => {
       const checks = await runDiagnostics({ configPath: '/tmp/does-not-exist.json' });
       // Every check must still be present — one throwing dependency must not
       // take down the rest of the diagnostic run.
-      expect(checks).toHaveLength(15);
+      expect(checks).toHaveLength(16);
       const check = checks.find((c) => c.check === 'Local instances');
       expect(check?.status).toBe('warn');
       expect(check?.detail).toContain('registry file is corrupt');
@@ -1264,6 +1299,6 @@ describe('runDiagnostics', () => {
 
   it('returns every check on macOS', async () => {
     const checks = await runDiagnostics(makeOpts());
-    expect(checks).toHaveLength(15);
+    expect(checks).toHaveLength(16);
   });
 });

@@ -199,6 +199,15 @@ An outbound request made by default, unlike the opt-in webhook and forwarding cl
 - The cache is `<storagePath>/pricing-cache.json`, written atomically through a per-process temp file with mode `0o600`. It is refetched at server start when older than a day. A long-running server rechecks hourly, does nothing while the cache is unchanged and under a day old, and otherwise refetches only once the cache is a day old.
 - Opt out with `NEW_RELIC_AI_PRICING_REFRESH=false` or `pricingRefresh: false`. `highSecurity=true` forces it off. When off, nothing is fetched and no cache file is read or written.
 
+### Usage reports — `src/usage-reports/`
+
+An outbound request made only after the developer says yes, or an administrator sets `NEW_RELIC_AI_USAGE_REPORTS=true` or `usageReports: true`. `highSecurity=true` and `DO_NOT_TRACK=1` force it off.
+
+- The endpoint is a constant, `USAGE_REPORTS_ENDPOINT` in `constants.ts`. Requests use `redirect: 'error'` and a 5 s timeout. After three failed sends in a row a process stops sending until it restarts.
+- Each event is built from a fixed field list (`EVENT_PROPERTIES`); any other property is dropped, string values are cut to 64 characters, and no `context` object is sent. A test checks the list against PRIVACY.md.
+- Local files live in `<storagePath>/usage-reports/` with `0o700` directories and `0o600` files: `consent.json`, `install-id`, `pending/`, `claims/` and `sent.log`. A "no" or `preflight usage-reports disable` deletes all of them except `consent.json`.
+- The answer is taken only from a person: `preflight usage-reports enable` needs a terminal, the dashboard accepts "yes" only with `Sec-Fetch-Site: same-origin` and only while the question is open, and an MCP form answered faster than 300 ms isn't recorded.
+
 ### Proxy body limits — `proxy-manager.ts`
 
 `readBody()` enforces:
