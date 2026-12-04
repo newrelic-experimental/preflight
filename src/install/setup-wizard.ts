@@ -23,6 +23,7 @@ import { migrateStoragePath } from './migrate.js';
 import { runInstallCli, verifyBinaryOnPath } from './cli.js';
 import { detectUpdateSupport, findRepoRoot, upgradeCommandFor } from './update-support.js';
 import { writeJsonFile } from './json-utils.js';
+import { addWizardTier, askForTier } from './wizard-tier.js';
 import { openUrl } from './open-url.js';
 import { askUsageReportsInWizard } from '../usage-reports/wizard.js';
 import {
@@ -667,7 +668,29 @@ export async function runSetupWizard(
       retentionChosen,
     });
 
-    writeJsonFile(CONFIG_PATH, config, DEFAULT_STORAGE_PATH);
+    // Step 5.9: One more tier (cloud and both only: tiers under local fail config load).
+    let configToWrite: Record<string, unknown> = config;
+    if (mode !== 'local') {
+      const tierChoice = await askForTier(ask, print);
+      if (tierChoice) {
+        try {
+          const added = addWizardTier(config, tierChoice);
+          configToWrite = added.config;
+          if (!added.changed) {
+            print(
+              `  ℹ A tier named "${String(tierChoice.tier.name)}" already exists. Left as it was.`,
+            );
+          }
+          for (const line of added.notes) print(`  → ${line}`);
+        } catch (err) {
+          print(
+            `  ⚠ Tier not added: ${err instanceof Error ? err.message : String(err)}. Run the wizard again to retry.`,
+          );
+        }
+      }
+    }
+
+    writeJsonFile(CONFIG_PATH, configToWrite, DEFAULT_STORAGE_PATH);
     print(`Config written to ${CONFIG_PATH}`);
 
     // Step 5c: Starter alert rules (local + both modes only).
