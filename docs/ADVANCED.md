@@ -293,7 +293,21 @@ Requires `mode: "cloud"` or `mode: "both"`. Tiers fan out the cloud export path;
 | `eventTypes`                    | yes          | Non-empty. Either `["*"]` (everything) or an explicit list of known event types.                                                     |
 | `metrics`                       | no           | `nr` only. `true` sends this tier the aggregated gauges too. See [Gauges on more than one tier](#gauges-on-more-than-one-tier).      |
 
-There is no environment variable or CLI flag for `tiers` — config file only.
+There is no environment variable for `tiers`. Edit the config file, or add one tier with `preflight install --tier-file`.
+
+### Adding a tier with `preflight install`
+
+`preflight install --tier-file tier.json` merges the tier in `tier.json` (the same fields as above, with an optional `collectorHost`) into `config.json`, without hand-editing it. It works with `--target-user`, so a fleet script can run it as root for each user. The merge:
+
+- **Keeps the existing account.** A flat `licenseKey`/`licenseKeyCommand` and `accountId` are written out as a `default` tier with `eventTypes: ["*"]` and `metrics: true`. Once a `tiers` array exists the flat key no longer ships, so without this the user's own telemetry would stop.
+- **Places the tier.** The new tier is appended by default, so the user's own account stays the primary tier. The primary tier alone carries the audit log entries (tool, file path, command), OTLP and send-health, whatever its `eventTypes` say. `--tier-position first` puts the new tier first, which makes it primary if it is an `nr` tier; use it for an IT account that should receive everything.
+- **Is idempotent by tier name.** A second run with a tier of the same name changes nothing, so a script can run on every machine.
+- **Leaves an existing `tiers` array alone** and only adds the new tier.
+- **Moves `mode` from `local` or unset to `both`**, because `tiers` under `local` fails config load. `cloud` and `both` are kept.
+- **Gives a config with no key the tier's key** as its top-level key, because cloud and both modes still require one.
+- **Lifts `collectorHost`** from the tier to the top level, where it applies to every tier, and only when the config has none. A value the config already has is kept.
+
+Use `licenseKeyCommand` in the tier file so the key is never written to `config.json`. `tier.json` is read and validated like the config loader would before any file is written, so a malformed tier leaves the machine unchanged. With `--target-user` the file is read as that user, so it must be readable by them, and the path must be absolute because that install runs from the user's home.
 
 ### Event-type sensitivity
 

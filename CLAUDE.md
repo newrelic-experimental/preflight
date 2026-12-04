@@ -207,7 +207,7 @@ The **primary tier** is the first NR-type tier in array order. It always carries
 
 `src/transport/tier-types.ts` owns `KNOWN_EVENT_TYPES` (all 16 emitted `eventType` values) and `EVENT_TYPE_SENSITIVITY`, which classifies each as `safe-shared` (aggregate counts/durations/costs) or `personal-only` (raw or lightly-redacted per-call detail: bash commands, file paths, agent descriptions, audit specifics). **Adding a new event type to `nr-ingest.ts` requires adding it to both** — `EVENT_TYPE_SENSITIVITY`'s `Record<KnownEventType, …>` type turns a forgotten entry into a compile error. `validateTiers()` warns (never blocks) when a `personal-only` type is routed to any tier other than `default`.
 
-When the config file has no `tiers` array, `loadMcpConfig()` synthesizes one implicit tier (`name: 'default'`, `eventTypes: ['*']`) from the flat `licenseKey`/`accountId`, in memory only — existing single-account deployments behave exactly as before. An explicit `tiers` array while `mode === 'local'` is a config-load error.
+When the config file has no `tiers` array, `loadMcpConfig()` synthesizes one implicit tier (`name: 'default'`, `eventTypes: ['*']`) from the flat `licenseKey`/`accountId`, in memory only — existing single-account deployments behave exactly as before. An explicit `tiers` array while `mode === 'local'` is a config-load error. `mergeTier()` (`src/transport/tier-merge.ts`) is the one pure function that adds a tier to a raw config object; `preflight install --tier-file` calls it.
 
 ## Security
 
