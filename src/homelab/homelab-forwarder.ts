@@ -1,5 +1,6 @@
 import { Agent } from 'undici';
 import { createLogger } from '../core/index.js';
+import { isSyntheticSessionId } from '../hooks/synthetic-session-id.js';
 import { validateSsrfUrl, createSsrfSafeLookup } from '../security/ssrf.js';
 import type { ToolCallRecord } from '../storage/types.js';
 
@@ -12,15 +13,20 @@ export interface HomelabForwarderOptions {
   readonly serverUrl: string;
   readonly token: string;
   readonly developer: string;
+  readonly ownSessionId: () => string;
+}
+
+interface Forwarded {
   readonly sessionId: string;
+  readonly record: ToolCallRecord;
 }
 
 export class HomelabForwarder {
   private readonly serverUrl: string;
   private readonly token: string;
   private readonly developer: string;
-  private readonly sessionId: string;
-  private buffer: ToolCallRecord[] = [];
+  private readonly ownSessionId: () => string;
+  private buffer: Forwarded[] = [];
   private timer: ReturnType<typeof setInterval> | null = null;
   private stopped = false;
   // Built once and reused for every post() call. Its connect.lookup resolves
@@ -36,7 +42,7 @@ export class HomelabForwarder {
     this.serverUrl = opts.serverUrl;
     this.token = opts.token;
     this.developer = opts.developer;
-    this.sessionId = opts.sessionId;
+    this.ownSessionId = opts.ownSessionId;
     this.dispatcher = new Agent({
       connect: {
         lookup: createSsrfSafeLookup('HomelabForwarder (resolved)', { allowPrivateNetworks: true }),
@@ -54,16 +60,23 @@ export class HomelabForwarder {
 
   enqueue(record: ToolCallRecord): void {
     if (this.stopped) return;
+    const sessionId = record.sessionId ?? this.ownSessionId();
+    if (isSyntheticSessionId(sessionId)) return;
     if (this.buffer.length >= MAX_BUFFER_SIZE) {
       this.buffer.shift();
     }
-    this.buffer.push(record);
+    this.buffer.push({ sessionId, record });
   }
 
   async flush(): Promise<void> {
     if (this.buffer.length === 0) return;
-    const batch = this.buffer.splice(0);
-    await this.post(batch);
+    const bySession = new Map<string, ToolCallRecord[]>();
+    for (const { sessionId, record } of this.buffer.splice(0)) {
+      const records = bySession.get(sessionId);
+      if (records) records.push(record);
+      else bySession.set(sessionId, [record]);
+    }
+    await Promise.all([...bySession].map(([sessionId, records]) => this.post(sessionId, records)));
   }
 
   async stop(): Promise<void> {
@@ -78,10 +91,10 @@ export class HomelabForwarder {
     });
   }
 
-  private async post(records: ToolCallRecord[]): Promise<void> {
+  private async post(sessionId: string, records: ToolCallRecord[]): Promise<void> {
     const payload = JSON.stringify({
       developer: this.developer,
-      sessionId: this.sessionId,
+      sessionId,
       records,
     });
     try {
