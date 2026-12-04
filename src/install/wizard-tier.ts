@@ -1,4 +1,4 @@
-import { resolve } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
 
 import { mergeTier } from '../transport/tier-merge.js';
 import type { TierPosition } from '../transport/tier-merge.js';
@@ -23,14 +23,24 @@ function splitCommand(raw: string): string[] {
   return raw.split(/\s+/).filter((part) => part !== '');
 }
 
+export interface AskForTierOptions {
+  /**
+   * Stores a typed tier key somewhere other than `config.json` and returns the
+   * argv that reads it back, or null when that failed. Absent when the machine
+   * has no such store, in which case a key command is required.
+   */
+  readonly storeKey?: (tierName: string, key: string) => string[] | null;
+}
+
 /**
  * Asks whether to add one more destination and, if so, what it is. Returns
- * null when the user declines. Nothing here writes a file: the caller merges
- * the answer with `addWizardTier`.
+ * null when the user declines or the tier's key could not be stored. Nothing
+ * here writes a file: the caller merges the answer with `addWizardTier`.
  */
 export async function askForTier(
   ask: WizardPrompts,
   print: (line: string) => void,
+  options: AskForTierOptions = {},
 ): Promise<WizardTierChoice | null> {
   print('\nA tier sends a copy of your events to one more destination, such as a shared team');
   print('or organization account, or a directory on disk. Your own account keeps working.');
@@ -62,23 +72,37 @@ export async function askForTier(
         v === '' || ACCOUNT_ID_PATTERN.test(v) ? undefined : 'Must be 1–12 digits.',
     });
     const command = await ask.text({
-      message:
-        'Tier key command — a command that prints this tier’s license key, so the key stays out of config.json (Enter to type the key instead)',
+      message: options.storeKey
+        ? 'Tier key command — a command that prints this tier’s license key (Enter to type the key and store it in the macOS Keychain instead)'
+        : 'Tier key command — a command that prints this tier’s license key, so the key stays out of config.json',
       placeholder: '/usr/local/libexec/nr-preflight-key',
+      validate: (v) => {
+        if (v === '') return options.storeKey ? undefined : 'A key command is required.';
+        return isAbsolute(splitCommand(v)[0] ?? '')
+          ? undefined
+          : 'Start with the absolute path to the program, such as /usr/local/bin/op.';
+      },
     });
     destination = { type: 'nr', ...(accountId ? { accountId } : {}) };
     if (command) {
       destination.licenseKeyCommand = splitCommand(command);
-    } else {
-      destination.licenseKey = await ask.password({
-        message: 'Tier license key — written to config.json',
+    } else if (options.storeKey) {
+      const key = await ask.password({
+        message: 'Tier license key — stored in the macOS Keychain, not in config.json',
         validate: (v) => (v === '' ? 'A license key is required.' : undefined),
       });
+      const argv = options.storeKey(name, key);
+      if (!argv) {
+        print('  ⚠ Tier not added: its key could not be stored. Use a key command instead.');
+        return null;
+      }
+      destination.licenseKeyCommand = argv;
     }
   } else {
     const path = await ask.text({
       message: 'Tier directory — where the JSONL files are written',
-      validate: (v) => (v === '' ? 'A directory is required.' : undefined),
+      validate: (v) =>
+        isAbsolute(v) ? undefined : 'Type an absolute path. A leading ~ is not expanded.',
     });
     destination = { type: 'local', path: resolve(path) };
   }
@@ -114,7 +138,7 @@ export async function askForTier(
   if (type === 'nr') {
     const metrics = await ask.confirm({
       message:
-        'Send this tier the aggregated gauges too? Without them, dashboards and alerts that read FROM Metric are empty in that account',
+        'Send this tier the aggregated gauges too? They carry developer, session_id and repo_url. Without them, dashboards and alerts that read FROM Metric are empty in that account',
       initialValue: true,
     });
     if (metrics) tier.metrics = true;

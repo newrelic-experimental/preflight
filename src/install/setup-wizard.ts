@@ -671,7 +671,22 @@ export async function runSetupWizard(
     // Step 5.9: One more tier (cloud and both only: tiers under local fail config load).
     let configToWrite: Record<string, unknown> = config;
     if (mode !== 'local') {
-      const tierChoice = await askForTier(ask, print);
+      const tierChoice = await askForTier(ask, print, {
+        ...(isKeychainSupported() && {
+          storeKey: (tierName: string, key: string) => {
+            try {
+              const argv = storeInKeychain('licenseKey', key, undefined, tierName);
+              print(`  ✓ Tier key stored in the macOS Keychain`);
+              return argv;
+            } catch (err) {
+              print(
+                `  ⚠ Could not store the tier key in the Keychain (${err instanceof Error ? err.message : String(err)}).`,
+              );
+              return null;
+            }
+          },
+        }),
+      });
       if (tierChoice) {
         try {
           const added = addWizardTier(config, tierChoice);
