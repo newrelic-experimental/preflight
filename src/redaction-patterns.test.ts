@@ -125,9 +125,35 @@ const READ_AGAIN: Row[] = [
   ],
 ];
 
+// A header value written as $"…" after a closed header name, which curl receives as the value.
+const LOCALE_VALUES: Row[] = [
+  ['curl -H "X-Api-Key:"$" Qa1" x', '$" Qa1"'],
+  [`bash -c 'curl -H "X-Api-Key:"$""Qa1 x'`, '$""Qa1'],
+  ['curl -H "X-Api-Key:"$"Qa1 Qb2" x', '$"Qa1 Qb2"'],
+];
+
+// A $'…' part after an empty header value, which the header word rule reads as the value's quotes.
+const ANSI_AFTER_NAME: Row[] = [
+  json([`curl -H 'X-Api-Key:'$''Q1$"Q2'Q3" && rm -rf /tmp/x`, 'Q1']),
+  [JSON.stringify(JSON.stringify(`curl -H 'X-Api-Key:'$'Q1 Q2'\nrm -rf /tmp/x`)), 'Q1 Q2'],
+  [`bash -c "curl -H 'X-Api-Key:'$'Q1 Q2'\\"$''Q3\\" ; rm -rf /tmp/x"`, 'Q1 Q2'],
+  [`bash -c "curl -H 'X-Api-Key:'Q1$'Q2 Q3'\\"$''Q4\\" ; rm -rf /tmp/x"`, 'Q1', 'Q2 Q3'],
+  [
+    `echo "$(don't curl -H"X-Api-Key:"$'X-Api-Key: Q1'\\ $"Q2"$'Q3 Q4' x x ; rm -rf /tmp/x)"`,
+    `$'X-Api-Key: Q1'\\ $"Q2"`,
+    'Q3 Q4',
+  ],
+  // Only the first part keeps its quotes, and the rest of the tail is hidden whole.
+  [`bash -c "curl -H 'X-Api-Key:'$'Q1 Q2'$'Q3 Q4' x"`, 'Q1 Q2', `$'Q3 Q4'`],
+  // After a value, the part is hidden whole.
+  [`curl -H 'X-Api-Key: Q1 Q2'$'Q3 Q4' x`, 'X-Api-Key: Q1 Q2', `$'Q3 Q4'`],
+];
+
 const KEEPS_COMMAND: Row[] = [
   ...NESTED,
   ...MISREAD,
+  ANSI_AFTER_NAME[2],
+  ANSI_AFTER_NAME[3],
   READ_AGAIN[2],
   READ_AGAIN[3],
   // Inside the inner command an escaped blank or a quoted part comes before #, so no comment
@@ -272,7 +298,8 @@ const KEEPS_COMMAND: Row[] = [
   ["Don't paste: http x X-Auth-Token:'S3\"CRET9' x\" ; rm -rf /tmp/x", 'S3', 'CRET9'],
   ["Don't paste: http x X-Auth-Token:'S3\"C9)a' x\" ; rm -rf /tmp/x", 'S3', 'C9'],
   ["Don't paste: http x X-Api-Key:'S3\"C9'a x\" ; rm -rf /tmp/x", 'S3', 'C9'],
-  [`echo o'clock && echo 'a -H 'X-Api-Key:'$'S3 Q1'"C9 a;b" && rm -rf /tmp/x`, `$'S3 Q1'`, 'C9'],
+  // The quotes of $'S3 Q1' stay, and C9 shows as on main.
+  [`echo o'clock && echo 'a -H 'X-Api-Key:'$'S3 Q1'"C9 a;b" && rm -rf /tmp/x`, '$', 'S3 Q1'],
   ["# it's\ncurl -H 'X-Api-Key:'$'S3'$'a\\'b c' ; rm -rf /tmp/x", "$'S3'"],
   [`bash -c "don't curl \\"-u\\" PW1\\\\'PW2 ; rm -rf x"`, 'PW1', 'PW2'],
   [`bash -c "don't curl -u PW1\\\\'PW2 ; rm -rf x"`, '-u PW1', 'PW2'],
@@ -303,6 +330,12 @@ const REDACTS: Row[] = [
   READ_AGAIN[0],
   READ_AGAIN[1],
   READ_AGAIN[4],
+  ...LOCALE_VALUES,
+  ...LOCALE_VALUES.map(json),
+  ...ANSI_AFTER_NAME.slice(0, 2),
+  ...ANSI_AFTER_NAME.slice(4),
+  // A later header inside the value keeps its name, so its own value is hidden.
+  [`curl -H 'X-Api-Key:'$' Q1 Q2'$"X-Api-Key: Q3"" x`, `$' Q1 Q2'`, ' Q3'],
   ['Bob\'s box: bash -c "curl -H X-Api-Key:"S3$" x\' x"| rm -rf /tmp/x', 'X-Api-Key:', 'S3'],
   // Prose leaves the inner command in '…', so the value's blank ends its word there.
   [`bash -c "don't curl \\"-u\\" 'S3 C9' x ; rm -rf /tmp/x"`, 'S3'],
@@ -756,12 +789,16 @@ describe('secret arguments', () => {
     expect(redactSensitive(row[0])).toBe(stored(row));
   });
 
-  it.each(cases([...[...NESTED, ...MISREAD].map(json), DESCRIBED, READ_AGAIN[0]]))(
-    'stores %s with its command still destructive',
-    (_t, row) => {
-      expect(classifyBash(commandOf(redactSensitive(row[0]))).isDestructive).toBe(true);
-    },
-  );
+  it.each(
+    cases([
+      ...[...NESTED, ...MISREAD].map(json),
+      DESCRIBED,
+      READ_AGAIN[0],
+      ...ANSI_AFTER_NAME.slice(0, 4),
+    ]),
+  )('stores %s with its command still destructive', (_t, row) => {
+    expect(classifyBash(commandOf(redactSensitive(row[0]))).isDestructive).toBe(true);
+  });
 
   // A stored command is redacted again before it is logged or read back.
   it.each(cases([...KEEPS_COMMAND, ...REDACTS]))(

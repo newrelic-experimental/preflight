@@ -227,8 +227,10 @@ function plainRun(text: string, from: number): number {
 }
 
 // Where the plain characters and plain parts that start a word's rest end. Hiding them leaves the
-// rest read the same, inside bash -c too, which a value read to the end of its word may not.
-function plainTail(text: string, from: number, quote: Quote): number {
+// rest read the same, inside bash -c too, which a value read to the end of its word may not. Given
+// `spans`, it hides them, but for the quotes of a first $'…' part.
+function plainTail(text: string, from: number, quote: Quote, spans?: number[]): number {
+  let start = from;
   for (let end = skipPlain(text, from); ;) {
     // A plain $'…' part reads as a plain '…' part does.
     const ansi = text.charCodeAt(end) === DOLLAR && text.charCodeAt(end + 1) === SINGLE_QUOTE;
@@ -241,7 +243,12 @@ function plainTail(text: string, from: number, quote: Quote): number {
           ? 1
           : 0;
     const close = width === 0 ? -1 : plainPartClose(text, at, width);
-    if (close < 0) return end;
+    if (close < 0) return spans === undefined ? end : pushValue(spans, start, start, end);
+    if (ansi && spans !== undefined && start === from) {
+      pushValue(spans, start, start, end);
+      pushValue(spans, at + 1, at + 1, close);
+      start = close + 1;
+    }
     end = skipPlain(text, close + width);
   }
 }
@@ -481,15 +488,19 @@ const closesQuote = (text: string, end: number, outside: Quote, inside: Quote): 
   unitAt(text, end, outside) === (inside === 'double' ? DOUBLE_QUOTE : SINGLE_QUOTE);
 
 // A header's quote may close before its word ends, as in 'X-Api-Key: a b'"c". Its plain tail, in
-// the quote outside the header's, is redacted after the closing quote, which stays.
+// the quote outside the header's, is redacted after the closing quote, which stays. After an empty
+// value, as in 'X-Api-Key:'$'a b', the header word rule reads the closing quote as opening the
+// value's and the ' of $' as closing it, so the quotes of a $'…' part there stay.
 function pushGlued(
   text: string,
   spans: number[],
   close: number,
   outside: Quote,
   width = unitLength(text, close, outside),
+  empty = false,
 ): number {
   const next = close + width;
+  if (empty) return plainTail(text, next, outside, spans);
   return pushValue(spans, next, next, plainTail(text, next, outside));
 }
 
@@ -506,9 +517,12 @@ function hideHeaderValue(
   parts: number,
 ): number {
   if (parts >= 0 || end === from) {
-    // An unescaped $ before the closing quote may open $'…' at another level, or on a second pass,
-    // so it stays.
-    const dollar = text.charCodeAt(end - 1) === DOLLAR && text.charCodeAt(end - 2) !== BACKSLASH;
+    // An unescaped $ before a closing ' may open $'…' at another level, or on a second pass, so it
+    // stays. Before " it is hidden: $"…" reads as "…" does, and a later rule reads on past it.
+    const dollar =
+      text.charCodeAt(end - 1) === DOLLAR &&
+      text.charCodeAt(end) === SINGLE_QUOTE &&
+      text.charCodeAt(end - 2) !== BACKSLASH;
     return pushValue(spans, start, from, dollar ? end - 1 : end);
   }
   // The name and scheme are hidden whole, but for an unescaped blank before a # that starts a
@@ -535,7 +549,7 @@ const headerValue: Redact = (text, match, quote, spans) => {
   if (inside === 'none') hideValue(text, quote, spans, start, from, end);
   else hideHeaderValue(text, spans, start, from, end, parts);
   return close >= 0 || closesQuote(text, end, quote, inside)
-    ? pushGlued(text, spans, end, quote)
+    ? pushGlued(text, spans, end, quote, undefined, end === from)
     : end;
 };
 

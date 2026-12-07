@@ -181,14 +181,20 @@ function plainRun(text, from) {
   }
   return i;
 }
-function plainTail(text, from, quote) {
+function plainTail(text, from, quote, spans) {
+  let start = from;
   for (let end = skipPlain(text, from); ; ) {
     const ansi = text.charCodeAt(end) === DOLLAR && text.charCodeAt(end + 1) === SINGLE_QUOTE;
     const at = ansi ? end + 1 : end;
     const c = text.charCodeAt(at);
     const width = quote === "double" && c === BACKSLASH && text.charCodeAt(at + 1) === DOUBLE_QUOTE ? 2 : c === SINGLE_QUOTE || c === DOUBLE_QUOTE ? 1 : 0;
     const close = width === 0 ? -1 : plainPartClose(text, at, width);
-    if (close < 0) return end;
+    if (close < 0) return spans === void 0 ? end : pushValue(spans, start, start, end);
+    if (ansi && spans !== void 0 && start === from) {
+      pushValue(spans, start, start, end);
+      pushValue(spans, at + 1, at + 1, close);
+      start = close + 1;
+    }
     end = skipPlain(text, close + width);
   }
 }
@@ -346,13 +352,14 @@ var quoteOpenedBy = (opener, quote) => {
   return opener === '"' || opener === '\\"' && quote === "double" ? "double" : "none";
 };
 var closesQuote = (text, end, outside, inside) => inside !== "none" && unitAt(text, end, outside) === (inside === "double" ? DOUBLE_QUOTE : SINGLE_QUOTE);
-function pushGlued(text, spans, close, outside, width = unitLength(text, close, outside)) {
+function pushGlued(text, spans, close, outside, width = unitLength(text, close, outside), empty = false) {
   const next = close + width;
+  if (empty) return plainTail(text, next, outside, spans);
   return pushValue(spans, next, next, plainTail(text, next, outside));
 }
 function hideHeaderValue(text, spans, start, from, end, parts) {
   if (parts >= 0 || end === from) {
-    const dollar = text.charCodeAt(end - 1) === DOLLAR && text.charCodeAt(end - 2) !== BACKSLASH;
+    const dollar = text.charCodeAt(end - 1) === DOLLAR && text.charCodeAt(end) === SINGLE_QUOTE && text.charCodeAt(end - 2) !== BACKSLASH;
     return pushValue(spans, start, from, dollar ? end - 1 : end);
   }
   const comment = text.charCodeAt(from) === HASH && text.charCodeAt(from - 2) !== BACKSLASH;
@@ -374,7 +381,7 @@ var headerValue = (text, match, quote, spans) => {
   const end = wordEnd(text, from, quote, parts);
   if (inside === "none") hideValue(text, quote, spans, start, from, end);
   else hideHeaderValue(text, spans, start, from, end, parts);
-  return close >= 0 || closesQuote(text, end, quote, inside) ? pushGlued(text, spans, end, quote) : end;
+  return close >= 0 || closesQuote(text, end, quote, inside) ? pushGlued(text, spans, end, quote, void 0, end === from) : end;
 };
 var INNER_QUOTE_WORD = new RegExp(String.raw`^(?:${INNER_QUOTE})$`);
 var isInnerQuote = (opener) => opener !== void 0 && INNER_QUOTE_WORD.test(opener);
