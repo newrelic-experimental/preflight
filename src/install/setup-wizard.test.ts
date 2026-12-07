@@ -416,6 +416,33 @@ describe('buildConfig on a config that already has tiers', () => {
     });
   });
 
+  it('replaces the default tier key command with a newly typed plaintext key', () => {
+    const withCommand = {
+      ...existing,
+      licenseKey: undefined,
+      licenseKeyCommand: ['/usr/bin/security', 'find-generic-password', '-w'],
+      tiers: [
+        {
+          name: 'default',
+          destination: {
+            type: 'nr',
+            licenseKeyCommand: ['/usr/bin/security', 'find-generic-password', '-w'],
+            accountId: '111',
+          },
+          eventTypes: ['*'],
+          metrics: true,
+        },
+      ],
+    };
+
+    const config = buildConfig(withCommand, { ...inputs, mode: 'cloud' });
+    const destination = (config.tiers as Array<{ destination: Record<string, unknown> }>)[0]
+      .destination;
+
+    expect(config).not.toHaveProperty('licenseKeyCommand');
+    expect(destination).toEqual({ type: 'nr', licenseKey: 'NEW-KEY', accountId: '999' });
+  });
+
   it('leaves a config without a default tier as it was', () => {
     const noDefault = { ...existing, tiers: [existing.tiers[1]] };
 
