@@ -7,6 +7,7 @@ import {
   WILDCARD_EVENT_TYPE,
   validateTiers,
 } from '../transport/tier-types.js';
+import { REGIONS } from './regions.js';
 import type { WizardPrompts } from './wizard-prompts.js';
 
 export interface WizardTierChoice {
@@ -15,6 +16,8 @@ export interface WizardTierChoice {
 }
 
 type EventTypeChoice = 'safe' | 'all' | 'custom';
+
+const INHERIT_REGION = 'inherit';
 
 const ACCOUNT_ID_PATTERN = /^\d{1,12}$/;
 
@@ -98,6 +101,19 @@ export async function askForTier(
       }
       destination.licenseKeyCommand = argv;
     }
+    const region = await ask.select<string>({
+      message: 'Tier region — where this tier’s New Relic account lives',
+      options: [
+        {
+          value: INHERIT_REGION,
+          label: 'Same as my own account',
+          hint: 'uses the top-level setting, then the key’s prefix',
+        },
+        ...REGIONS.map((r) => ({ value: r.key, label: r.menuLabel, hint: r.displayHost })),
+      ],
+      initialValue: INHERIT_REGION,
+    });
+    if (region !== INHERIT_REGION) destination.collectorHost = region;
   } else {
     const path = await ask.text({
       message: 'Tier directory — where the JSONL files are written',

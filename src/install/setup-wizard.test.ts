@@ -619,6 +619,7 @@ describe('setup-wizard idempotency and env-detection', () => {
         'nr',
         '2222222',
         '/usr/local/libexec/team-key',
+        'inherit',
         'safe',
         'y',
         'last',
@@ -646,7 +647,7 @@ describe('setup-wizard idempotency and env-detection', () => {
     });
 
     it('puts the tier first when asked, making it the primary tier', async () => {
-      tierAnswers = ['y', 'org', 'nr', '', '/usr/local/libexec/org-key', 'all', 'n', 'first'];
+      tierAnswers = ['y', 'org', 'nr', '', '/usr/local/libexec/org-key', 'eu', 'all', 'n', 'first'];
       sequenceAnswers(...CLOUD_ANSWERS);
 
       await runSetupWizard();
@@ -655,6 +656,27 @@ describe('setup-wizard idempotency and env-detection', () => {
       expect(tiers.map((t) => t.name)).toEqual(['org', 'default']);
       expect(tiers[0].eventTypes).toEqual(['*']);
       expect(tiers[0].metrics).toBeUndefined();
+      expect(tiers[0].destination).toMatchObject({ collectorHost: 'eu' });
+    });
+
+    it('writes no collectorHost on a tier that keeps its own account region', async () => {
+      tierAnswers = [
+        'y',
+        'team',
+        'nr',
+        '',
+        '/usr/local/libexec/team-key',
+        'inherit',
+        'safe',
+        'y',
+        'last',
+      ];
+      sequenceAnswers(...CLOUD_ANSWERS);
+
+      await runSetupWizard();
+
+      const tiers = writtenConfig().tiers as { destination: Record<string, unknown> }[];
+      expect(tiers[1].destination).not.toHaveProperty('collectorHost');
     });
 
     it('adds a local directory tier', async () => {
@@ -695,6 +717,7 @@ describe('setup-wizard idempotency and env-detection', () => {
         'nr',
         '',
         '/usr/local/libexec/team-key',
+        'inherit',
         'custom',
         'NotAnEventType',
       ];
