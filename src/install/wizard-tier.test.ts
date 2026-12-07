@@ -90,9 +90,9 @@ function scriptedPrompts(answers: string[]): { ask: WizardPrompts; rejected: str
 
 describe('askForTier', () => {
   const noPrint = (): void => undefined;
-  // confirm, name, type, account id, then the answers under test, then events, gauges, position
+  // confirm, name, type, account id, then the key answers under test, then region, events, gauges, position
   const NR_HEAD = ['y', 'team', 'nr', ''];
-  const NR_TAIL = ['safe', 'y', 'last'];
+  const NR_TAIL = ['inherit', 'safe', 'y', 'last'];
 
   it('asks again when the key command does not start with an absolute path', async () => {
     const { ask, rejected } = scriptedPrompts([
@@ -168,6 +168,43 @@ describe('askForTier', () => {
     const choice = await askForTier(ask, noPrint, { storeKey: () => null });
 
     expect(choice).toBeNull();
+  });
+
+  it('writes the chosen region on the destination and nothing for the same-as-mine choice', async () => {
+    const answers = (region: string): string[] => [
+      ...NR_HEAD,
+      '/usr/local/libexec/team-key',
+      region,
+      'safe',
+      'y',
+      'last',
+    ];
+
+    const eu = await askForTier(scriptedPrompts(answers('eu')).ask, noPrint);
+    const same = await askForTier(scriptedPrompts(answers('inherit')).ask, noPrint);
+
+    expect(eu?.tier.destination).toMatchObject({ type: 'nr', collectorHost: 'eu' });
+    expect(same?.tier.destination).not.toHaveProperty('collectorHost');
+  });
+
+  it('does not ask a local tier for a region', async () => {
+    const messages: string[] = [];
+    const { ask } = scriptedPrompts([
+      'y',
+      'archive',
+      'local',
+      '/var/preflight/archive',
+      'safe',
+      'last',
+    ]);
+    const select = ask.select.bind(ask);
+    const choice = await askForTier(
+      { ...ask, select: (q) => (messages.push(q.message), select(q)) },
+      noPrint,
+    );
+
+    expect(messages.some((m) => m.startsWith('Tier region'))).toBe(false);
+    expect(choice?.tier.destination).not.toHaveProperty('collectorHost');
   });
 
   it('says the gauges carry developer, session and repo identifiers', async () => {
