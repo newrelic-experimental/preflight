@@ -7666,6 +7666,7 @@ describe('api-handler GET /api/settings', () => {
         name: 'personal',
         type: 'nr',
         accountId: '12345',
+        region: 'us',
         primary: true,
         metrics: true,
         eventTypes: ['*'],

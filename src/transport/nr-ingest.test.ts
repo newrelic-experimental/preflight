@@ -44,9 +44,12 @@ import { TurnCostAttributor } from '../metrics/turn-cost-attributor.js';
 import type { TokenUsage } from '../core/index.js';
 import type { ResolvedTier } from './tier-types.js';
 import { VERSION } from '../version.js';
-import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
+import { HookEventProcessor } from '../hooks/event-processor.js';
+import { appendToHookBuffer } from '../storage/hook-buffer.js';
+import { LocalStore } from '../storage/local-store.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -1393,13 +1396,12 @@ describe('NrIngestManager', () => {
     it('emits the five ai.git.* metrics on stop when a gitEfficiencyTracker is provided, tagged with developer/session attrs', async () => {
       const sessionTracker = new SessionTracker('git-metrics-session');
       const gitEfficiencyTracker = new GitEfficiencyTracker();
-      gitEfficiencyTracker.recordToolCall(makeRecord({ command: 'git commit -m "x"' }));
-      gitEfficiencyTracker.recordToolCall(makeRecord({ command: 'git push origin feature' }));
-      gitEfficiencyTracker.recordToolCall(
-        makeRecord({ command: 'git push --force origin feature' }),
-      );
-      gitEfficiencyTracker.recordToolCall(makeRecord({ command: 'gh pr create --title "x"' }));
-      gitEfficiencyTracker.recordToolCall(makeRecord({ command: 'gh pr merge 1' }));
+      const own = (command: string) => makeRecord({ sessionId: 'sess-git-1', command });
+      gitEfficiencyTracker.recordToolCall(own('git commit -m "x"'));
+      gitEfficiencyTracker.recordToolCall(own('git push origin feature'));
+      gitEfficiencyTracker.recordToolCall(own('git push --force origin feature'));
+      gitEfficiencyTracker.recordToolCall(own('gh pr create --title "x"'));
+      gitEfficiencyTracker.recordToolCall(own('gh pr merge 1'));
 
       const manager = new NrIngestManager(
         makeIngestOptions({
@@ -1433,6 +1435,175 @@ describe('NrIngestManager', () => {
         expect(metric!.attributes?.developer).toBe('test-dev');
         expect(metric!.attributes?.session_id).toBe('sess-git-1');
       }
+    });
+
+    describe('ai.git.* per session', () => {
+      const gitGauges = async (
+        tracker: GitEfficiencyTracker,
+        sessionTraceId: string,
+      ): Promise<Record<string, number>> => {
+        mockSendMetrics.mockClear();
+        const manager = new NrIngestManager(
+          makeIngestOptions({ gitEfficiencyTracker: tracker, sessionTraceId }),
+        );
+        manager.start();
+        await manager.stop();
+        const sent = (mockSendMetrics.mock.calls[0] as unknown[])[0] as Array<{
+          name: string;
+          attributes?: Record<string, unknown>;
+          value: { sum: number };
+        }>;
+        const gauges: Record<string, number> = {};
+        for (const m of sent) {
+          if (!m.name.startsWith('ai.git.')) continue;
+          expect(m.attributes?.session_id).toBe(sessionTraceId);
+          gauges[m.name] = m.value.sum;
+        }
+        return gauges;
+      };
+
+      const earlierSessionMadeAPr = (tracker: GitEfficiencyTracker): void => {
+        const earlier = (command: string, timestamp: number) =>
+          makeRecord({ sessionId: 'sess-a', command, timestamp });
+        tracker.recordToolCall(earlier('git commit -m "a"', 1_000));
+        tracker.recordToolCall(earlier('git push origin a', 2_000));
+        tracker.recordToolCall(earlier('git push --force origin a', 3_000));
+        tracker.recordToolCall(earlier('gh pr create --fill', 4_000));
+        tracker.recordToolCall(earlier('gh pr merge 3', 5_000));
+      };
+
+      it("sends only the reporting session's own events, not the day's other sessions", async () => {
+        const tracker = new GitEfficiencyTracker();
+        earlierSessionMadeAPr(tracker);
+        tracker.replayTimeline([
+          {
+            timestamp: 6_000,
+            toolName: 'Bash',
+            durationMs: 10,
+            success: true,
+            command: 'gh pr create --fill',
+          },
+        ]);
+        tracker.hydrateGitLog([{ timestamp: 7_000, hash: 'abc1234' }]);
+        tracker.recordToolCall(
+          makeRecord({ sessionId: 'sess-b', command: 'git commit -m "b"', timestamp: 60_000 }),
+        );
+
+        expect(await gitGauges(tracker, 'sess-b')).toEqual({
+          'ai.git.commit_count': 1,
+          'ai.git.push_count': 0,
+          'ai.git.force_push_count': 0,
+          'ai.git.pr_created': 0,
+          'ai.git.pr_merged': 0,
+        });
+      });
+
+      it('counts each session only under its own id, as a stale id and then the corrected one report', async () => {
+        const tracker = new GitEfficiencyTracker();
+        earlierSessionMadeAPr(tracker);
+        tracker.recordToolCall(
+          makeRecord({
+            sessionId: 'sess-b',
+            toolName: 'mcp__github__create_pull_request',
+            createdPrNumber: '8',
+            timestamp: 60_000,
+          }),
+        );
+
+        expect(await gitGauges(tracker, 'sess-a')).toEqual({
+          'ai.git.commit_count': 1,
+          'ai.git.push_count': 2,
+          'ai.git.force_push_count': 1,
+          'ai.git.pr_created': 1,
+          'ai.git.pr_merged': 1,
+        });
+        expect(await gitGauges(tracker, 'sess-b')).toEqual({
+          'ai.git.commit_count': 0,
+          'ai.git.push_count': 0,
+          'ai.git.force_push_count': 0,
+          'ai.git.pr_created': 1,
+          'ai.git.pr_merged': 0,
+        });
+      });
+
+      it('sends every session a --local process drained under its local- id, as its cost is', async () => {
+        const tracker = new GitEfficiencyTracker();
+        earlierSessionMadeAPr(tracker);
+        tracker.replayTimeline([
+          {
+            timestamp: 6_000,
+            toolName: 'Bash',
+            durationMs: 10,
+            success: true,
+            command: 'gh pr create --fill',
+          },
+        ]);
+        tracker.hydrateGitLog([{ timestamp: 7_000, hash: 'abc1234' }]);
+        tracker.recordToolCall(
+          makeRecord({ sessionId: 'sess-b', command: 'git commit -m "b"', timestamp: 60_000 }),
+        );
+
+        expect(await gitGauges(tracker, 'local-1700000000000')).toEqual({
+          'ai.git.commit_count': 2,
+          'ai.git.push_count': 2,
+          'ai.git.force_push_count': 1,
+          'ai.git.pr_created': 1,
+          'ai.git.pr_merged': 1,
+        });
+      });
+
+      it('sends none of the sessions drained under a pending- id, which its adopted id reports', async () => {
+        const tracker = new GitEfficiencyTracker();
+        earlierSessionMadeAPr(tracker);
+
+        expect(await gitGauges(tracker, 'pending-1700000000000')).toEqual({
+          'ai.git.commit_count': 0,
+          'ai.git.push_count': 0,
+          'ai.git.force_push_count': 0,
+          'ai.git.pr_created': 0,
+          'ai.git.pr_merged': 0,
+        });
+      });
+
+      it('leaves out a session a live --stdio engine owns when --local drains the shared store', async () => {
+        const storeDir = mkdtempSync(resolve(tmpdir(), 'nr-ingest-git-local-'));
+        try {
+          const commit = (sessionId: string, toolUseId: string, timestamp: number): void => {
+            const call = {
+              tool: 'Bash',
+              sessionId,
+              toolUseId,
+              toolInput: { command: 'git commit -m x' },
+            };
+            const buffer = resolve(storeDir, `buffer-${sessionId}.jsonl`);
+            appendToHookBuffer(buffer, JSON.stringify({ ...call, mode: 'pre', timestamp }) + '\n');
+            appendToHookBuffer(
+              buffer,
+              JSON.stringify({ ...call, mode: 'post', timestamp: timestamp + 10, success: true }) +
+                '\n',
+            );
+          };
+          commit('sess-owned', 'toolu_owned', 1_000);
+          commit('sess-ownerless', 'toolu_ownerless', 2_000);
+          writeFileSync(resolve(storeDir, 'active-sess-owned.pid'), String(process.pid));
+
+          const tracker = new GitEfficiencyTracker();
+          const processor = new HookEventProcessor({
+            store: new LocalStore(storeDir),
+            onRecord: (record) => tracker.recordToolCall(record),
+            drainAllSessions: true,
+          });
+          processor.start();
+          processor.stop();
+
+          expect(await gitGauges(tracker, 'local-1700000000000')).toMatchObject({
+            'ai.git.commit_count': 1,
+          });
+          expect(existsSync(resolve(storeDir, 'buffer-sess-owned.jsonl'))).toBe(true);
+        } finally {
+          rmSync(storeDir, { recursive: true, force: true });
+        }
+      });
     });
 
     it('emitSessionGauges is a no-op after stop()', async () => {
@@ -3942,6 +4113,72 @@ describe('NrIngestManager — tier construction', () => {
 
     expect(mockSendMetrics).toHaveBeenCalledTimes(1);
     expect((mockSendMetrics.mock.calls[0] as unknown[])[1]).toBe('lk-personal');
+  });
+
+  describe('collectorHost per tier', () => {
+    const nrTier = (name: string, key: string, collectorHost?: string): ResolvedTier =>
+      makeTier({
+        name,
+        destination: { type: 'nr', licenseKey: key, ...(collectorHost && { collectorHost }) },
+        eventTypes: ['*'],
+        metrics: true,
+      });
+
+    function hostsSentWithKey(mock: typeof mockSendEvents, licenseKey: string): unknown[] {
+      return (mock.mock.calls as unknown[][])
+        .filter((call) => call[1] === licenseKey)
+        .map((call) => (call[2] as { collectorHost?: string | null }).collectorHost);
+    }
+
+    it('sends each tier to its own host, a tier without one to the top-level host', async () => {
+      const manager = new NrIngestManager(
+        makeIngestOptions({
+          transportOptions: { collectorHost: 'staging' },
+          tiers: [
+            nrTier('it', 'lk-it', 'us'),
+            nrTier('mine', 'lk-mine'),
+            nrTier('eu', 'lk-eu', 'eu'),
+          ],
+        }),
+      );
+
+      manager.ingestToolCall(makeRecord());
+      manager.start();
+      await manager.stop();
+
+      for (const mock of [mockSendEvents, mockSendMetrics]) {
+        expect(hostsSentWithKey(mock, 'lk-it')).toEqual(['us']);
+        expect(hostsSentWithKey(mock, 'lk-mine')).toEqual(['staging']);
+        expect(hostsSentWithKey(mock, 'lk-eu')).toEqual(['eu']);
+      }
+    });
+
+    it('sends the primary tier audit logs to the primary tier host', async () => {
+      const manager = new NrIngestManager(
+        makeIngestOptions({
+          transportOptions: { collectorHost: 'staging' },
+          tiers: [nrTier('it', 'lk-it', 'eu'), nrTier('mine', 'lk-mine')],
+        }),
+      );
+
+      manager.ingestAuditRecord({
+        id: 'audit-1',
+        timestamp: 1_700_000_000_000,
+        sessionId: 's1',
+        action: 'HookInstall' as const,
+        tool: 'nr_observe_install_hooks',
+        detail: 'HookInstall: /home/dev/.claude/settings.json',
+        developer: 'dev',
+      });
+      manager.start();
+      await manager.stop();
+
+      expect(mockSendLogs).toHaveBeenCalled();
+      for (const call of mockSendLogs.mock.calls as unknown[][]) {
+        expect(call[1]).toBe('lk-it');
+        expect((call[2] as { collectorHost?: string }).collectorHost).toBe('eu');
+      }
+    });
   });
 
   describe('metrics: true on a non-primary tier', () => {

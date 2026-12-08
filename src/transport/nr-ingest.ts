@@ -22,7 +22,7 @@ import {
 
 const logger = createLogger('nr-ingest');
 import { redactSensitive } from '../config.js';
-import { isSyntheticSessionId } from '../hooks/session-resolver.js';
+import { isSyntheticSessionId, isUnscopedAggregatorSessionId } from '../hooks/session-resolver.js';
 import { VERSION } from '../version.js';
 import type { SkillStamp, ToolCallRecord, SubagentTokenEvent } from '../storage/types.js';
 import type { ClosedSkillRun } from '../metrics/skill-run-ledger.js';
@@ -54,7 +54,12 @@ import type {
 import type { LocalStore } from '../storage/index.js';
 import { LogIngestManager } from './log-ingest.js';
 import { TierRouter } from './tier-router.js';
-import { DEFAULT_TIER_NAME, WILDCARD_EVENT_TYPE, summarizeTiers } from './tier-types.js';
+import {
+  DEFAULT_TIER_NAME,
+  WILDCARD_EVENT_TYPE,
+  effectiveCollectorHost,
+  summarizeTiers,
+} from './tier-types.js';
 import type { ResolvedTier } from './tier-types.js';
 import { TierLocalWriter } from '../storage/tier-local-writer.js';
 
@@ -1116,6 +1121,13 @@ export function skillRunSummaryToNrEvent(
   return event;
 }
 
+function sessionsReportedBy(
+  reportingId: string | undefined,
+): (sessionId: string | null) => boolean {
+  if (isUnscopedAggregatorSessionId(reportingId)) return (sessionId) => sessionId !== null;
+  return (sessionId) => sessionId === reportingId;
+}
+
 // ---------------------------------------------------------------------------
 // Retry classification
 // ---------------------------------------------------------------------------
@@ -1377,9 +1389,13 @@ export class NrIngestManager {
       }
 
       const isPrimary: boolean = primaryScheduler === null;
+      const tierTransportOptions: TransportOptions = {
+        ...transportOptions,
+        collectorHost: effectiveCollectorHost(tier.destination, transportOptions.collectorHost),
+      };
       const scheduler: HarvestScheduler = new HarvestScheduler({
         licenseKey: tier.destination.licenseKey,
-        transportOptions,
+        transportOptions: tierTransportOptions,
         eventHarvestIntervalMs: options.eventHarvestIntervalMs,
         metricHarvestIntervalMs: options.metricHarvestIntervalMs,
         sendEventsFn: makeClassifyingEventsFn(tier.name, isPrimary),
@@ -1398,7 +1414,7 @@ export class NrIngestManager {
         primaryScheduler = scheduler;
         primaryTierName = tier.name;
         primaryLicenseKey = tier.destination.licenseKey;
-        primaryTransportOptions = transportOptions;
+        primaryTransportOptions = tierTransportOptions;
       }
     }
 
@@ -2004,7 +2020,7 @@ export class NrIngestManager {
       this.feedbackCollector?.emitMetrics(devAggregator);
       this.apiFailureTracker?.emitMetrics(devAggregator);
       this.retryDetector?.emitMetrics(devAggregator);
-      this.gitEfficiencyTracker?.emitMetrics(devAggregator);
+      this.gitEfficiencyTracker?.emitMetrics(devAggregator, sessionsReportedBy(sessionId));
     }
 
     // Emit aggregated proxy metrics
