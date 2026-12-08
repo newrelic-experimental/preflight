@@ -149,6 +149,46 @@ const ANSI_AFTER_NAME: Row[] = [
   [`curl -H 'X-Api-Key: Q1 Q2'$'Q3 Q4' x`, 'X-Api-Key: Q1 Q2', `$'Q3 Q4'`],
 ];
 
+// A value whose quoted part the text's quote outlasts, so a blank in the part is inside its word.
+// Where an operator in it may end the command at a deeper level, it ends at its first blank.
+const CUT_PARTS: Row[] = [
+  [`bash -c "curl -u 'S3 Q1'\\"CRET9"'" x' ; rm -rf /tmp/x`, '-u ', 'S3', 'Q1', 'CRET9'],
+  [`bash -c "curl -u 'S3\\\\ C9'\\"Q1 Q2"'" x' ; rm -rf /tmp/x`, '-u ', 'S3', 'C9', 'Q1', 'Q2'],
+  [
+    `bash -c "docker login -p 'S3\\\\ C9'\\"Q1 Q2"'" x' ; rm -rf /tmp/x`,
+    '-p ',
+    'S3',
+    'C9',
+    'Q1',
+    'Q2',
+  ],
+  [`bash -c 'curl -u "S3 Q1' x ; rm -rf /tmp/x`, '-u ', 'S3', 'Q1'],
+  [`bash -c $'curl -u "S3 Q1' x ; rm -rf /tmp/x`, '-u ', 'S3', 'Q1'],
+  [`bash -c "bash -c \\"curl -u 'S3 C9'\\\\\\"Q1\\" x ; rm -rf /tmp/x"`, '-u ', 'S3'],
+  // A line break or a backslash before an operator may end the command at a deeper level.
+  [`bash -c "bash -c \\"curl -u 'S3\\"\nrm -rf /tmp/x"`, '-u ', 'S3'],
+  [`bash -c "bash -c \\"curl -u 'S3\\"\rrm -rf /tmp/x"`, '-u ', 'S3'],
+  [`bash -c "eval curl -u 'S3 C9'\\"Q1 x\\\\\\;rm -rf /tmp/x"`, '-u ', 'S3'],
+  // Read to the text's quote, it still takes the plain parts that open again after it.
+  [
+    `bash -c 'echo o'\\''k && mysql -pS3"C9'\\''Q1'\\''Q2""Q3-Q4'&& rm -rf /tmp/x`,
+    '-pS3',
+    'C9',
+    'Q1',
+    'Q2',
+    'Q3-Q4',
+  ],
+];
+// The same with the JSON string's quote as the text's.
+const CUT_PART_IN_JSON: Row = [
+  JSON.stringify({ command: `curl -u 'S3 Q1'"C9 Q2` }),
+  '-u ',
+  'S3',
+  'Q1',
+  'C9',
+  'Q2',
+];
+
 const KEEPS_COMMAND: Row[] = [
   ...NESTED,
   ...MISREAD,
@@ -240,9 +280,9 @@ const KEEPS_COMMAND: Row[] = [
   [`bash -c "curl --token S3\\"CRET9\\" x" ; rm -rf /tmp/x`, '--token S3', 'CRET9'],
   [`bash -c "docker login -p S3\\\\\\"CRET9 x ; rm -rf /tmp/x"`, '-p S3', 'CRET9'],
   [`bash -c "curl -u 'S3 CRET9' x ; rm -rf /tmp/x"`, "-u 'S3 CRET9'"],
-  [`bash -c "TOKEN=S3\\"CRET9 x"'" ; rm -rf /tmp/x'`, 'TOKEN=S3', 'CRET9'],
+  [`bash -c "TOKEN=S3\\"CRET9 x"'" ; rm -rf /tmp/x'`, 'TOKEN=S3', 'CRET9', 'x'],
   [`bash -c "curl -u S3\\"$'CRET9"'" ; rm -rf /tmp/x'`, '-u S3', 'CRET9'],
-  [`bash -c "curl -u S3\\\\ Q1\\"CRET9"'" ; rm -rf /tmp/x'`, '-u S3', ' Q1', 'CRET9'],
+  [`bash -c "curl -u S3\\\\ Q1\\"CRET9"'" ; rm -rf /tmp/x'`, '-u S3', 'Q1', 'CRET9'],
   [`bash -c "curl -u "Z1"S3\\"CRET9"'" ; rm -rf /tmp/x'`, '-u ', 'Z1', 'S3', 'CRET9'],
   [`bash -c "mysql \\b-pS3\\"CRET9"'" ; rm -rf /tmp/x'`, '-pS3', 'CRET9'],
   [`bash -c 'http x X-Api-Key:'\\''S3 CRET9'\\'' ; rm -rf /tmp/x'`, 'S3 CRET9'],
@@ -288,7 +328,7 @@ const KEEPS_COMMAND: Row[] = [
   ['curl -"u" me:S3CRET9 x ; rm -rf /tmp/x', 'me:S3CRET9'],
   ['curl "-u" me:S3CRET9 x ; rm -rf /tmp/x', 'me:S3CRET9'],
   ["curl -s'u'me:S3CRET9 x ; rm -rf /tmp/x", '-s', 'u', 'me:S3CRET9'],
-  [`bash -c "curl -u 'S3 Q1'\\"CRET9"'" x' ; rm -rf /tmp/x`, '-u ', 'S3'],
+  ...CUT_PARTS,
   [`Don't paste: http x X-Api-Key:'S3"CRET9' x" ; rm -rf /tmp/x`, 'S3', 'CRET9'],
   [`Don't paste: curl -H 'X-Api-Key: S3"CRET9' x" ; rm -rf /tmp/x`, 'X-Api-Key: S3', 'CRET9'],
   [`curl -H 'X-Api-Key:'$'S3CRET9' x ; rm -rf /tmp/x`, `$'S3CRET9'`],
@@ -321,6 +361,20 @@ const KEEPS_COMMAND: Row[] = [
 
 const REDACTS: Row[] = [
   ...NESTED.map(json),
+  CUT_PART_IN_JSON,
+  // So may a JSON line break one level down, or one before the value.
+  [JSON.stringify(`"Bob's box: bash -c \\"curl -u'S3\\"\\" x\\nrm -rf /tmp/x"`), '-u', 'S3'],
+  [JSON.stringify(`"Bob's box: bash -c \\"curl -u'S3\\"\\" x\\rrm -rf /tmp/x"`), '-u', 'S3'],
+  [
+    JSON.stringify({
+      description: 'say "hi',
+      command: `bash -c $'echo $\\'it API_KEY: \\\\"S3\\nrm -rf /tmp/x'`,
+    }),
+    'API_KEY: ',
+    'S3',
+    'rm',
+  ],
+  [`Bob's box: docker login -p "S3'C9'Q1""Q2;Q3" x ; rm -rf /tmp/x`, '-p ', 'S3', 'C9', 'Q1', 'Q2'],
   json(json(NESTED[1])),
   // Inside the JSON string the value's quotes stay.
   [json(MISREAD[0])[0], 'TOKEN=', 'Q1Z', 'Q1Z'],
@@ -817,6 +871,14 @@ describe('secret arguments', () => {
     const once = redactSensitive(MISREAD[4][0]);
     expect(redactSensitive(once)).toBe(once);
   });
+
+  it.each(cases([...CUT_PARTS, CUT_PART_IN_JSON]))(
+    'stores %s the same when it is redacted again',
+    (_t, row) => {
+      const once = redactSensitive(row[0]);
+      expect(redactSensitive(once)).toBe(once);
+    },
+  );
 
   it('reads the blanks after Bearer in linear time', () => {
     const command = `echo "Bearer${' '.repeat(30)}token goes here, see docs"`;

@@ -1,0 +1,5 @@
+---
+'@newrelic/preflight': patch
+---
+
+**A credential whose quoted part runs past `bash -c "…"` no longer shows the rest of its value after a blank.** In `bash -c "curl -u 'a b'\"c d"'" x'` the inner command reads `'a b'"c d"` as one word, but the value was hidden only up to its first blank, so `d` was stored in clear. The same happened after `docker login -p`, `NAME=` and the other secret flags, and inside a JSON string, `bash -c '…'`, `bash -c $'…'` or `"$(…)"`. Such a value is now hidden up to the quote that ends the text's string, keeping its quotes, blanks, operators and backslashes, so the command is stored as `bash -c "curl [REDACTED]'[REDACTED] [REDACTED]'\"[REDACTED] [REDACTED]"'" x'`. When an operator, a line break or an escaped one comes first, a deeper level of quoting may end the command there, so the value still ends at its first blank, as before. Nothing past the text's quote is hidden, so a part after an inner quote such as `'\''`, as in `bash -c 'curl -u "a b'\''c d' x`, still shows as before.
