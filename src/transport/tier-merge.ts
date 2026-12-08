@@ -29,18 +29,41 @@ export interface MergeTierOptions {
   readonly position?: TierPosition;
 }
 
+/**
+ * Why the config has no `nr` account to stay primary: none at all, or a `tiers`
+ * array with no `nr` tier, which replaces any top-level key at load.
+ */
+export type NoPrimaryAccount = 'no-account' | 'no-nr-tier';
+
+const NO_PRIMARY_ACCOUNT: Record<
+  NoPrimaryAccount,
+  { readonly cause: string; readonly fix: string }
+> = {
+  'no-account': {
+    cause: 'the config has no New Relic account of its own',
+    fix: 'Add your own license key first',
+  },
+  'no-nr-tier': {
+    cause: 'its tiers have no New Relic tier, and a tiers array replaces the top-level license key',
+    fix: 'Add a New Relic tier of your own to tiers first',
+  },
+};
+
 /** Thrown when an `nr` tier would become the primary tier without the caller asking for `first`. */
 export class TierWouldBePrimaryError extends Error {
   readonly tierName: string;
+  readonly reason: NoPrimaryAccount;
 
-  constructor(tierName: string) {
+  constructor(tierName: string, reason: NoPrimaryAccount) {
+    const { cause, fix } = NO_PRIMARY_ACCOUNT[reason];
     super(
-      `Tier "${tierName}" would become the primary tier: the config has no New Relic account of its own. ` +
+      `Tier "${tierName}" would become the primary tier: ${cause}. ` +
         'The primary tier receives the audit log (tool names, file paths, commands) whatever its eventTypes say. ' +
-        'Add your own license key first, or put this tier first to make it the primary tier on purpose.',
+        `${fix}, or put this tier first to make it the primary tier on purpose.`,
     );
     this.name = 'TierWouldBePrimaryError';
     this.tierName = tierName;
+    this.reason = reason;
   }
 }
 
@@ -141,7 +164,7 @@ export function mergeTier(
     position !== 'first' &&
     !base.some((t) => isRecord(t) && isRecord(t.destination) && t.destination.type === 'nr')
   ) {
-    throw new TierWouldBePrimaryError(tier.name);
+    throw new TierWouldBePrimaryError(tier.name, existingTiers ? 'no-nr-tier' : 'no-account');
   }
   if (isNrTier && position === 'first') {
     notes.push(

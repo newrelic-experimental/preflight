@@ -1940,17 +1940,21 @@ export function validateConfigFile(filePath: string): ConfigValidationResult {
     }
   }
 
+  const keyCommands: Array<[string, unknown]> = [['licenseKeyCommand', file.licenseKeyCommand]];
   if (Array.isArray(file.tiers)) {
     file.tiers.forEach((tier: unknown, i) => {
       const destination = (tier as { destination?: { licenseKeyCommand?: unknown } } | null)
         ?.destination;
-      const command = destination?.licenseKeyCommand;
-      if (Array.isArray(command) && !(typeof command[0] === 'string' && isAbsolute(command[0]))) {
-        errors.push(
-          `tiers[${i}].destination.licenseKeyCommand: the first array element must be an absolute path to the executable`,
-        );
-      }
+      keyCommands.push([
+        `tiers[${i}].destination.licenseKeyCommand`,
+        destination?.licenseKeyCommand,
+      ]);
     });
+  }
+  for (const [path, command] of keyCommands) {
+    if (Array.isArray(command) && !(typeof command[0] === 'string' && isAbsolute(command[0]))) {
+      errors.push(`${path}: the first array element must be an absolute path to the executable`);
+    }
   }
 
   return {

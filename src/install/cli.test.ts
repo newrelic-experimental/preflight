@@ -880,6 +880,32 @@ describe('platform transition matrix', () => {
       expect(mFs.writeFileSync).not.toHaveBeenCalled();
     });
 
+    it('says the existing tiers have no nr tier when only a local tier sits beside a top-level key', async () => {
+      serveFiles(
+        {
+          mode: 'both',
+          licenseKey: 'own-key',
+          tiers: [
+            { name: 'dir', destination: { type: 'local', path: '/tmp/x' }, eventTypes: ['*'] },
+          ],
+        },
+        JSON.stringify(tier),
+      );
+      const stderrSpy = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
+
+      await expect(runInstallCli(['install', '--tier-file', '/tmp/tier.json'])).rejects.toThrow(
+        'would become the primary tier',
+      );
+
+      const stderr = stderrSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('');
+      stderrSpy.mockRestore();
+      expect(stderr).toContain('its tiers have no New Relic tier');
+      expect(stderr).not.toContain('no New Relic account of its own');
+      expect(stderr).not.toContain('--license-key');
+      expect(stderr).toContain('--tier-position first');
+      expect(mFs.writeFileSync).not.toHaveBeenCalled();
+    });
+
     it('makes the tier primary on a config with no key when asked with --tier-position first', async () => {
       serveFiles({}, JSON.stringify(tier));
 

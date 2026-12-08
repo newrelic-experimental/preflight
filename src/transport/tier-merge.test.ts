@@ -115,6 +115,19 @@ describe('mergeTier', () => {
     expect(() => mergeTier(config, makeTier(), { position: 'first' })).not.toThrow();
   });
 
+  it('blames the tiers, not a missing key, when a top-level key sits beside local-only tiers', () => {
+    const config = {
+      mode: 'both',
+      licenseKey: 'own-key',
+      tiers: [{ name: 'disk', destination: { type: 'local', path: '/tmp/x' }, eventTypes: ['*'] }],
+    };
+
+    expect(() => mergeTier(config, makeTier())).toThrow('its tiers have no New Relic tier');
+    expect(() => mergeTier({ mode: 'local' }, makeTier())).toThrow(
+      'no New Relic account of its own',
+    );
+  });
+
   it('adds a local tier to a config with no account of its own', () => {
     const local = {
       name: 'disk',

@@ -2811,6 +2811,15 @@ describe('validateConfigFile()', () => {
     ]);
   });
 
+  it('reports a top-level key command that config load would reject as not absolute', () => {
+    const path = resolve(tmpDir, 'keycmd.json');
+    writeFileSync(path, JSON.stringify({ mode: 'cloud', licenseKeyCommand: ['op', 'read'] }));
+
+    expect(validateConfigFile(path).errors).toEqual([
+      'licenseKeyCommand: the first array element must be an absolute path to the executable',
+    ]);
+  });
+
   it('returns fileExists:false with no errors for a missing file', () => {
     const result = validateConfigFile(resolve(tmpDir, 'nonexistent.json'));
     expect(result.fileExists).toBe(false);

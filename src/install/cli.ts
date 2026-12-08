@@ -689,8 +689,11 @@ function handleInstall(options: {
     } catch (err) {
       if (err instanceof TierWouldBePrimaryError) {
         eprint(`\n✗ ${errMsg(err)}`);
+        const first = `--tier-position first to make "${err.tierName}" the primary tier`;
         eprint(
-          `  Pass --license-key to add your own account, or --tier-position first to make "${err.tierName}" the primary tier.`,
+          err.reason === 'no-account'
+            ? `  Pass --license-key to add your own account, or ${first}.`
+            : `  Pass ${first}.`,
         );
       } else {
         eprint(`\n✗ Invalid --tier-file: ${errMsg(err)}`);
