@@ -217,8 +217,14 @@ export interface RiskIndicators {
 // Tracker
 // ---------------------------------------------------------------------------
 
+type Owned<T> = T & { readonly sessionId: string | null };
+
+const isForcePush = (e: GitEvent): boolean =>
+  e.type === 'force_push' || e.type === 'force_push_lease';
+
 export class GitEfficiencyTracker {
   private events: GitEvent[] = [];
+  private toolCallEvents: Owned<GitEvent>[] = [];
   private conflictRecords: MergeConflictRecord[] = [];
   private pendingConflicts: PendingConflict[] = [];
   private lastSyncTimestamp: number | null = null;
@@ -273,7 +279,7 @@ export class GitEfficiencyTracker {
   private commitsAheadOfMain: number | null = null;
   private commitsBehindMain: number | null = null;
   private quickConflictResolutions = 0;
-  private prEvents: PrEvent[] = [];
+  private prEvents: Owned<PrEvent>[] = [];
   private firstCommitTimestamp: number | null = null;
   private readonly repoResolver = new RepoNameResolver();
   private repoContext: RepoContext = {
@@ -310,7 +316,7 @@ export class GitEfficiencyTracker {
     // carry no `command` field, so they'd otherwise be silently dropped by the
     // guard below.
     const mcpPr = mcpPrEvent(record.toolName, record, record.timestamp);
-    if (mcpPr) this.prEvents.push(mcpPr);
+    if (mcpPr) this.prEvents.push({ ...mcpPr, sessionId: record.sessionId });
 
     const rawCommand = record.command as string | undefined;
     if (!rawCommand) return;
@@ -325,11 +331,14 @@ export class GitEfficiencyTracker {
     // pr create note"` — that segment doesn't START with `gh pr ...`.
     reading.segments.forEach((segment, i) => {
       const prEvent = processGhCommand(segment.trim(), record.timestamp);
-      if (prEvent && ghPrStepHappened(prEvent, reading, i, record)) this.prEvents.push(prEvent);
+      if (prEvent && ghPrStepHappened(prEvent, reading, i, record)) {
+        this.prEvents.push({ ...prEvent, sessionId: record.sessionId });
+      }
     });
 
     const resolveRepo = (dir: string | null): string | null => this.repoResolver.resolve(dir);
     for (const { segment, event } of classifyGitSegments(reading, record, resolveRepo)) {
+      this.toolCallEvents.push({ ...event, sessionId: record.sessionId });
       // A hook-observed commit whose timestamp `hydrateGitLog()` already saw
       // is the same commit; a live event's `command` is the raw shell string,
       // not `git commit (<hash>)`, so the hash-based dedup can't catch it.
@@ -504,9 +513,7 @@ export class GitEfficiencyTracker {
       (e) =>
         e.type === 'merge_abort' || e.type === 'rebase_abort' || e.type === 'cherry_pick_abort',
     ).length;
-    const forcePushes = this.events.filter(
-      (e) => e.type === 'force_push' || e.type === 'force_push_lease',
-    ).length;
+    const forcePushes = this.events.filter(isForcePush).length;
     const resetHards = this.events.filter((e) => e.type === 'reset_hard').length;
     const discardedChanges = this.events.filter((e) => e.type === 'discard_changes').length;
     const pullCount = this.events.filter((e) => e.type === 'pull').length;
@@ -632,21 +639,22 @@ export class GitEfficiencyTracker {
     };
   }
 
-  // Each count below blends hook-observed events with events hydrated from
-  // `git log`/PR-CLI history at session start — the two paths are already
-  // deduped upstream (see hydrateGitLog()'s isDuplicate check), so there is
-  // no separate hook-observed-vs-hydrated split to emit here.
-  emitMetrics(aggregator: MetricAggregator): void {
-    const metrics = this.getMetrics();
-    aggregator.record('ai.git.commit_count', metrics.commitCount);
-    aggregator.record('ai.git.push_count', metrics.pushCount);
-    aggregator.record('ai.git.force_push_count', metrics.forcePushes);
-    aggregator.record('ai.git.pr_created', metrics.prMetrics.created);
-    aggregator.record('ai.git.pr_merged', metrics.prMetrics.merged);
+  emitMetrics(
+    aggregator: MetricAggregator,
+    isReported: (sessionId: string | null) => boolean,
+  ): void {
+    const events = this.toolCallEvents.filter((e) => isReported(e.sessionId));
+    const prEvents = this.prEvents.filter((e) => isReported(e.sessionId));
+    aggregator.record('ai.git.commit_count', events.filter(isCountedCommit).length);
+    aggregator.record('ai.git.push_count', events.filter(isCountedPush).length);
+    aggregator.record('ai.git.force_push_count', events.filter(isForcePush).length);
+    aggregator.record('ai.git.pr_created', prEvents.filter((e) => e.action === 'create').length);
+    aggregator.record('ai.git.pr_merged', prEvents.filter((e) => e.action === 'merge').length);
   }
 
   reset(_sessionId: string): void {
     this.events = [];
+    this.toolCallEvents = [];
     this.conflictRecords = [];
     this.pendingConflicts = [];
     this.lastSyncTimestamp = null;
