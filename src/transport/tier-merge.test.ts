@@ -105,18 +105,59 @@ describe('mergeTier', () => {
     expect(config.licenseKeyCommand).toEqual(['/usr/local/libexec/nr-preflight-key']);
   });
 
-  it('lifts the tier collectorHost to the top level only when the config has none', () => {
+  it('moves a collectorHost written beside destination into the destination and leaves the top level alone', () => {
     const tier = makeTier({ collectorHost: 'staging' });
 
-    const lifted = mergeTier(makeConfig(), tier);
-    expect(lifted.config.collectorHost).toBe('staging');
-    expect((lifted.config.tiers as Array<Record<string, unknown>>)[0]).not.toHaveProperty(
-      'collectorHost',
-    );
+    const { config } = mergeTier(makeConfig({ collectorHost: 'eu' }), tier);
 
-    const kept = mergeTier(makeConfig({ collectorHost: 'eu' }), tier);
-    expect(kept.config.collectorHost).toBe('eu');
-    expect(kept.notes.join(' ')).toContain('"eu"');
+    expect(config.collectorHost).toBe('eu');
+    const added = (config.tiers as Array<Record<string, unknown>>)[1];
+    expect(added).not.toHaveProperty('collectorHost');
+    expect(added.destination).toEqual({
+      ...(makeTier().destination as Record<string, unknown>),
+      collectorHost: 'staging',
+    });
+  });
+
+  it('keeps a collectorHost written inside destination, and adds none to a tier without one', () => {
+    const inside = makeTier({
+      destination: { type: 'nr', licenseKey: 'k', collectorHost: 'us' },
+    });
+    const withHost = mergeTier(makeConfig(), inside);
+    expect((withHost.config.tiers as Array<Record<string, unknown>>)[1]).toEqual(inside);
+    expect(withHost.config).not.toHaveProperty('collectorHost');
+
+    const without = mergeTier(makeConfig(), makeTier());
+    expect(without.config).not.toHaveProperty('collectorHost');
+  });
+
+  it('gives the top level the tier collectorHost only when the tier key becomes the top-level key', () => {
+    const tier = makeTier({ collectorHost: 'staging' });
+
+    const taken = mergeTier({ mode: 'local', developer: 'dev' }, tier);
+    expect(taken.config.collectorHost).toBe('staging');
+    expect(taken.notes.join(' ')).toContain('top-level key');
+
+    const keptHost = mergeTier({ mode: 'local', collectorHost: 'eu' }, tier);
+    expect(keptHost.config.collectorHost).toBe('eu');
+  });
+
+  it('drops a collectorHost beside a local destination with a note', () => {
+    const tier = {
+      name: 'mine',
+      destination: { type: 'local', path: '/tmp/x' },
+      eventTypes: ['*'],
+      collectorHost: 'eu',
+    };
+
+    const { config, notes } = mergeTier(makeConfig(), tier);
+
+    expect((config.tiers as Array<Record<string, unknown>>)[1]).toEqual({
+      name: 'mine',
+      destination: { type: 'local', path: '/tmp/x' },
+      eventTypes: ['*'],
+    });
+    expect(notes.join(' ')).toContain('only an nr tier');
   });
 
   it('does not mutate its inputs', () => {

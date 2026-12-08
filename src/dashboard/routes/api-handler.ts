@@ -3545,7 +3545,7 @@ export function createApiHandler(
       highSecurity: c.highSecurity,
       experimentalArtifacts: c.experimentalArtifacts,
       licenseKey: c.licenseKey ? '••••' + c.licenseKey.slice(-4) : null,
-      tiers: summarizeTiers(c.tiers),
+      tiers: summarizeTiers(c.tiers, c.collectorHost),
       primaryTier: primaryTierName(c.tiers),
       usageReports: usageReportsView(),
     });

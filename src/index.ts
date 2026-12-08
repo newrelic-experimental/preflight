@@ -907,6 +907,11 @@ async function main(): Promise<void> {
       if (cfg.licenseKey) process.stdout.write(`  licenseKey: ${maskCredential(cfg.licenseKey)}\n`);
       if (cfg.nrApiKey) process.stdout.write(`  nrApiKey:   ${maskCredential(cfg.nrApiKey)}\n`);
       process.stdout.write(`  region:     ${cfg.collectorHost ?? 'us'}\n`);
+      for (const tier of summarizeTiers(cfg.tiers, cfg.collectorHost)) {
+        if (tier.region !== undefined) {
+          process.stdout.write(`  tier ${tier.name}: region ${tier.region}\n`);
+        }
+      }
       process.stdout.write(`  storage:    ${cfg.storagePath}\n`);
       process.stdout.write(`  dashboard:  http://${cfg.dashboard.host}:${cfg.dashboard.port}\n`);
       process.stdout.write(`\nConfig is valid.\n`);
@@ -3540,7 +3545,7 @@ async function main(): Promise<void> {
         companionMode: config!.companionMode,
         allowHeadlessInstall: config!.allowHeadlessInstall,
         companionModeSource: config!.companionModeSource,
-        tiers: summarizeTiers(config!.tiers),
+        tiers: summarizeTiers(config!.tiers, config!.collectorHost),
         primaryTier: primaryTierName(config!.tiers),
       };
       registerTools(mcpServer!.server, {
@@ -3730,7 +3735,7 @@ async function main(): Promise<void> {
             companionMode: config.companionMode,
             allowHeadlessInstall: config.allowHeadlessInstall,
             companionModeSource: config.companionModeSource,
-            tiers: summarizeTiers(config.tiers),
+            tiers: summarizeTiers(config.tiers, config.collectorHost),
             primaryTier: primaryTierName(config.tiers),
           },
           // A Claude Code session with no hooks never resolves, so this is
@@ -3809,7 +3814,7 @@ async function main(): Promise<void> {
           companionMode: config.companionMode,
           allowHeadlessInstall: config.allowHeadlessInstall,
           companionModeSource: config.companionModeSource,
-          tiers: summarizeTiers(config.tiers),
+          tiers: summarizeTiers(config.tiers, config.collectorHost),
           primaryTier: primaryTierName(config.tiers),
         };
         registerTools(mcpServer!.server, {

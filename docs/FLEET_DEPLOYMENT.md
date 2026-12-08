@@ -149,6 +149,54 @@ Install `@newrelic/preflight` globally (`npm install -g`) before running this.
 The child runs as the user, so it cannot read a `preflight` that `npx` put under
 root's home, or a Node.js that lives there (for example one managed by `nvm`).
 
+## Adding an org-wide tier
+
+A tier sends a copy of each developer's events to an account or directory your organization owns, while the developer's own account keeps working. Managed settings `env` cannot express a `tiers` array, so add the tier with `preflight install --tier-file` in the same root-run script. It merges one tier into each user's `config.json` and leaves everything else in it alone.
+
+Write the tier definition once and ship it with the script. Use a key helper so the license key is never written to `config.json`:
+
+```json
+{
+  "name": "org",
+  "destination": {
+    "type": "nr",
+    "licenseKeyCommand": ["/usr/local/libexec/nr-preflight-key"],
+    "accountId": "1234567"
+  },
+  "eventTypes": ["AiCodingTask", "AiTurnCost", "AiSkillRunSummary", "AiBudgetWarning"],
+  "metrics": true
+}
+```
+
+```bash
+preflight install --target-user "$LOGGED_IN_USER" \
+  --tier-file /absolute/path/org-tier.json
+```
+
+The path must be absolute and readable by the user, because the install runs as that user. See [Adding a tier with `preflight install`](./ADVANCED.md#adding-a-tier-with-preflight-install) for everything the merge does. Three points matter for a rollout:
+
+- **Developers keep their own account.** A developer's existing license key becomes a `default` tier that still receives every event and the aggregated gauges. Your tier is added beside it, so a developer can add more tiers of their own later. A second run with the same tier name changes nothing, so the script can run on every machine and on every upgrade.
+- **Position decides who is primary.** By default your tier goes last, so a developer who already has a license key keeps their own account primary. On a machine with no key of its own, such as a new machine or a `local`-only config, your tier is the only New Relic tier and becomes primary, and `install` only warns. The primary tier alone receives the audit log entries (tool names, file paths, commands), OTLP and send-health counters, whatever its `eventTypes` say. Give each developer their own key before adding your tier, and pass `--tier-position first` only when the organization account should receive all of that.
+- **Choose event types for the audience.** `eventTypes` takes a list of types or `["*"]`. A shared account should list only the `safe-shared` types: aggregated counts, durations and costs, with no file paths or commands. `AiToolCall`, `AiMcpToolCall`, `AiWorkflowRun`, `AiAntiPattern` and `AiAuditEvent` are `personal-only`: they carry raw or lightly redacted per-call detail. Preflight warns when one is routed to any tier other than `default`, and then sends it. The full lists are in [Event-type sensitivity](./ADVANCED.md#event-type-sensitivity). Routing is by event type only, so there is no way to send a personal-only type with its detail removed.
+
+Set `"metrics": true` on an account tier that should receive the aggregated gauges, or the dashboards and alerts that read `FROM Metric` stay empty there. The gauges carry `developer`, `session_id` and `repo_url` whatever `eventTypes` lists, as [PRIVACY.md](../PRIVACY.md#tiers--routes-events-to-additional-destinations) notes. Set `collectorHost` in the tier file when your account is not in the region the developer's own key selects. It applies to your tier only, so a developer's own `collectorHost` is never rerouted. A tier without one uses the config's top-level `collectorHost`, so a developer whose own account is in the EU should have the tier set `"collectorHost": "us"` if the organization account is in the US.
+
+### Example configs
+
+[`examples/tiers/`](../examples/tiers) holds a complete `config.json` for three common setups. Each passes `preflight validate` once the key helper scripts it names exist and print a key. Replace the account IDs and helper paths with your own.
+
+| File                                                                         | Setup                                                                                                                                                                                                                                                                          |
+| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [`solo-dev.json`](../examples/tiers/solo-dev.json)                           | One developer, nothing leaves the machine.                                                                                                                                                                                                                                     |
+| [`small-team.json`](../examples/tiers/small-team.json)                       | Everyone sends to one shared account. No `tiers` array is needed. That account receives every event type, so everyone with access to it sees each other's file paths and commands. See [Who can see this data](../PRIVACY.md#who-can-see-this-data-in-your-new-relic-account). |
+| [`enterprise-it-managed.json`](../examples/tiers/enterprise-it-managed.json) | The developer's own account stays primary. A team account receives safe-shared types and gauges, and an organization archive directory receives a subset.                                                                                                                      |
+
+`enterprise-it-managed.json` shows a shape a developer's config can end up in, not something to copy to machines: copying it over a developer's `config.json` would replace their own settings.
+
+### What an administrator cannot lock
+
+Preflight reads one `config.json` per user, so a tier added this way is a default, not a policy. A developer who edits `config.json` can remove your tier, and the next run of your script adds it back. There is no machine-level layer that merges an administrator file under the user's, and no way to require a tier.
+
 ## What has been tested
 
 - **Tested.** On Linux with Claude Code 2.1.304 and a `managed-settings.json` in
@@ -166,6 +214,7 @@ root's home, or a Node.js that lives there (for example one managed by `nvm`).
 
 Preflight has no machine-level config file an administrator can lock, and no
 installer subcommand that writes managed settings. Anything `env` cannot
-express, such as a multi-tier `tiers` array, still comes from the user's own
-`~/.newrelic-preflight/config.json`. Packaged
+express, such as a multi-tier `tiers` array, is added to the user's own
+`~/.newrelic-preflight/config.json` with
+[`preflight install --tier-file`](#adding-an-org-wide-tier). Packaged
 installers for hosts without Node.js are tracked separately.
