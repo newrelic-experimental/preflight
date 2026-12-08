@@ -14,6 +14,15 @@ import {
 
 const logger = createLogger('otlp-event-bridge');
 
+// Audit events carry epoch seconds, other events carry milliseconds, and OTel
+// reads a numeric log timestamp as milliseconds. 1e11 ms is 1973 and 1e11 s is
+// the year 5138, so any value below it is seconds.
+const SECONDS_CEILING = 1e11;
+
+function timestampToMs(timestamp: number): number {
+  return Math.abs(timestamp) < SECONDS_CEILING ? timestamp * 1000 : timestamp;
+}
+
 export interface OtlpEventBridgeOptions {
   readonly endpoint: string;
   readonly headers?: Record<string, string>;
@@ -84,7 +93,8 @@ export class OtlpEventBridge {
             ([, v]) => typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean',
           ),
         ),
-        timestamp: typeof event.timestamp === 'number' ? event.timestamp : Date.now(),
+        timestamp:
+          typeof event.timestamp === 'number' ? timestampToMs(event.timestamp) : Date.now(),
       });
     }
   }
