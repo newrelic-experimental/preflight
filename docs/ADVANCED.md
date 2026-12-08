@@ -282,18 +282,37 @@ Requires `mode: "cloud"` or `mode: "both"`. Tiers fan out the cloud export path;
 
 ### Tier fields
 
-| Field                           | Required     | Notes                                                                                                                                |
-| ------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `name`                          | yes          | Unique, non-empty. `"default"` is the reserved name of the implicit tier and is the only name exempt from the personal-only warning. |
-| `destination.type`              | yes          | `"nr"` or `"local"`.                                                                                                                 |
-| `destination.licenseKey`        | `nr` only    | This tier's own NR ingest license key.                                                                                               |
-| `destination.licenseKeyCommand` | `nr` only    | Argv array run to read this tier's key instead of `licenseKey`. See [Secret Helper Commands](#secret-helper-commands).               |
-| `destination.accountId`         | no           | Optional. 1–12 decimal digits, as a JSON string. Shown in diagnostics only; the license key selects the account events go to.        |
-| `destination.path`              | `local` only | Directory for JSONL output. Relative paths are resolved to absolute at config load.                                                  |
-| `eventTypes`                    | yes          | Non-empty. Either `["*"]` (everything) or an explicit list of known event types.                                                     |
-| `metrics`                       | no           | `nr` only. `true` sends this tier the aggregated gauges too. See [Gauges on more than one tier](#gauges-on-more-than-one-tier).      |
+| Field                           | Required     | Notes                                                                                                                                                                                                                                           |
+| ------------------------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`                          | yes          | Unique, non-empty. `"default"` is the reserved name of the implicit tier and is the only name exempt from the personal-only warning.                                                                                                            |
+| `destination.type`              | yes          | `"nr"` or `"local"`.                                                                                                                                                                                                                            |
+| `destination.licenseKey`        | `nr` only    | This tier's own NR ingest license key.                                                                                                                                                                                                          |
+| `destination.licenseKeyCommand` | `nr` only    | Argv array run to read this tier's key instead of `licenseKey`. See [Secret Helper Commands](#secret-helper-commands).                                                                                                                          |
+| `destination.accountId`         | no           | Optional. 1–12 decimal digits, as a JSON string. Shown in diagnostics only; the license key selects the account events go to.                                                                                                                   |
+| `destination.collectorHost`     | `nr` only    | Optional. Region keyword (`us`, `eu`, `jp`, `gov`, `staging`) or a host for this tier only. Unset, the tier uses the top-level `collectorHost` (an `eu01` top-level key counts as `eu`), then its own key's prefix. Rejected on a `local` tier. |
+| `destination.path`              | `local` only | Directory for JSONL output. Relative paths are resolved to absolute at config load.                                                                                                                                                             |
+| `eventTypes`                    | yes          | Non-empty. Either `["*"]` (everything) or an explicit list of known event types.                                                                                                                                                                |
+| `metrics`                       | no           | `nr` only. `true` sends this tier the aggregated gauges too. See [Gauges on more than one tier](#gauges-on-more-than-one-tier).                                                                                                                 |
 
-There is no environment variable or CLI flag for `tiers` — config file only.
+There is no environment variable for `tiers`. Edit the config file, add one tier with `preflight install --tier-file`, or answer the tier questions in `preflight setup`.
+
+### Adding a tier with `preflight install`
+
+`preflight install --tier-file tier.json` merges the tier in `tier.json` (the same fields as above; `collectorHost` may also sit beside `destination`, and the merge moves it inside) into `config.json`, without hand-editing it. It works with `--target-user`, so a fleet script can run it as root for each user. The merge:
+
+- **Keeps the existing account.** A flat `licenseKey`/`licenseKeyCommand` and `accountId` are written out as a `default` tier with `eventTypes: ["*"]` and `metrics: true`. Once a `tiers` array exists the flat key no longer ships, so without this the user's own telemetry would stop.
+- **Places the tier.** The new tier is appended by default, so the user's own account stays the primary tier. The primary tier alone carries the audit log entries (tool, file path, command), OTLP and send-health, whatever its `eventTypes` say. `--tier-position first` puts the new tier first, which makes it primary if it is an `nr` tier; use it for an IT account that should receive everything.
+- **Is idempotent by tier name.** A second run with a tier of the same name changes nothing, so a script can run on every machine.
+- **Leaves an existing `tiers` array alone** and only adds the new tier.
+- **Moves `mode` from `local` or unset to `both`**, because `tiers` under `local` fails config load. `cloud` and `both` are kept.
+- **Gives a config with no key the tier's key** as its top-level key, because cloud and both modes still require one.
+- **Keeps `collectorHost` on the tier.** It applies to that tier alone, so the config's own `collectorHost` is left as it is. The one exception is a config with no key: the tier's key becomes the top-level key, and the tier's `collectorHost` is copied to the top level with it, unless the config already has one.
+
+Use `licenseKeyCommand` in the tier file so the key is never written to `config.json`. `tier.json` is read and validated like the config loader would before any file is written, so a malformed tier leaves the machine unchanged. With `--target-user` the file is read as that user, so it must be readable by them, and the path must be absolute because that install runs from the user's home.
+
+### Example configs
+
+[`examples/tiers/`](../examples/tiers) holds a full `config.json` for a solo developer (`solo-dev.json`, local only), a small team (`small-team.json`, one shared account) and an IT-managed organization (`enterprise-it-managed.json`: the developer's own account, a team account that takes only safe-shared event types, and a local archive directory). For rolling a tier out to many machines, see [Adding an org-wide tier](./FLEET_DEPLOYMENT.md#adding-an-org-wide-tier).
 
 ### Event-type sensitivity
 
@@ -403,7 +422,7 @@ Homelab forwarding (`homelabServerUrl`, see [homelab.md](./homelab.md)) is a sep
 | `nrApiKeyCommand`         | `nrApiKey`         | `NEW_RELIC_API_KEY`               |
 | `digestWebhookUrlCommand` | `digestWebhookUrl` | `NEW_RELIC_AI_DIGEST_WEBHOOK_URL` |
 
-**Precedence.** Env var > `*Command` > plaintext value in the file > unset. A blank env var counts as unset. None of these fields has a CLI flag. The command does not run when the env var is set. If both `licenseKeyCommand` and `licenseKey` are in the file, the command wins and Preflight logs a warning. `licenseKeyCommand` and `nrApiKeyCommand` do not run when the resolved mode is `local`, since local mode never sends anything to New Relic. `digestWebhookUrlCommand` does run in local mode, because the digest goes to Slack, not New Relic.
+**Precedence.** Env var > `*Command` > plaintext value in the file > unset. A blank env var counts as unset. None of these fields has a CLI flag. The command does not run when the env var is set. If both `licenseKeyCommand` and `licenseKey` are in the file, the command wins and Preflight logs a warning. `licenseKeyCommand` and `nrApiKeyCommand` do not run when the resolved mode is `local`, since local mode sends nothing to your New Relic account. `digestWebhookUrlCommand` does run in local mode, because the digest goes to Slack, not New Relic.
 
 **Where helpers run.** Only at server startup and in `preflight doctor`. The dashboard's Settings page polls `/api/diagnostics` every 60 seconds; that route reports each secret's source without running the helper, so a Keychain or `op` helper never prompts on a poll.
 
@@ -504,6 +523,8 @@ Most variables below set one config field. A row whose config field reads `None`
 | `NEW_RELIC_AI_HOMELAB_SERVER_PORT`    | `homelabServer.port`        | `7777`                                   | Port the homelab server listens on.                                                                                                                                                                                                                                                                                                      |
 | `NEW_RELIC_AI_HOMELAB_BIND_ADDRESS`   | `homelabServer.bindAddress` | `0.0.0.0`                                | Address the homelab server binds to.                                                                                                                                                                                                                                                                                                     |
 | `NEW_RELIC_AI_PLATFORM`               | None                        | None                                     | Names the platform that stamps hook events, for example `copilot` in the Copilot hook command. `MCP_CLIENT` outranks it. Claude Code is detected without it.                                                                                                                                                                             |
+| `NEW_RELIC_AI_USAGE_REPORTS`          | `usageReports`              | None (asks)                              | `false` turns [usage reports](../PRIVACY.md#usage-reports-opt-in) off without asking the developer. `true` is ignored: only the developer's own yes turns them on.                                                                                                                                                                       |
+| `NEW_RELIC_AI_USAGE_REPORTS_DEBUG`    | None                        | Unset                                    | When `1`, prints each usage report to stderr and sends nothing.                                                                                                                                                                                                                                                                          |
 | `NEW_RELIC_AI_COPILOT_DIR`            | None                        | `~/.copilot`                             | Directory holding the Copilot app's `data.db`. Preflight reads it to detect the app and to read its token usage. Set it for a non-default install.                                                                                                                                                                                       |
 
 ---

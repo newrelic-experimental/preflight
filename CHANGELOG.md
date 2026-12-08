@@ -10,6 +10,33 @@ entry here; see [Changesets](CONTRIBUTING.md#changesets) in CONTRIBUTING.md. Rel
 (Added, Fixed, and so on). Later releases group them by semver bump: Major, Minor, or Patch
 Changes.
 
+## 1.79.0 - 2026-12-07
+
+### Minor Changes
+
+- `preflight install --tier-file <path>` adds a telemetry tier to your `config.json` from a JSON file, so you no longer edit `tiers` by hand. Your existing license key and account stay in place as a `default` tier that still receives every event and the aggregated gauges. The new tier is added last, so your own account stays the primary tier, or first with `--tier-position first` for an account that should receive everything including audit entries. A tier the config loader would reject is refused before anything is written. Running it again with the same tier name changes nothing, and an existing `tiers` array is kept. A `local` or unset `mode` becomes `both`. Put `licenseKeyCommand` in the tier file to keep the key out of `config.json`. It also works with `--target-user` for fleet installs.
+- Each `nr` tier can now set its own region with `destination.collectorHost`, so an organization tier in one region no longer has to share the region of the developer's own account. A tier without it uses the top-level `collectorHost`, as before. `nr_observe_get_config`, `/api/settings` and `preflight validate` report each tier's region. `preflight install --tier-file` now keeps a tier's `collectorHost` on that tier instead of lifting it to the top level, so it no longer changes where the developer's own telemetry goes. Tier files that put `collectorHost` beside `destination` still work.
+- `preflight setup` can now add a telemetry tier. In cloud or both mode, the wizard asks whether to add another tier, such as a shared team account or a directory on disk. It asks for a key command so the license key stays out of `config.json`, which event types the tier receives (safe-shared types by default), whether it gets the aggregated gauges, and whether it goes first or last, and explains that the first New Relic tier is the primary tier. Your existing account is kept as the `default` tier, and a tier that would fail to load is skipped with a message.
+- `preflight setup` now asks which region a New Relic tier lives in when you add one. Pick US, EU, Japan or FedRAMP to write `destination.collectorHost` on that tier, or keep "Same as my own account" to leave it unset.
+
+### Patch Changes
+
+- **A homelab server now saves each session it receives to a file of its own, and the session adds those files up.** The homelab server saved a session by reading the session's file, adding the forwarded calls the file did not hold yet, and keeping the larger of each total. It and the `backfill:sessions` script were the last code to save that way. Each run of the server, and each time a session comes back after it went quiet and was saved, now writes only the calls it received to a file of its own. A call that the server and an engine on the same storage both saved counts once. Homelab sessions now count their Bash commands, which were saved as 0. The script now saves each session it rebuilds to a file of its own too. A call an older build saved without its id now counts once when the homelab server is sent it again, where it counted twice.
+- Preflight now ships example configs for three setups in `examples/tiers/`: a solo developer, a small team on one shared account, and an IT-managed organization with a team account and a local archive. The fleet deployment guide has a new section on adding an org-wide tier with `preflight install --tier-file`, covering which event types are safe to send to a shared account and what an administrator cannot lock.
+- Running `preflight setup` again on a config that has tiers no longer breaks it. Switching to local mode now removes the tiers, which local mode cannot use, instead of leaving a config that fails to load. A new license key, key command or account ID is now also written to the `default` tier, so that tier no longer keeps sending with the old account.
+
+## 1.78.0 - 2026-12-03
+
+### Minor Changes
+
+- Preflight can now share anonymous usage statistics with the Preflight team at New Relic, if you say yes. Nothing is sent unless you say yes. An administrator can turn reports off for your machine with `NEW_RELIC_AI_USAGE_REPORTS=false` or `"usageReports": false`, but no setting can turn them on for you. You can choose in `preflight setup`, in a form your assistant shows when a session starts or at the first Preflight tool call, in a dashboard banner, or with `preflight usage-reports enable` and `disable`. Each place Preflight asks lists what a report holds and links to the field list in PRIVACY.md, and `preflight usage-reports show` or Settings in the dashboard shows exactly what is sent. Usage reports stay off with `highSecurity` or `DO_NOT_TRACK`, and in CI.
+
+  `preflight setup` has a new look: you choose from menus with the arrow keys, keys you type are masked, and a mistyped value such as a port is caught as you type instead of ending the wizard. It needs a terminal, and exits with a message when its input is piped.
+
+### Patch Changes
+
+- **Instruction drift now counts each session once.** The engine added a new outcome for its session at every 30-second checkpoint, so one session counted as many sessions in `nr_observe_get_instruction_drift` and on the dashboard's `/api/instruction-drift`. When a waiting engine adopted a session that was already saved, the saved outcome counted again. Drift now holds one outcome per session id, and the newest one wins. Past the 200-session cap, the session recorded least recently is dropped first. A `--local` dashboard no longer counts its own placeholder session id, a count that grew by one at every checkpoint.
+
 ## 1.77.0 - 2026-12-03
 
 ### Minor Changes

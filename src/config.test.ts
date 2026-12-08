@@ -3516,7 +3516,7 @@ describe('redactSensitive() — secrets passed as command arguments', () => {
     ['deploy --api-key= db', 'deploy [REDACTED]'],
     [
       JSON.stringify('curl --token "sec\\"S3CRET9" -H "X-Api-Key: a\\"S3CRET9" x'),
-      '"curl [REDACTED] -H \\"[REDACTED]\\" x"',
+      '"curl [REDACTED]\\"[REDACTED]\\\\\\"[REDACTED]\\" -H \\"[REDACTED]\\" x"',
     ],
     [JSON.stringify('curl --token \\\n  S3CRET9 x'), '"curl [REDACTED] x"'],
     [

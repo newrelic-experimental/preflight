@@ -240,9 +240,40 @@ describe('validateTiers()', () => {
     expect(summarizeTiers([tier])[0]).toEqual({
       name: tier.name,
       type: 'nr',
+      region: 'us',
       primary: true,
       metrics: true,
       eventTypes: tier.eventTypes,
+    });
+  });
+
+  describe('collectorHost', () => {
+    it('keeps a trimmed collectorHost on an nr destination and leaves it off otherwise', () => {
+      const [withHost, without] = validateTiers([
+        makeNrTier({
+          destination: { type: 'nr', licenseKey: 'lk', collectorHost: ' eu ' },
+        }),
+        makeNrTier({ name: 'team' }),
+      ]);
+      expect(withHost.destination).toEqual({ type: 'nr', licenseKey: 'lk', collectorHost: 'eu' });
+      expect(without.destination).not.toHaveProperty('collectorHost');
+    });
+
+    it.each([[''], ['  '], [5], [null]])('rejects collectorHost %p', (value) => {
+      expect(() =>
+        validateTiers([
+          makeNrTier({ destination: { type: 'nr', licenseKey: 'lk', collectorHost: value } }),
+        ]),
+      ).toThrow('collectorHost must be a non-empty string');
+    });
+
+    it('rejects collectorHost on a local tier', () => {
+      expect(() =>
+        validateTiers([
+          makeNrTier(),
+          makeLocalTier({ destination: { type: 'local', path: '/x', collectorHost: 'eu' } }),
+        ]),
+      ).toThrow("destination.type='local'");
     });
   });
 
@@ -458,6 +489,7 @@ describe('summarizeTiers', () => {
         name: 'personal',
         type: 'nr',
         accountId: '111',
+        region: 'us',
         primary: true,
         metrics: true,
         eventTypes: ['*'],
@@ -466,6 +498,7 @@ describe('summarizeTiers', () => {
         name: 'team',
         type: 'nr',
         accountId: '222',
+        region: 'us',
         primary: false,
         metrics: false,
         eventTypes: ['AiToolCall'],
@@ -485,6 +518,44 @@ describe('summarizeTiers', () => {
       ['personal', true],
       ['team', true],
     ]);
+  });
+
+  it('reports each nr tier region: its own host, else the top-level host, else the key prefix', () => {
+    const summary = summarizeTiers(
+      [
+        {
+          ...tiers[1],
+          destination: { type: 'nr' as const, licenseKey: 'SECRET-KEY', collectorHost: 'eu' },
+        },
+        tiers[2],
+        {
+          ...tiers[2],
+          name: 'prefixed',
+          destination: { type: 'nr' as const, licenseKey: 'eu01xx' },
+        },
+        {
+          ...tiers[2],
+          name: 'literal',
+          destination: {
+            type: 'nr' as const,
+            licenseKey: 'SECRET-KEY-2',
+            collectorHost: 'collector.example.com',
+          },
+        },
+      ],
+      'staging',
+    );
+    expect(summary.map((t) => [t.name, t.region])).toEqual([
+      ['personal', 'eu'],
+      ['team', 'staging'],
+      ['prefixed', 'staging'],
+      ['literal', 'collector.example.com'],
+    ]);
+    expect(
+      summarizeTiers([{ ...tiers[2], destination: { type: 'nr', licenseKey: 'eu01xx' } }])[0]
+        .region,
+    ).toBe('eu');
+    expect(summarizeTiers([tiers[0]])[0]).not.toHaveProperty('region');
   });
 
   it('has no primary when there are no nr tiers', () => {

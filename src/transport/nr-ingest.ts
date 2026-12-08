@@ -54,7 +54,12 @@ import type {
 import type { LocalStore } from '../storage/index.js';
 import { LogIngestManager } from './log-ingest.js';
 import { TierRouter } from './tier-router.js';
-import { DEFAULT_TIER_NAME, WILDCARD_EVENT_TYPE, summarizeTiers } from './tier-types.js';
+import {
+  DEFAULT_TIER_NAME,
+  WILDCARD_EVENT_TYPE,
+  effectiveCollectorHost,
+  summarizeTiers,
+} from './tier-types.js';
 import type { ResolvedTier } from './tier-types.js';
 import { TierLocalWriter } from '../storage/tier-local-writer.js';
 
@@ -1384,9 +1389,13 @@ export class NrIngestManager {
       }
 
       const isPrimary: boolean = primaryScheduler === null;
+      const tierTransportOptions: TransportOptions = {
+        ...transportOptions,
+        collectorHost: effectiveCollectorHost(tier.destination, transportOptions.collectorHost),
+      };
       const scheduler: HarvestScheduler = new HarvestScheduler({
         licenseKey: tier.destination.licenseKey,
-        transportOptions,
+        transportOptions: tierTransportOptions,
         eventHarvestIntervalMs: options.eventHarvestIntervalMs,
         metricHarvestIntervalMs: options.metricHarvestIntervalMs,
         sendEventsFn: makeClassifyingEventsFn(tier.name, isPrimary),
@@ -1405,7 +1414,7 @@ export class NrIngestManager {
         primaryScheduler = scheduler;
         primaryTierName = tier.name;
         primaryLicenseKey = tier.destination.licenseKey;
-        primaryTransportOptions = transportOptions;
+        primaryTransportOptions = tierTransportOptions;
       }
     }
 
