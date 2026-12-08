@@ -182,6 +182,11 @@ describe('Cross-session tool handlers', () => {
     });
     expect(parsed.teams[0].members[1]).toMatchObject({ role: 'teammate', teammate_name: 'coder' });
 
+    const bad = JSON.parse(
+      handleGetAgentTeamCost(store, { limit: 'abc' as unknown as number }).content[0]!.text,
+    );
+    expect(bad.count).toBe(1);
+
     expect(handleGetAgentTeamCost(store, { since: 'nope' })).toMatchObject({ isError: true });
   });
 

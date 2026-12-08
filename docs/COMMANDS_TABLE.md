@@ -936,6 +936,7 @@ What each Claude Code agent team run cost. In split-pane mode (`--teammate-mode 
       "lead_session_id": "1a2b3c4d-0000-4000-8000-000000000000",
       "teammate_count": 2,
       "total_cost_usd": 3.4,
+      "unpriced_sessions": 0,
       "total_tool_calls": 210,
       "members": [
         {
@@ -963,7 +964,7 @@ What each Claude Code agent team run cost. In split-pane mode (`--teammate-mode 
 
 **Data source:** `SessionStore`
 
-**How it works:** Teammate sessions record a `teamName` of `session-<first 8 characters of the lead's session id>`. Sessions are grouped by that name and the lead is the session whose id starts with the same 8 characters. Only teams with at least one teammate session appear. `lead_session_id` is `null` and the lead's cost is missing from the total when the lead session falls outside the `since` window or was never recorded. In-process teammates share the lead's session, so their cost is already in the lead's figure.
+**How it works:** Teammate sessions record a `teamName` of `session-<first 8 characters of the lead's session id>`. Sessions are grouped by that name and the lead is the session whose id starts with the same 8 characters. Only teams with at least one teammate session appear. `lead_session_id` is `null` and the lead's cost is missing from the total when the lead session falls outside the `since` window or was never recorded. A session with no price reports `estimated_cost_usd: null`; `total_cost_usd` sums the priced members only, and `unpriced_sessions` counts the rest, so a total of 0 with unpriced sessions means unknown, not free. A `limit` that is not a number falls back to 20. In-process teammates share the lead's session, so their cost is already in the lead's figure.
 
 **Requires:** `SessionStore`
 

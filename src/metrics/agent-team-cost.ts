@@ -18,7 +18,8 @@ export interface AgentTeamMember {
   readonly sessionId: string;
   readonly role: 'lead' | 'teammate';
   readonly teammateName: string | null;
-  readonly estimatedCostUsd: number;
+  /** Null when the session has no price (an unpriced model or no token report). */
+  readonly estimatedCostUsd: number | null;
   readonly toolCalls: number;
   readonly durationMs: number;
 }
@@ -27,7 +28,9 @@ export interface AgentTeamCost {
   readonly teamName: string;
   readonly leadSessionId: string | null;
   readonly teammateCount: number;
+  /** Sum over the priced members only; see `unpricedSessions`. */
   readonly totalCostUsd: number;
+  readonly unpricedSessions: number;
   readonly totalToolCalls: number;
   readonly members: readonly AgentTeamMember[];
 }
@@ -37,7 +40,7 @@ function toMember(s: AgentTeamSession, role: AgentTeamMember['role']): AgentTeam
     sessionId: s.sessionId,
     role,
     teammateName: role === 'teammate' ? (s.teammateName ?? null) : null,
-    estimatedCostUsd: s.estimatedCostUsd ?? 0,
+    estimatedCostUsd: s.estimatedCostUsd,
     toolCalls: s.toolCallCount,
     durationMs: s.durationMs,
   };
@@ -45,7 +48,8 @@ function toMember(s: AgentTeamSession, role: AgentTeamMember['role']): AgentTeam
 
 /**
  * Groups teammate sessions by `teamName` and adds the lead, the session whose
- * id starts with the team's `session-<8 chars>` suffix. Only teams with at
+ * id starts with the team's `session-<8 chars>` suffix, whether or not the
+ * lead's own transcript lines carry a `teamName`. Only teams with at
  * least one teammate session are reported; `leadSessionId` is null when the
  * lead's session is not among `sessions` (outside the window, or not recorded).
  */
@@ -63,20 +67,22 @@ export function summarizeAgentTeams(sessions: readonly AgentTeamSession[]): Agen
     const suffix = teamName.startsWith(TEAM_PREFIX) ? teamName.slice(TEAM_PREFIX.length) : '';
     const lead =
       suffix.length === LEAD_ID_PREFIX_LENGTH
-        ? sessions.find((s) => !s.teamName && s.sessionId.startsWith(suffix))
+        ? sessions.find((s) => s.sessionId.startsWith(suffix))
         : undefined;
 
     const members = [
       ...(lead ? [toMember(lead, 'lead')] : []),
-      ...[...teammates]
+      ...teammates
+        .filter((s) => s !== lead)
         .sort((a, b) => a.startTime - b.startTime || a.sessionId.localeCompare(b.sessionId))
         .map((s) => toMember(s, 'teammate')),
     ];
     teams.push({
       teamName,
       leadSessionId: lead?.sessionId ?? null,
-      teammateCount: teammates.length,
-      totalCostUsd: members.reduce((sum, m) => sum + m.estimatedCostUsd, 0),
+      teammateCount: members.length - (lead ? 1 : 0),
+      totalCostUsd: members.reduce((sum, m) => sum + (m.estimatedCostUsd ?? 0), 0),
+      unpricedSessions: members.filter((m) => m.estimatedCostUsd === null).length,
       totalToolCalls: members.reduce((sum, m) => sum + m.toolCalls, 0),
       members,
     });

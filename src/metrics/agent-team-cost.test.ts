@@ -57,22 +57,37 @@ describe('summarizeAgentTeams', () => {
     expect(teams[0]).toMatchObject({ leadSessionId: null, totalCostUsd: 0.5 });
   });
 
-  it('never picks another teammate as the lead', () => {
+  it('finds the lead by id prefix even when the lead carries the team name too', () => {
     const teams = summarizeAgentTeams([
-      makeSession({ sessionId: '1a2b3c4d-tm', teamName: 'session-1a2b3c4d' }),
+      makeSession({
+        sessionId: '1a2b3c4d-lead',
+        teamName: 'session-1a2b3c4d',
+        estimatedCostUsd: 2,
+      }),
+      makeSession({ sessionId: 'tm-1', teamName: 'session-1a2b3c4d', estimatedCostUsd: 1 }),
     ]);
-    expect(teams[0]!.leadSessionId).toBeNull();
-    expect(teams[0]!.members).toHaveLength(1);
+    expect(teams[0]).toMatchObject({
+      leadSessionId: '1a2b3c4d-lead',
+      teammateCount: 1,
+      totalCostUsd: 3,
+    });
+    expect(teams[0]!.members.map((m) => m.role)).toEqual(['lead', 'teammate']);
   });
 
-  it('treats a null cost as zero and ignores a team name without the session- suffix', () => {
+  it('keeps an unpriced member null and counts it instead of reporting a zero total as free', () => {
     const teams = summarizeAgentTeams([
       makeSession({ sessionId: 'tm-1', teamName: 'session-1a2b3c4d', estimatedCostUsd: null }),
+      makeSession({ sessionId: 'tm-2', teamName: 'session-1a2b3c4d', estimatedCostUsd: null }),
+    ]);
+    expect(teams[0]).toMatchObject({ totalCostUsd: 0, unpricedSessions: 2 });
+    expect(teams[0]!.members.map((m) => m.estimatedCostUsd)).toEqual([null, null]);
+  });
+
+  it('ignores a team name without the session- suffix', () => {
+    const teams = summarizeAgentTeams([
       makeSession({ sessionId: 'tm-2', teamName: 'custom-team' }),
     ]);
-    const byName = Object.fromEntries(teams.map((t) => [t.teamName, t]));
-    expect(byName['session-1a2b3c4d']!.totalCostUsd).toBe(0);
-    expect(byName['custom-team']!.leadSessionId).toBeNull();
+    expect(teams[0]!.leadSessionId).toBeNull();
   });
 
   it('orders teams by total cost, highest first, and returns [] without teams', () => {

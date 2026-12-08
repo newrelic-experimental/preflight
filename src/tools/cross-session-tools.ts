@@ -391,12 +391,14 @@ export function handleGetAgentTeamCost(
     };
   }
   const teams = summarizeAgentTeams(sessionStore.loadAllSessions({ since }));
-  const limit = Math.max(1, Math.min(Math.floor(args.limit ?? 20), 500));
+  const requested = Number.isFinite(args.limit) ? Math.floor(args.limit as number) : 20;
+  const limit = Math.max(1, Math.min(requested, 500));
   const limited = teams.slice(0, limit).map((t) => ({
     team_name: t.teamName,
     lead_session_id: t.leadSessionId,
     teammate_count: t.teammateCount,
     total_cost_usd: t.totalCostUsd,
+    unpriced_sessions: t.unpricedSessions,
     total_tool_calls: t.totalToolCalls,
     members: t.members.map((m) => ({
       session_id: m.sessionId,
