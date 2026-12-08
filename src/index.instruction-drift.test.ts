@@ -1,7 +1,15 @@
 import { beforeAll, describe, it, expect } from '@jest/globals';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { type ChildProcess, execFileSync, spawn, spawnSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -9,7 +17,10 @@ import { join, resolve } from 'node:path';
 interface DriftMetrics {
   readonly currentPromptHash: string | null;
   readonly currentVariantSessionCount: number;
-  readonly variantStats: ReadonlyArray<{ readonly sessionCount: number }>;
+  readonly variantStats: ReadonlyArray<{
+    readonly promptHash: string;
+    readonly sessionCount: number;
+  }>;
 }
 
 interface RpcMessage {
@@ -152,6 +163,16 @@ async function waitFor<T>(read: () => Promise<T>, done: (value: T) => boolean): 
 }
 
 const counted = (m: DriftMetrics | null) => (m?.variantStats ?? []).map((v) => v.sessionCount);
+const countsByHash = (m: DriftMetrics | null): Record<string, number> =>
+  Object.fromEntries((m?.variantStats ?? []).map((v) => [v.promptHash, v.sessionCount]));
+const sameCounts = (a: Record<string, number>, b: Record<string, number>) =>
+  JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
+const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
+const stopChild = (child: ChildProcess) =>
+  new Promise<void>((res) => {
+    child.once('exit', () => res());
+    child.kill('SIGTERM');
+  });
 
 describe('instruction drift counts each session once', () => {
   beforeAll(() => {
@@ -185,31 +206,59 @@ describe('instruction drift counts each session once', () => {
     }
   }, 60_000);
 
-  it("leaves the --local server's own synthetic id out of the count", async () => {
-    const { root, project, sid, env } = makeSandbox();
+  it('a --local dashboard counts each observed session once, under the instructions it read', async () => {
+    const { root, project, env } = makeSandbox();
+    const other = join(root, 'other-project');
+    mkdirSync(other, { recursive: true });
+    writeFileSync(join(other, 'CLAUDE.md'), '# other rules\nship small PRs\n');
+    const [first, second] = [randomUUID(), randomUUID()];
+    const v1 = '# rules\nrun the tests\n';
+    const v2 = '# rules\nrun the tests twice\n';
     const port = await freePort();
-    const child = spawn(process.execPath, [join(dist, 'index.js'), '--local'], {
-      env: { ...env, NR_AI_DASHBOARD_PORT: String(port) },
-      stdio: 'ignore',
-    });
+    const startLocal = () =>
+      spawn(process.execPath, [join(dist, 'index.js'), '--local'], {
+        env: { ...env, NR_AI_DASHBOARD_PORT: String(port) },
+        stdio: 'ignore',
+      });
+    const drift = async (): Promise<DriftMetrics | null> => {
+      try {
+        const res = await fetch(`http://127.0.0.1:${port}/api/instruction-drift`);
+        return res.ok ? ((await res.json()) as DriftMetrics) : null;
+      } catch {
+        return null;
+      }
+    };
+    const sessionsUnder = async (expected: Record<string, number>) =>
+      countsByHash(await waitFor(drift, (m) => sameCounts(countsByHash(m), expected)));
+    const savedHash = (sid: string): unknown => {
+      const dir = join(root, 'store', 'sessions');
+      const file = readdirSync(dir).find((f) => f.endsWith(`_${sid}.json`));
+      return file ? JSON.parse(readFileSync(join(dir, file), 'utf-8')).instructionPromptHash : null;
+    };
+    const expected = { [sha256(v1)]: 1, [sha256('# other rules\nship small PRs\n')]: 1 };
+    let child = startLocal();
     try {
-      const drift = async (): Promise<DriftMetrics | null> => {
-        try {
-          const res = await fetch(`http://127.0.0.1:${port}/api/instruction-drift`);
-          return res.ok ? ((await res.json()) as DriftMetrics) : null;
-        } catch {
-          return null;
-        }
-      };
       await waitFor(drift, (m) => m !== null);
-      readInstructionFile(env, sid, project);
-      const seen = await waitFor(drift, (m) => m?.currentPromptHash != null);
-      expect(seen?.currentPromptHash).not.toBeNull();
+      readInstructionFile(env, first, project);
+      expect(await sessionsUnder({ [sha256(v1)]: 1 })).toEqual({ [sha256(v1)]: 1 });
+      writeFileSync(join(project, 'CLAUDE.md'), v2);
+      readInstructionFile(env, first, project);
+      expect(await sessionsUnder({ [sha256(v2)]: 1 })).toEqual({ [sha256(v2)]: 1 });
+      writeFileSync(join(project, 'CLAUDE.md'), v1);
+      readInstructionFile(env, first, project);
+      readInstructionFile(env, second, other);
+      expect(await sessionsUnder(expected)).toEqual(expected);
       await sleep(PERSIST_MS * 5);
-      expect(counted(await drift())).toEqual([]);
+      expect(savedHash(first)).toBe(sha256(v1));
+      expect(savedHash(second)).toBe(sha256('# other rules\nship small PRs\n'));
+
+      await stopChild(child);
+      child = startLocal();
+      await waitFor(drift, (m) => m !== null);
+      expect(await sessionsUnder(expected)).toEqual(expected);
     } finally {
       child.kill('SIGKILL');
       rmSync(root, { recursive: true, force: true });
     }
-  }, 60_000);
+  }, 120_000);
 });

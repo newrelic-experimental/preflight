@@ -44,6 +44,7 @@ import {
 } from './quality-proxy-tracker.js';
 import { TaskDetector } from './task-detector.js';
 import { ToolSelectionScorer, toToolSelectionSummary } from './tool-selection-scorer.js';
+import { hashInstructionFile, instructionFilePatterns } from './instruction-drift-tracker.js';
 
 /** Matches SessionTracker's own cap so session files stay bounded. */
 const MAX_TIMELINE_ENTRIES = 10_000;
@@ -89,6 +90,8 @@ export interface LocalSessionRollup {
    * the ingesting process's own trace id.
    */
   platform: string | null;
+  /** Hash of the instruction file this session read or loaded last, as the stdio engine keeps it. */
+  instructionPromptHash: string | null;
   timeline: ReplayTimelineEntry[];
   /** Live records kept for sequence-sensitive tool-selection scoring. */
   records: ToolCallRecord[];
@@ -189,6 +192,11 @@ export class LocalSessionAggregator {
   private anonymousUsageSeq = 0;
   /** Unique per process, so the ids it gives usages without one never collide across restarts. */
   private readonly instanceId = randomUUID().slice(0, 8);
+  private readonly instructionFilePaths: readonly string[];
+
+  constructor(options?: { readonly instructionFilePaths?: readonly string[] }) {
+    this.instructionFilePaths = instructionFilePatterns(options?.instructionFilePaths);
+  }
 
   private static isReal(sessionId: string | null | undefined): sessionId is string {
     if (typeof sessionId !== 'string' || !SESSION_ID_RE.test(sessionId)) return false;
@@ -208,6 +216,7 @@ export class LocalSessionAggregator {
         filesModified: new Set(),
         cwd: null,
         platform: null,
+        instructionPromptHash: null,
         timeline: [],
         records: [],
         quality: new QualityProxyTracker(),
@@ -333,6 +342,9 @@ export class LocalSessionAggregator {
     if (typeof record.filePath === 'string' && record.filePath.length > 0) {
       if (tool === 'Read') {
         rollup.filesRead.add(record.filePath);
+        rollup.instructionPromptHash =
+          hashInstructionFile(record.filePath, this.instructionFilePaths) ??
+          rollup.instructionPromptHash;
       } else if (tool === 'Write' || tool === 'Edit') {
         rollup.filesModified.add(record.filePath);
       }
@@ -374,6 +386,16 @@ export class LocalSessionAggregator {
     rollup.tasks.recordToolCall({ ...fullRecord, timestamp });
     if (rollup.records.length >= MAX_TIMELINE_ENTRIES) rollup.records.shift();
     rollup.records.push(fullRecord);
+  }
+
+  recordInstructionsLoaded(frame: {
+    readonly sessionId: string | null;
+    readonly filePath: string;
+    readonly timestamp: number;
+  }): void {
+    if (!LocalSessionAggregator.isReal(frame.sessionId)) return;
+    const hash = hashInstructionFile(frame.filePath, this.instructionFilePaths);
+    if (hash !== null) this.ensure(frame.sessionId, frame.timestamp).instructionPromptHash = hash;
   }
 
   recordTokenUsage(
@@ -623,6 +645,7 @@ export class LocalSessionAggregator {
         userCorrections: 0,
         outcome: context.outcome,
         platform: rollup.platform ?? context.platform ?? null,
+        instructionPromptHash: rollup.instructionPromptHash,
       });
     }
     return out;

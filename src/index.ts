@@ -1514,7 +1514,9 @@ async function main(): Promise<void> {
     // persistSession() skips a synthetic id, so without this rollup the
     // sessions it observes are never written to disk at all. See
     // local-session-aggregator.ts for why that hits Copilot but not Claude Code.
-    const localSessionAggregator = new LocalSessionAggregator();
+    const localSessionAggregator = new LocalSessionAggregator({
+      instructionFilePaths: activePlatform.capabilities.instructionFilePaths,
+    });
     const usageSinks = { costTracker, modelUsageTracker, localSessionAggregator };
     const markOwnTaskBoundary = (timestamp: number): void =>
       localSessionAggregator.markTaskBoundary(
@@ -2887,6 +2889,7 @@ async function main(): Promise<void> {
       },
       onInstructionsLoaded: (frame) => {
         instructionDriftTracker.recordInstructionsLoaded(frame.filePath, frame.loadReason);
+        localSessionAggregator.recordInstructionsLoaded(frame);
       },
       onModelSwitch: (frame) => {
         modelUsageTracker.recordModelSwitch({
@@ -2952,6 +2955,9 @@ async function main(): Promise<void> {
           retracted: false,
         });
         if (kind !== 'saved') return kind;
+        const driftRecord = sessionSummaryToDriftRecord(rollup as unknown as FullSessionSummary);
+        if (driftRecord)
+          instructionDriftTracker.recordSessionOutcome(driftRecord, driftRecord.promptHash);
         if (firstSave) rememberFirstSave(sessionId, previous, 'rollup');
         localSessionAggregator.markSaved(sessionId);
         return 'saved';
