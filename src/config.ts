@@ -1940,6 +1940,19 @@ export function validateConfigFile(filePath: string): ConfigValidationResult {
     }
   }
 
+  if (Array.isArray(file.tiers)) {
+    file.tiers.forEach((tier: unknown, i) => {
+      const destination = (tier as { destination?: { licenseKeyCommand?: unknown } } | null)
+        ?.destination;
+      const command = destination?.licenseKeyCommand;
+      if (Array.isArray(command) && !(typeof command[0] === 'string' && isAbsolute(command[0]))) {
+        errors.push(
+          `tiers[${i}].destination.licenseKeyCommand: the first array element must be an absolute path to the executable`,
+        );
+      }
+    });
+  }
+
   return {
     filePath,
     fileExists: true,

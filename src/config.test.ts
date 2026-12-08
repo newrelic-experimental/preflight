@@ -2790,6 +2790,27 @@ describe('normalizeDeveloperName', () => {
 });
 
 describe('validateConfigFile()', () => {
+  it('reports a tier key command that config load would reject as not absolute', () => {
+    const tier = (licenseKeyCommand: string[]) => ({
+      name: 'org',
+      destination: { type: 'nr', licenseKeyCommand },
+      eventTypes: ['AiTurnCost'],
+    });
+    const path = resolve(tmpDir, 'tiers.json');
+    writeFileSync(
+      path,
+      JSON.stringify({
+        mode: 'both',
+        licenseKey: 'own-key',
+        tiers: [tier(['/usr/local/bin/key']), tier(['op', 'read'])],
+      }),
+    );
+
+    expect(validateConfigFile(path).errors).toEqual([
+      'tiers[1].destination.licenseKeyCommand: the first array element must be an absolute path to the executable',
+    ]);
+  });
+
   it('returns fileExists:false with no errors for a missing file', () => {
     const result = validateConfigFile(resolve(tmpDir, 'nonexistent.json'));
     expect(result.fileExists).toBe(false);
