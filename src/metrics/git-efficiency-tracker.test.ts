@@ -2283,6 +2283,28 @@ describe('GitEfficiencyTracker', () => {
   });
 
   describe('emitMetrics()', () => {
+    const commitGauge = (sessionId: string): number | undefined => {
+      const aggregator = new MetricAggregator();
+      tracker.emitMetrics(aggregator, (id) => id === sessionId);
+      const commits = aggregator.harvest(60_000).find((m) => m.name === 'ai.git.commit_count');
+      return (commits?.value as { sum: number } | undefined)?.sum;
+    };
+
+    it("counts a session's commit that a git log refresh read before its tool call was drained", () => {
+      tracker.hydrateGitLog([{ hash: 'abc1234', timestamp: 1_000_500 }]);
+      tracker.recordToolCall(makeRecord({ command: 'git commit -m "one"', timestamp: 1_000_000 }));
+
+      expect(tracker.getMetrics().commitCount).toBe(1);
+      expect(commitGauge('sess-1')).toBe(1);
+    });
+
+    it("starts a session's gauges from zero after a day-boundary reset", () => {
+      tracker.recordToolCall(makeRecord({ command: 'git commit -m "one"' }));
+      tracker.reset('sess-1');
+
+      expect(commitGauge('sess-1')).toBe(0);
+    });
+
     it('records the five git outcome gauges to the aggregator', () => {
       tracker.recordToolCall(makeRecord({ command: 'git commit -m "one"' }));
       tracker.recordToolCall(makeRecord({ command: 'git commit -m "two"' }));
@@ -2292,7 +2314,7 @@ describe('GitEfficiencyTracker', () => {
       tracker.recordToolCall(makeRecord({ command: 'gh pr merge 1' }));
 
       const aggregator = new MetricAggregator();
-      tracker.emitMetrics(aggregator);
+      tracker.emitMetrics(aggregator, (id) => id === 'sess-1');
 
       const metrics = aggregator.harvest(60_000);
       const byName = new Map(metrics.map((m) => [m.name, m]));
@@ -2314,7 +2336,7 @@ describe('GitEfficiencyTracker', () => {
       tracker.recordToolCall(makeRecord({ command: 'gh pr merge 9' }));
 
       const aggregator = new MetricAggregator();
-      tracker.emitMetrics(aggregator);
+      tracker.emitMetrics(aggregator, (id) => id === 'sess-1');
       const merged = aggregator.harvest(60_000).find((m) => m.name === 'ai.git.pr_merged');
 
       expect((merged?.value as { sum: number } | undefined)?.sum).toBe(1);
