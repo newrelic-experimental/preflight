@@ -237,9 +237,10 @@ describe('LocalSessionAggregator', () => {
       read(notes);
       expect(hashNow()).toBe(hashOf('# claude rules\n'));
       read(agentsMd);
+      agg.recordInstructionsLoaded({ sessionId: REAL_ID, filePath: notes, timestamp: 3 });
       expect(hashNow()).toBe(hashOf('# agent rules\n'));
-      agg.recordInstructionsLoaded({ sessionId: 'local-1', filePath: claudeMd, timestamp: 3 });
-      expect(hashNow()).toBe(hashOf('# agent rules\n'));
+      agg.recordInstructionsLoaded({ sessionId: 'local-1', filePath: claudeMd, timestamp: 4 });
+      expect(agg.size()).toBe(1);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
