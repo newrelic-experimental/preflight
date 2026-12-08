@@ -2291,7 +2291,7 @@ async function main(): Promise<void> {
           serverUrl: config.homelabServerUrl,
           token: config.homelabToken,
           developer: config.developer,
-          sessionId: sessionTraceId ?? 'unknown',
+          ownSessionId: () => sessionTraceId,
         });
         homelabForwarder.start();
       } catch (err) {
