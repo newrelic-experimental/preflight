@@ -23,6 +23,7 @@ import { migrateStoragePath } from './migrate.js';
 import { runInstallCli, verifyBinaryOnPath } from './cli.js';
 import { detectUpdateSupport, findRepoRoot, upgradeCommandFor } from './update-support.js';
 import { writeJsonFile } from './json-utils.js';
+import { DEFAULT_TIER_NAME } from '../transport/tier-types.js';
 import { addWizardTier, askForTier } from './wizard-tier.js';
 import { openUrl } from './open-url.js';
 import { askUsageReportsInWizard } from '../usage-reports/wizard.js';
@@ -187,6 +188,40 @@ function loadExisting(): Partial<z.infer<typeof ConfigFileSchema>> {
 
 export type WizardMode = Mode;
 
+type RawTier = Record<string, unknown> & { destination: Record<string, unknown> };
+
+/** The `default` tier that `mergeTier` writes out from the flat key. */
+function isDefaultNrTier(tier: unknown): tier is RawTier {
+  if (typeof tier !== 'object' || tier === null) return false;
+  const { name, destination } = tier as Record<string, unknown>;
+  return (
+    name === DEFAULT_TIER_NAME &&
+    typeof destination === 'object' &&
+    destination !== null &&
+    (destination as Record<string, unknown>).type === 'nr'
+  );
+}
+
+/**
+ * The flat key is the `default` tier's own copy, so a key the wizard just wrote
+ * has to reach that copy too or the tier keeps sending with the old account.
+ */
+function withCurrentKey(
+  tier: RawTier,
+  inputs: { accountId: string; licenseKey: string; licenseKeyCommand?: readonly string[] | null },
+): RawTier {
+  const destination: Record<string, unknown> = { ...tier.destination };
+  if (inputs.licenseKeyCommand) {
+    destination.licenseKeyCommand = [...inputs.licenseKeyCommand];
+    delete destination.licenseKey;
+  } else {
+    destination.licenseKey = inputs.licenseKey;
+    delete destination.licenseKeyCommand;
+  }
+  if (inputs.accountId) destination.accountId = inputs.accountId;
+  return { ...tier, destination };
+}
+
 export function buildConfig(
   existing: Partial<z.infer<typeof ConfigFileSchema>>,
   inputs: {
@@ -240,6 +275,15 @@ export function buildConfig(
     } else {
       delete config.licenseKeyCommand;
     }
+  }
+  // Tiers fan out the cloud export, so local mode cannot carry them: config load
+  // refuses a `tiers` array under mode 'local'.
+  if (!includeNrCreds) {
+    delete config.tiers;
+  } else if (Array.isArray(config.tiers)) {
+    config.tiers = config.tiers.map((tier) =>
+      isDefaultNrTier(tier) ? withCurrentKey(tier, inputs) : tier,
+    );
   }
   if (inputs.nrApiKeyCommand) {
     config.nrApiKeyCommand = [...inputs.nrApiKeyCommand];
@@ -667,6 +711,10 @@ export async function runSetupWizard(
       retentionPolicy,
       retentionChosen,
     });
+
+    if (mode === 'local' && Array.isArray(existing.tiers) && existing.tiers.length > 0) {
+      print('  ℹ Removed the tiers from the config: local mode cannot use them.');
+    }
 
     // Step 5.9: One more tier (cloud and both only: tiers under local fail config load).
     let configToWrite: Record<string, unknown> = config;

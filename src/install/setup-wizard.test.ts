@@ -350,6 +350,108 @@ describe('defaultStarterRulesSource fallback (via runSetupWizard)', () => {
   });
 });
 
+describe('buildConfig on a config that already has tiers', () => {
+  const inputs = {
+    accountId: '999',
+    licenseKey: 'NEW-KEY',
+    developer: 'dev',
+    teamId: null,
+    projectId: null,
+    repoUrlEnabled: true,
+    sessionBudgetUsd: null,
+  };
+  const existing = {
+    licenseKey: 'OLD-KEY',
+    accountId: '111',
+    mode: 'both' as const,
+    tiers: [
+      {
+        name: 'default',
+        destination: { type: 'nr', licenseKey: 'OLD-KEY', accountId: '111' },
+        eventTypes: ['*'],
+        metrics: true,
+      },
+      {
+        name: 'org',
+        destination: { type: 'nr', licenseKey: 'ORG-KEY' },
+        eventTypes: ['AiCodingTask'],
+      },
+    ],
+  };
+
+  it('drops the tiers when the rerun switches to local mode', () => {
+    const config = buildConfig(existing, { ...inputs, mode: 'local' });
+
+    expect(config.mode).toBe('local');
+    expect(config).not.toHaveProperty('tiers');
+  });
+
+  it('writes a new plaintext key to the default tier and leaves other tiers alone', () => {
+    const config = buildConfig(existing, { ...inputs, mode: 'cloud' });
+    const tiers = config.tiers as Array<Record<string, unknown>>;
+
+    expect(config.licenseKey).toBe('NEW-KEY');
+    expect(tiers[0]).toEqual({
+      name: 'default',
+      destination: { type: 'nr', licenseKey: 'NEW-KEY', accountId: '999' },
+      eventTypes: ['*'],
+      metrics: true,
+    });
+    expect(tiers[1]).toEqual(existing.tiers[1]);
+  });
+
+  it('writes a key command to the default tier in place of its plaintext key', () => {
+    const config = buildConfig(existing, {
+      ...inputs,
+      mode: 'cloud',
+      licenseKeyCommand: ['/usr/bin/security', 'find-generic-password', '-w'],
+    });
+    const destination = (config.tiers as Array<{ destination: Record<string, unknown> }>)[0]
+      .destination;
+
+    expect(destination).toEqual({
+      type: 'nr',
+      licenseKeyCommand: ['/usr/bin/security', 'find-generic-password', '-w'],
+      accountId: '999',
+    });
+  });
+
+  it('replaces the default tier key command with a newly typed plaintext key', () => {
+    const withCommand = {
+      ...existing,
+      licenseKey: undefined,
+      licenseKeyCommand: ['/usr/bin/security', 'find-generic-password', '-w'],
+      tiers: [
+        {
+          name: 'default',
+          destination: {
+            type: 'nr',
+            licenseKeyCommand: ['/usr/bin/security', 'find-generic-password', '-w'],
+            accountId: '111',
+          },
+          eventTypes: ['*'],
+          metrics: true,
+        },
+      ],
+    };
+
+    const config = buildConfig(withCommand, { ...inputs, mode: 'cloud' });
+    const destination = (config.tiers as Array<{ destination: Record<string, unknown> }>)[0]
+      .destination;
+
+    expect(config).not.toHaveProperty('licenseKeyCommand');
+    expect(destination).toEqual({ type: 'nr', licenseKey: 'NEW-KEY', accountId: '999' });
+  });
+
+  it('leaves a config without a default tier as it was', () => {
+    const noDefault = { ...existing, tiers: [existing.tiers[1]] };
+
+    const config = buildConfig(noDefault, { ...inputs, mode: 'cloud' });
+
+    expect(config.tiers).toEqual(noDefault.tiers);
+  });
+});
+
 describe('buildConfig', () => {
   it('omits accountId when none was entered', () => {
     const config = buildConfig(
