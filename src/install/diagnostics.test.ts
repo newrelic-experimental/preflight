@@ -97,6 +97,7 @@ import * as installHelper from './install-helper.js';
 import * as platform from './platform.js';
 import { LocalStore, SessionStore } from '../storage/index.js';
 import { applyCustomPricing, resolvePricing } from '../metrics/pricing-overlay.js';
+import { CI_VENDOR_VARS } from '../usage-reports/resolve.js';
 
 const mockedExistSync = nodeFs.existsSync as jest.Mock;
 const mockedReadFileSync = nodeFs.readFileSync as jest.Mock;
@@ -221,7 +222,7 @@ describe('runDiagnostics', () => {
 
   describe('Check: Usage reports', () => {
     // CI and DO_NOT_TRACK turn usage reports off, so these run as if outside them.
-    const OPT_OUT_KEYS = ['CI', 'GITHUB_ACTIONS', 'DO_NOT_TRACK'] as const;
+    const OPT_OUT_KEYS = ['CI', 'DO_NOT_TRACK', ...CI_VENDOR_VARS] as const;
     const savedOptOut = Object.fromEntries(OPT_OUT_KEYS.map((k) => [k, process.env[k]]));
 
     beforeEach(() => {
