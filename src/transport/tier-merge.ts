@@ -1,3 +1,5 @@
+import { isAbsolute } from 'node:path';
+
 /**
  * Adds one tier to a raw (unvalidated) config object without losing what the
  * config already ships. Pure: no I/O, no environment, the input is not mutated.
@@ -7,6 +9,10 @@
  *   `default` tier only exists when there is no array), so a flat key is written
  *   out as an explicit `default` tier before the array is created.
  * - The first `nr` tier is the primary tier, so where the new tier goes matters.
+ *   The primary tier receives the audit log whatever its `eventTypes` say, so an
+ *   `nr` tier that would become primary is refused unless the caller asked for
+ *   `first`. A config with no `nr` account of its own hits this at `last` too.
+ * - A `licenseKeyCommand` must start with an absolute path, as config load requires.
  * - `tiers` under `mode: 'local'` fails config load, so local or unset becomes `both`.
  * - Cloud and both modes still require a top-level key, so a config that has none
  *   takes the new `nr` tier's key.
@@ -21,6 +27,44 @@ export type TierPosition = 'first' | 'last';
 export interface MergeTierOptions {
   /** Where the new tier goes among the tiers. Default `last`, which leaves the user's existing account primary; `first` makes an `nr` tier the primary tier. */
   readonly position?: TierPosition;
+}
+
+/**
+ * Why the config has no `nr` account to stay primary: none at all, or a `tiers`
+ * array with no `nr` tier, which replaces any top-level key at load.
+ */
+export type NoPrimaryAccount = 'no-account' | 'no-nr-tier';
+
+const NO_PRIMARY_ACCOUNT: Record<
+  NoPrimaryAccount,
+  { readonly cause: string; readonly fix: string }
+> = {
+  'no-account': {
+    cause: 'the config has no New Relic account of its own',
+    fix: 'Add your own license key first',
+  },
+  'no-nr-tier': {
+    cause: 'its tiers have no New Relic tier, and a tiers array replaces the top-level license key',
+    fix: 'Add a New Relic tier of your own to tiers first',
+  },
+};
+
+/** Thrown when an `nr` tier would become the primary tier without the caller asking for `first`. */
+export class TierWouldBePrimaryError extends Error {
+  readonly tierName: string;
+  readonly reason: NoPrimaryAccount;
+
+  constructor(tierName: string, reason: NoPrimaryAccount) {
+    const { cause, fix } = NO_PRIMARY_ACCOUNT[reason];
+    super(
+      `Tier "${tierName}" would become the primary tier: ${cause}. ` +
+        'The primary tier receives the audit log (tool names, file paths, commands) whatever its eventTypes say. ' +
+        `${fix}, or put this tier first to make it the primary tier on purpose.`,
+    );
+    this.name = 'TierWouldBePrimaryError';
+    this.tierName = tierName;
+    this.reason = reason;
+  }
 }
 
 export interface MergeTierResult {
@@ -50,6 +94,12 @@ function assertTierShape(tier: unknown): asserts tier is Json & { name: string }
   }
   if (!Array.isArray(tier.eventTypes) || tier.eventTypes.length === 0) {
     throw new Error(`Tier "${tier.name}" requires a non-empty eventTypes array.`);
+  }
+  const command = tier.destination.licenseKeyCommand;
+  if (Array.isArray(command) && !(typeof command[0] === 'string' && isAbsolute(command[0]))) {
+    throw new Error(
+      `Tier "${tier.name}" destination.licenseKeyCommand: the first array element must be an absolute path to the executable.`,
+    );
   }
 }
 
@@ -106,6 +156,20 @@ export function mergeTier(
     const carried = carriedDefaultTier(config);
     base = carried ? [carried] : [];
     if (carried) notes.push('Kept the existing license key as the "default" tier.');
+  }
+
+  const isNrTier = (tier.destination as Json).type === 'nr';
+  if (
+    isNrTier &&
+    position !== 'first' &&
+    !base.some((t) => isRecord(t) && isRecord(t.destination) && t.destination.type === 'nr')
+  ) {
+    throw new TierWouldBePrimaryError(tier.name, existingTiers ? 'no-nr-tier' : 'no-account');
+  }
+  if (isNrTier && position === 'first') {
+    notes.push(
+      `"${tier.name}" is now the primary tier: it receives the audit log (tool names, file paths, commands).`,
+    );
   }
 
   const merged: Json = {
