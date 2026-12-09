@@ -112,7 +112,11 @@ import { RecommendationEngine } from './metrics/recommendation-engine.js';
 import { RetryDetector } from './metrics/retry-detector.js';
 import { SessionTracker } from './metrics/session-tracker.js';
 import { SkillActivationTracker } from './metrics/skill-activation-tracker.js';
-import { createSkillRunEmitter, createWorkUnitEmitter } from './metrics/skill-run-emitter.js';
+import {
+  createSkillRunEmitter,
+  createSkillRunSummaryEmitter,
+  createWorkUnitEmitter,
+} from './metrics/skill-run-emitter.js';
 import { SkillRunLedger } from './metrics/skill-run-ledger.js';
 import { TaskCompletionTracker } from './metrics/task-completion-tracker.js';
 import { TaskDetector, type AiCodingTask } from './metrics/task-detector.js';
@@ -1444,7 +1448,10 @@ async function main(): Promise<void> {
       getOwnSessionId: () => sessionTraceId,
       getSink: () => capturedNrIngest,
     };
-    const skillRunLedger = new SkillRunLedger(createWorkUnitEmitter(skillRunEmitterOptions));
+    const skillRunLedger = new SkillRunLedger(
+      createWorkUnitEmitter(skillRunEmitterOptions),
+      createSkillRunSummaryEmitter(skillRunEmitterOptions),
+    );
     flushSkillRuns = () => skillRunLedger.flush();
     const emitSkillRunOpened = createSkillRunEmitter(skillRunEmitterOptions);
     const skillActivationTracker = new SkillActivationTracker({
@@ -1517,9 +1524,10 @@ async function main(): Promise<void> {
     // local-session-aggregator.ts for why that hits Copilot but not Claude Code.
     // It prices its estimates at the configured model: in --local the
     // tracker's model is whichever session last reported, not this one.
-    const localSessionAggregator = new LocalSessionAggregator(
-      sessionByteEstimator(sessionStore, costTracker, config.model),
-    );
+    const localSessionAggregator = new LocalSessionAggregator({
+      instructionFilePaths: activePlatform.capabilities.instructionFilePaths,
+      estimator: sessionByteEstimator(sessionStore, costTracker, config.model),
+    });
     const usageSinks = { costTracker, modelUsageTracker, localSessionAggregator };
     const markOwnTaskBoundary = (timestamp: number): void =>
       localSessionAggregator.markTaskBoundary(
@@ -2496,6 +2504,8 @@ async function main(): Promise<void> {
       onRecordAmend: (record) => {
         sessionTracker?.amendToolCall(record);
         localSessionAggregator.amendToolCall(record);
+        taskDetector?.amendToolCall(record);
+        qualityProxyTracker.amendToolCall(record);
         subagentAttribution.recordAgentToolCall(record);
         const index = toolCallBuffer.findIndex((r) => r.id === record.id);
         if (index >= 0) {
@@ -2892,6 +2902,7 @@ async function main(): Promise<void> {
       },
       onInstructionsLoaded: (frame) => {
         instructionDriftTracker.recordInstructionsLoaded(frame.filePath, frame.loadReason);
+        localSessionAggregator.recordInstructionsLoaded(frame);
       },
       onModelSwitch: (frame) => {
         modelUsageTracker.recordModelSwitch({
@@ -2957,6 +2968,9 @@ async function main(): Promise<void> {
           retracted: false,
         });
         if (kind !== 'saved') return kind;
+        const driftRecord = sessionSummaryToDriftRecord(rollup as unknown as FullSessionSummary);
+        if (driftRecord)
+          instructionDriftTracker.recordSessionOutcome(driftRecord, driftRecord.promptHash);
         if (firstSave) rememberFirstSave(sessionId, previous, 'rollup');
         localSessionAggregator.markSaved(sessionId);
         return 'saved';

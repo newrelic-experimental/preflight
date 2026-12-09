@@ -1,0 +1,22 @@
+#!/bin/sh
+# Example licenseKeyCommand helper for the Preflight IT rollout.
+#
+# Install at /usr/local/libexec/nr-preflight-key (the path in it-tier.json),
+# owned by root, mode 0755. Preflight runs it with no shell and no stdin,
+# discards stderr, and waits at most 20 seconds. It must print the license key
+# and nothing else, and exit 0. Anything else stops Preflight at startup.
+#
+# This example reads the key from a file that MDM (Jamf, etc.) writes on each
+# machine. Swap the body for your own source (a keychain item, a secrets
+# manager CLI) if you prefer. Never put a real key in this script.
+
+KEY_FILE="/Library/Application Support/NewRelic/Preflight/it-license-key"
+
+[ -r "$KEY_FILE" ] || exit 1
+
+# First line only, with all whitespace removed (a license key has none).
+key=$(head -n 1 "$KEY_FILE" | tr -d '[:space:]')
+
+[ -n "$key" ] || exit 1
+
+printf '%s\n' "$key"
