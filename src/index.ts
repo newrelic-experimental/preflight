@@ -2488,6 +2488,23 @@ async function main(): Promise<void> {
       }
       return rawRecord;
     };
+    const amendCountedCall = (record: ToolCallRecord): void => {
+      sessionTracker?.amendToolCall(record);
+      localSessionAggregator.amendToolCall(record);
+      taskDetector?.amendToolCall(record);
+      qualityProxyTracker.amendToolCall(record);
+      retryDetector.amendToolCall(record);
+      turnTracker.amendToolCall(record);
+      decisionTracker.amendToolCall(record);
+      capturedAlertSnapshotCollector?.amendToolCall(record);
+      subagentAttribution.recordAgentToolCall(record);
+      const index = toolCallBuffer.findIndex((r) => r.id === record.id);
+      if (index >= 0) {
+        const amended = amendRecord(toolCallBuffer[index]!, record);
+        skillRunLedger.recordAmend(toolCallBuffer[index]!, amended);
+        toolCallBuffer[index] = amended;
+      }
+    };
     eventProcessor = new HookEventProcessor({
       store: localStore,
       platformAdapter: activePlatform,
@@ -2502,17 +2519,9 @@ async function main(): Promise<void> {
           skillActivationTracker.recordToolStart(event.sessionId, event.toolUseId, event.timestamp);
       },
       onRecordAmend: (record) => {
-        sessionTracker?.amendToolCall(record);
-        localSessionAggregator.amendToolCall(record);
-        taskDetector?.amendToolCall(record);
-        qualityProxyTracker.amendToolCall(record);
-        subagentAttribution.recordAgentToolCall(record);
-        const index = toolCallBuffer.findIndex((r) => r.id === record.id);
-        if (index >= 0) {
-          const amended = amendRecord(toolCallBuffer[index]!, record);
-          skillRunLedger.recordAmend(toolCallBuffer[index]!, amended);
-          toolCallBuffer[index] = amended;
-        }
+        amendCountedCall(record);
+        // A held record replays its first outcome on adoption, so its amend replays after it.
+        holdForAdoption(record.sessionId, () => amendCountedCall(record));
       },
       admitRecord: (incomingRecord) => {
         const rawRecord = recordForEverySession(incomingRecord);
@@ -2650,6 +2659,7 @@ async function main(): Promise<void> {
         // Push into the alert collector's rolling tool-call buffer so
         // tool.failure rules have data to evaluate against.
         capturedAlertSnapshotCollector?.recordToolCall({
+          id: record.id,
           toolName: record.toolName,
           success: record.success,
           ts: record.timestamp,
