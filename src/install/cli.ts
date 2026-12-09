@@ -67,7 +67,7 @@ import {
 } from './schedule.js';
 import { detectUpdateSupport, updateBlockerLines } from './update-support.js';
 import { readJsonFileStrict, writeJsonFile, errMsg } from './json-utils.js';
-import { mergeTier, type TierPosition } from '../transport/tier-merge.js';
+import { mergeTier, TierWouldBePrimaryError, type TierPosition } from '../transport/tier-merge.js';
 import { validateTiers } from '../transport/tier-types.js';
 import { readTierFile, TIER_POSITIONS } from './tier-file.js';
 import { kiroHooksPath, mergeKiroHooksFile, removeKiroHooksFile } from './kiro-install-helper.js';
@@ -676,11 +676,28 @@ function handleInstall(options: {
 
   if (tierRequested) {
     // Dry run before any file is written, so a malformed tier leaves the machine untouched.
+    // It merges into the config as it will be written, so a key given to this run counts.
+    const target = credentialsProvided
+      ? {
+          ...existingNrConfig,
+          ...generateNrConfig(options.licenseKey as string, options.accountId),
+        }
+      : existingNrConfig;
     try {
-      const dry = mergeTier(existingNrConfig, options.tier, { position: options.tierPosition });
+      const dry = mergeTier(target, options.tier, { position: options.tierPosition });
       if (dry.changed) validateTiers(dry.config.tiers as unknown[]);
     } catch (err) {
-      eprint(`\n✗ Invalid --tier-file: ${errMsg(err)}`);
+      if (err instanceof TierWouldBePrimaryError) {
+        eprint(`\n✗ ${errMsg(err)}`);
+        const first = `--tier-position first to make "${err.tierName}" the primary tier`;
+        eprint(
+          err.reason === 'no-account'
+            ? `  Pass --license-key to add your own account, or ${first}.`
+            : `  Pass ${first}.`,
+        );
+      } else {
+        eprint(`\n✗ Invalid --tier-file: ${errMsg(err)}`);
+      }
       throw err;
     }
   }
@@ -1807,7 +1824,7 @@ export function createInstallProgram(): Command {
     .addOption(
       new Option(
         '--tier-position <position>',
-        'Where --tier-file puts the tier; the first nr tier is the primary tier (default: last, so your own account stays primary)',
+        'Where --tier-file puts the tier; the first nr tier is the primary tier (default: last, so your own account stays primary; refused when the config has none)',
       ).choices([...TIER_POSITIONS]),
     )
     .option('--project', 'Write to project-level .claude/settings.json instead of user-level')
