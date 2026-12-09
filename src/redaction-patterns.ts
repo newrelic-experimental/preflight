@@ -120,11 +120,6 @@ function unitLength(text: string, i: number, context: Quote): number {
 const OUTLASTED = -1;
 const UNCLOSED = -2;
 
-// Where the shell word at `from` ends. Started `inside` a quote, it returns where that quote closes.
-function readValue(text: string, from: number, context: Quote, inside: Quote = 'none'): number {
-  return wordEnd(text, from, context, readParts(text, from, context, inside));
-}
-
 function wordEnd(text: string, from: number, context: Quote, parts: number): number {
   return parts < 0 ? bareWord(text, from, context) : parts;
 }
@@ -170,12 +165,19 @@ function afterEscaped(text: string, from: number, context: Quote): number {
   return escaped === CR && unitAt(text, i, context) === LF ? i + unitLength(text, i, context) : i;
 }
 
-function bareWord(text: string, from: number, context: Quote): number {
+const endsCommand = (c: number): boolean => isOperator(c) || c === LF || c === CR;
+
+function bareWord(
+  text: string,
+  from: number,
+  context: Quote,
+  ends: (c: number) => boolean = isBlankOrOperator,
+): number {
   let i = from;
   for (;;) {
     i = skipPlain(text, i);
     const c = unitAt(text, i, context);
-    if (c === EOF || c === CLOSE || isBlankOrOperator(c)) return i;
+    if (c === EOF || c === CLOSE || ends(c)) return i;
     i += unitLength(text, i, context);
     if (c === BACKSLASH) i = afterEscaped(text, i, context);
   }
@@ -185,12 +187,54 @@ function bareWord(text: string, from: number, context: Quote): number {
 // value that reaches that quote still takes each quoted part after it, and the word that follows,
 // as in `'hunter 2'`, `-p'hunter2'` or `'hunter'"2"`.
 function valueEnd(text: string, from: number, quote: Quote): number {
-  let end = readValue(text, from, quote);
-  for (let close = reopenedClose(text, end, quote); close >= 0;) {
-    end = readValue(text, close + quoteWidth(text, end), quote);
-    close = reopenedClose(text, end, quote);
+  for (let at = from; ;) {
+    const parts = readParts(text, at, quote, 'none');
+    const end =
+      parts === OUTLASTED ? outlastedEnd(text, at, quote) : wordEnd(text, at, quote, parts);
+    const close = reopenedClose(text, end, quote);
+    if (close < 0) return end;
+    at = close + quoteWidth(text, end);
   }
-  return end;
+}
+
+// A value whose quoted part the text's quote outlasts reads as one word up to that quote, blanks in
+// the part included, as in bash -c "curl -u 'a b'\"c d"'" x'. It ends at its first blank instead
+// when a level of quoting may end the command before that quote, or when a $( or ` inside the
+// text's " may run the command, which reads \" there as a quote character, not as a quote.
+function outlastedEnd(text: string, from: number, quote: Quote): number {
+  const end = bareWord(text, from, quote, endsCommand);
+  return unitAt(text, end, quote) === CLOSE &&
+    !mayEndCommand(text, from, end) &&
+    !(quote === 'double' && substitutes(text, from))
+    ? end
+    : bareWord(text, from, quote);
+}
+
+// An operator or a line break ends a command, and so may one after a backslash, or the n or r of a
+// JSON line break, at a deeper level. An earlier rule's [REDACTED] may have hidden one.
+function mayEndCommand(text: string, from: number, end: number): boolean {
+  if (text.slice(from, end).includes(REDACTED)) return true;
+  for (let i = from; i < end; i++) {
+    if (text.charCodeAt(i) !== BACKSLASH) continue;
+    const after = text.charCodeAt(i + 1);
+    if (isOperator(after) || after === LF || after === CR || after === 0x6e || after === 0x72)
+      return true;
+  }
+  return false;
+}
+
+// Whether a $( or ` comes between the text's " and `from`, escaped or not, since a deeper level may
+// run it. Few values in one quote outlast it, so the scans stay about linear in the text.
+function substitutes(text: string, from: number): boolean {
+  for (let i = from - 1; i >= 0; i--) {
+    const c = text.charCodeAt(i);
+    if (c === 0x60 || (c === 0x28 && text.charCodeAt(i - 1) === DOLLAR)) return true;
+    if (c !== DOUBLE_QUOTE) continue;
+    let k = i;
+    while (k > 0 && text.charCodeAt(k - 1) === BACKSLASH) k--;
+    if ((i - k) % 2 === 0) return false;
+  }
+  return true;
 }
 
 // Hiding a quoted part whose opening quote closes the text's quote leaves the rest read the same
@@ -346,9 +390,10 @@ function pairsAlike(text: string, from: number, end: number): boolean {
 // quotes are read, and a level that reads an odd number of them would pair the rest otherwise once
 // they are hidden. A value there that cannot hold a command, at most 4096 characters long, keeps
 // each character that quotes the text, and only the text between them is hidden, so the rest reads the same whichever way bash
-// reads the value. Any other value is hidden whole, or, when its quoted part outlasts the text's
-// quote, around each quote, backslash and $, and so is one that holds an earlier pattern's
-// [REDACTED], which may have lost a quote to it. Nothing past the value's word is hidden.
+// reads the value. Any other value is hidden whole. A value whose quoted part outlasts the text's
+// quote, or that holds an earlier pattern's [REDACTED], which may have lost a quote to it, is hidden
+// around each character that quotes, splits or comments the text. Nothing past the value's word is
+// hidden.
 function hideValue(
   text: string,
   quote: Quote,
@@ -371,12 +416,7 @@ function hideValue(
   )
     return hideBetween(text, spans, start, end, from);
   if (!outlastsQuote(text, word, end, quote)) return pushValue(spans, start, word, end);
-  for (; i < end; i++) {
-    if (QUOTING[text.charCodeAt(i)] !== 1) continue;
-    pushValue(spans, start, start, i);
-    start = i + 1;
-  }
-  return pushValue(spans, start, start, end);
+  return hideBetween(text, spans, start, end, from);
 }
 
 // Hides a value up to where its word may end at some level of quoting: its first blank or
