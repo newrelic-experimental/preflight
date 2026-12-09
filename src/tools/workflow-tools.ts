@@ -6,6 +6,7 @@
  *   - `nr_observe_get_anti_patterns`   — detected anti-patterns
  *   - `nr_observe_get_efficiency_score` — composite efficiency score
  *   - `nr_observe_report_feedback`     — record user quality feedback
+ *   - `nr_observe_report_skill_outcome` — report how a skill run went
  */
 
 import { z } from 'zod';
@@ -14,6 +15,11 @@ import type { MetricAggregator } from '../core/index.js';
 import type { TaskDetector, AiCodingTask } from '../metrics/task-detector.js';
 import type { AntiPatternDetector } from '../metrics/anti-patterns.js';
 import type { EfficiencyScorer } from '../metrics/efficiency-score.js';
+import {
+  handleReportSkillOutcome,
+  REPORT_SKILL_OUTCOME_TOOL,
+  type SkillOutcomeReporter,
+} from './skill-outcome-tool.js';
 import {
   errorResult,
   requireTracker,
@@ -431,6 +437,7 @@ export interface WorkflowToolsDeps {
   antiPatternDetector?: AntiPatternDetector;
   efficiencyScorer?: EfficiencyScorer;
   feedbackCollector?: FeedbackCollector;
+  skillOutcomeReporter?: SkillOutcomeReporter;
   /** Closes the engine session's own task in its per-session rollup when the agent marks a boundary. */
   onTaskBoundary?: (timestamp: number) => void;
 }
@@ -489,6 +496,15 @@ export function registerWorkflowTools(deps: WorkflowToolsDeps): RegisteredToolSe
               : String(err);
           return errorResult(`Invalid feedback: ${message}`);
         }
+      },
+    },
+    {
+      definition: REPORT_SKILL_OUTCOME_TOOL,
+      available: !!deps.skillOutcomeReporter,
+      handle: (args) => {
+        const check = requireTracker(deps.skillOutcomeReporter, 'SkillOutcomeReporter');
+        if (!check.ok) return check.result;
+        return handleReportSkillOutcome(check.value, args);
       },
     },
     {
