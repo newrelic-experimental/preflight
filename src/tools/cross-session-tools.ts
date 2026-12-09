@@ -5,7 +5,8 @@
  *   nr_observe_get_trends, nr_observe_get_collaboration_profile,
  *   nr_observe_get_claudemd_impact, nr_observe_get_cost_per_outcome,
  *   nr_observe_get_recommendations, nr_observe_get_platform_comparison,
- *   nr_observe_get_team_summary, nr_observe_subscribe_digest,
+ *   nr_observe_get_team_summary, nr_observe_get_agent_team_cost,
+ *   nr_observe_subscribe_digest,
  *   nr_observe_unsubscribe_digest, nr_observe_send_digest,
  *   nr_observe_get_digest_preview, nr_observe_get_personal_insights
  *
@@ -26,6 +27,7 @@ import { getIsoWeekId } from '../storage/weekly-summary.js';
 import type { TrendAnalyzer } from '../metrics/trend-analyzer.js';
 import type { CollaborationProfiler } from '../metrics/collaboration-profile.js';
 import type { ClaudeMdTracker } from '../metrics/claudemd-tracker.js';
+import { summarizeAgentTeams } from '../metrics/agent-team-cost.js';
 import { attributeSessionCosts } from '../metrics/cost-per-outcome.js';
 import type { CostPerOutcomeAnalyzer } from '../metrics/cost-per-outcome.js';
 import type { TaskDetector } from '../metrics/task-detector.js';
@@ -68,6 +70,26 @@ export const SESSION_HISTORY_TOOL = {
       limit: {
         type: 'number',
         description: 'Maximum number of sessions to return (default: 20)',
+      },
+    },
+  },
+  annotations: { readOnlyHint: true },
+};
+
+export const AGENT_TEAM_COST_TOOL = {
+  name: 'nr_observe_get_agent_team_cost',
+  description:
+    'Get what each Claude Code agent team run cost: the lead session plus every split-pane teammate session, with a per-session breakdown. Only teams with at least one recorded teammate session appear.',
+  inputSchema: {
+    type: 'object' as const,
+    properties: {
+      since: {
+        type: 'string',
+        description: 'ISO date string to filter sessions from (e.g., "2026-04-01")',
+      },
+      limit: {
+        type: 'number',
+        description: 'Maximum number of teams to return, highest cost first (default: 20)',
       },
     },
   },
@@ -352,6 +374,46 @@ export function handleGetSessionHistory(
       {
         type: 'text' as const,
         text: JSON.stringify({ sessions: result, count: result.length }, null, 2),
+      },
+    ],
+  };
+}
+
+export function handleGetAgentTeamCost(
+  sessionStore: SessionStore,
+  args: { since?: string; limit?: number },
+) {
+  const since = args.since ? new Date(args.since) : undefined;
+  if (since && isNaN(since.getTime())) {
+    return {
+      content: [{ type: 'text' as const, text: JSON.stringify({ error: 'Invalid since date' }) }],
+      isError: true,
+    };
+  }
+  const teams = summarizeAgentTeams(sessionStore.loadAllSessions({ since }));
+  const requested = Number.isFinite(args.limit) ? Math.floor(args.limit as number) : 20;
+  const limit = Math.max(1, Math.min(requested, 500));
+  const limited = teams.slice(0, limit).map((t) => ({
+    team_name: t.teamName,
+    lead_session_id: t.leadSessionId,
+    teammate_count: t.teammateCount,
+    total_cost_usd: t.totalCostUsd,
+    unpriced_sessions: t.unpricedSessions,
+    total_tool_calls: t.totalToolCalls,
+    members: t.members.map((m) => ({
+      session_id: m.sessionId,
+      role: m.role,
+      teammate_name: m.teammateName,
+      estimated_cost_usd: m.estimatedCostUsd,
+      tool_calls: m.toolCalls,
+      duration_ms: m.durationMs,
+    })),
+  }));
+  return {
+    content: [
+      {
+        type: 'text' as const,
+        text: JSON.stringify({ teams: limited, count: limited.length }, null, 2),
       },
     ],
   };
@@ -1243,6 +1305,18 @@ export function registerCrossSessionTools(deps: CrossSessionToolsDeps): Register
         return handleGetSessionHistory(check.value, {
           since: args?.since as string | undefined,
           developer: args?.developer as string | undefined,
+          limit: args?.limit as number | undefined,
+        });
+      },
+    },
+    {
+      definition: AGENT_TEAM_COST_TOOL,
+      available: !!deps.sessionStore,
+      handle: (args) => {
+        const check = requireTracker(deps.sessionStore, 'SessionStore');
+        if (!check.ok) return check.result;
+        return handleGetAgentTeamCost(check.value, {
+          since: args?.since as string | undefined,
           limit: args?.limit as number | undefined,
         });
       },
