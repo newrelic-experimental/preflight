@@ -506,6 +506,56 @@ Source: `src/tools/workflow-tools.ts`
 
 ---
 
+### `nr_observe_report_skill_outcome`
+
+Report how the skill run you are in went, as the skill's author defines success. The outcome goes on that run's `AiSkillRunSummary` row with `outcome_source: reported`; Preflight's own reading stays on the same row as `inferred_outcome`. A run that never calls it keeps its inferred outcome.
+
+**Parameters:**
+
+| Parameter      | Type   | Required | Description                                                                                                      |
+| -------------- | ------ | -------- | ---------------------------------------------------------------------------------------------------------------- |
+| `outcome`      | string | Yes      | `"succeeded"`, `"partial"`, or `"failed"`                                                                        |
+| `reason`       | string | No       | Short snake_case reason code of at most 64 characters, such as `tests_failed`. Free text is rejected             |
+| `notes`        | string | No       | Free-text notes, cut to 1024 characters and redacted. Sent as `AiSkillRunNote` only when content recording is on |
+| `skill_run_id` | string | No       | Run to report on. Default: the main agent's open skill run in this session                                       |
+
+**Returns:**
+
+```json
+{
+  "recorded": true,
+  "skill_run_id": "01JABC...",
+  "outcome": "succeeded",
+  "reason": "all_green",
+  "notes_recorded": false
+}
+```
+
+`notes_recorded` is `false` when no notes were given or content recording is off (`recordContent`, always off under `highSecurity`).
+
+**Errors:** with no open run and no `skill_run_id`, with an unknown `skill_run_id`, or when the run's `AiSkillRunSummary` was already sent, the tool returns an error and records nothing. Report while the skill is still active. A report made after the run closed still counts while its summary is waiting to be sent (see `AiSkillRunSummary`). A second report for the same run replaces the first. It only reaches the main agent's open run by default, so a subagent's run needs its `skill_run_id`.
+
+**Data source:** `SkillRunLedger`, `SkillActivationTracker`
+
+**Requires:** a running engine that holds the skill run ledger (the `--stdio` server)
+
+To have a skill report, add this to its `SKILL.md`:
+
+```markdown
+## Report the outcome
+
+When the work above is finished, call the `nr_observe_report_skill_outcome` tool once. Set `outcome` to
+`succeeded` if every step completed and its checks passed, `partial` if some did not, or `failed` if the
+goal was not met. Add a short snake_case `reason` such as `tests_failed` when it is not `succeeded`.
+Call it before you give your final answer.
+```
+
+Reported outcomes skew optimistic, so compare `outcome` where `outcome_source = 'reported'` with `inferred_outcome` before trusting it.
+
+Source: `src/tools/skill-outcome-tool.ts`, `src/metrics/skill-run-ledger.ts`
+
+---
+
 ### `nr_observe_mark_task_boundary`
 
 Explicitly mark the end of the current task. This is the universal task-boundary signal — call it on any platform, but it's the only boundary signal on platforms other than Claude Code, which also infers boundaries from its own `AskUserQuestion`/`TaskUpdate` tool calls.

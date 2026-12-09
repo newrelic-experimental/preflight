@@ -3,6 +3,7 @@ import {
   toolCallToNrEvent,
   turnCostToNrEvents,
   skillRunToNrEvent,
+  skillRunNoteToNrEvent,
   skillRunSummaryToNrEvent,
   workUnitToNrEvent,
   codingTaskToNrEvent,
@@ -4882,7 +4883,11 @@ describe('AiWorkUnit', () => {
 
 describe('AiSkillRunSummary', () => {
   const run = CLOSED_RUN;
-  const outcome = { outcome: 'partial', outcomeSource: 'inferred' } as const;
+  const outcome = {
+    outcome: 'partial',
+    outcomeSource: 'inferred',
+    inferredOutcome: 'partial',
+  } as const;
 
   it('carries how the run went and none of its cost, tokens or duration', () => {
     const event = skillRunSummaryToNrEvent(run, outcome, {
@@ -4906,12 +4911,48 @@ describe('AiSkillRunSummary', () => {
       anti_pattern_count: 3,
       outcome: 'partial',
       outcome_source: 'inferred',
+      inferred_outcome: 'partial',
       developer: 'dev1',
       app_name: 'my-app',
       platform: 'claude-code',
       session_id: 'sess-1',
       team_id: 'team-a',
     });
+  });
+
+  it('carries a reported outcome and its reason beside the inferred one', () => {
+    const event = skillRunSummaryToNrEvent(
+      run,
+      {
+        outcome: 'succeeded',
+        outcomeSource: 'reported',
+        inferredOutcome: 'partial',
+        reason: 'all_green',
+      },
+      { developer: 'dev1', appName: 'my-app' },
+    );
+    expect(event).toMatchObject({
+      outcome: 'succeeded',
+      outcome_source: 'reported',
+      inferred_outcome: 'partial',
+      outcome_reason: 'all_green',
+    });
+  });
+
+  it('puts the notes on their own event, redacted, and keeps them off the summary', () => {
+    const note = skillRunNoteToNrEvent(
+      { skillRunId: 'run-1', notes: 'used key AKIAIOSFODNN7EXAMPLE', timestamp: 5 },
+      { developer: 'dev1', appName: 'my-app', sessionId: 'sess-1' },
+    );
+    expect(note).toMatchObject({
+      eventType: 'AiSkillRunNote',
+      skill_run_id: 'run-1',
+      session_id: 'sess-1',
+    });
+    expect(String(note.notes)).not.toContain('AKIAIOSFODNN7EXAMPLE');
+    expect(
+      skillRunSummaryToNrEvent(run, outcome, { developer: 'dev1', appName: 'my-app' }),
+    ).not.toHaveProperty('notes');
   });
 
   it('joins the AiWorkUnit row of the same run on the skill attributes', () => {

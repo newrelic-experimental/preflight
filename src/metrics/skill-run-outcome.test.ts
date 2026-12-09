@@ -1,6 +1,6 @@
 import { describe, expect, it } from '@jest/globals';
 
-import { inferSkillRunOutcome } from './skill-run-outcome.js';
+import { inferSkillRunOutcome, withReportedOutcome } from './skill-run-outcome.js';
 
 const clean = { toolCallCount: 10, errorCount: 0, retryAlertCount: 0, antiPatternCount: 0 };
 
@@ -9,6 +9,7 @@ describe('inferSkillRunOutcome', () => {
     expect(inferSkillRunOutcome(clean, false)).toEqual({
       outcome: 'succeeded',
       outcomeSource: 'inferred',
+      inferredOutcome: 'succeeded',
     });
   });
 
@@ -33,5 +34,26 @@ describe('inferSkillRunOutcome', () => {
     const empty = { ...clean, toolCallCount: 0 };
     expect(inferSkillRunOutcome(empty, false).outcome).toBe('unknown');
     expect(inferSkillRunOutcome(empty, true).outcome).toBe('partial');
+  });
+});
+
+describe('withReportedOutcome', () => {
+  const inferred = inferSkillRunOutcome({ ...clean, errorCount: 5 }, false);
+
+  it('keeps the inferred outcome when nothing was reported', () => {
+    expect(withReportedOutcome(inferred, undefined)).toBe(inferred);
+  });
+
+  it('lets a reported outcome win and keeps the inferred one beside it', () => {
+    expect(withReportedOutcome(inferred, { outcome: 'succeeded', reason: 'all_green' })).toEqual({
+      outcome: 'succeeded',
+      outcomeSource: 'reported',
+      inferredOutcome: 'failed',
+      reason: 'all_green',
+    });
+  });
+
+  it('leaves out the reason when none was given', () => {
+    expect(withReportedOutcome(inferred, { outcome: 'partial' })).not.toHaveProperty('reason');
   });
 });

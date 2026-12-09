@@ -1,7 +1,12 @@
 import type { SkillStamp, ToolCallRecord } from '../storage/types.js';
 import { AntiPatternDetector } from './anti-patterns.js';
 import type { SkillRunOpenContext } from './skill-activation-tracker.js';
-import { inferSkillRunOutcome, type SkillRunOutcome } from './skill-run-outcome.js';
+import {
+  inferSkillRunOutcome,
+  withReportedOutcome,
+  type ReportedSkillOutcome,
+  type SkillRunOutcome,
+} from './skill-run-outcome.js';
 import type { ClosedTurn } from './turn-cost-attributor.js';
 
 /** One skill run, closed, with the totals of the work done inside it. */
@@ -64,6 +69,14 @@ interface Run {
 const STALE_UNPRICED_MS = 10 * 60 * 1000;
 const MAX_RUNS = 256;
 const MAX_ANTI_PATTERN_CALLS = 500;
+const MAX_SENT_RUN_IDS = 1024;
+
+/**
+ * `recorded`: the run's summary has not gone out, so it will carry the report.
+ * `already-sent`: the summary went out without it, and nothing was recorded.
+ * `unknown-run`: this ledger has no such run.
+ */
+export type ReportedOutcomeResult = 'recorded' | 'already-sent' | 'unknown-run';
 
 /** A run that is closed and sent as `AiWorkUnit`, still waiting to learn whether its skill ran again. */
 interface HeldRun {
@@ -96,6 +109,11 @@ export class SkillRunLedger {
 
   /** Closed runs whose outcome waits on what their agent does next, by session and agent. */
   private readonly held = new Map<string, HeldRun>();
+
+  /** Outcomes the runs' models reported, by run id, until each run's summary is sent. */
+  private readonly reported = new Map<string, ReportedSkillOutcome>();
+  /** The most recent runs whose summary has gone out, to tell a late report from a made-up id. */
+  private readonly sent = new Set<string>();
 
   constructor(
     private readonly onClosed: (run: ClosedSkillRun) => void,
@@ -235,6 +253,27 @@ export class SkillRunLedger {
     }
   }
 
+  /**
+   * Takes the outcome a run's model reported. It reaches the run's summary
+   * whether the run is open, closed and waiting on pricing, or held for its
+   * successor; a later report for the same run replaces the earlier one.
+   * With `sessionId`, a run of another session counts as unknown.
+   */
+  recordReportedOutcome(
+    runId: string,
+    reported: ReportedSkillOutcome,
+    sessionId?: string | null,
+  ): ReportedOutcomeResult {
+    const inScope = (run: { sessionId: string | null }): boolean =>
+      sessionId === undefined || run.sessionId === null || run.sessionId === sessionId;
+    const open = this.runs.get(runId);
+    const held = [...this.held.values()].find((h) => h.run.stamp.runId === runId);
+    const known = open ? inScope(open.base) : held ? inScope(held.run) : false;
+    if (!known) return this.sent.has(runId) ? 'already-sent' : 'unknown-run';
+    this.reported.set(runId, reported);
+    return 'recorded';
+  }
+
   /** Hands over every run, open or not, with what it has so far. */
   flush(): void {
     for (const run of [...this.runs.values()]) this.emit(run);
@@ -285,6 +324,14 @@ export class SkillRunLedger {
   }
 
   private sendSummary(run: ClosedSkillRun, nextSkill: string | undefined): void {
-    this.onSummary(run, inferSkillRunOutcome(run, nextSkill === run.stamp.name));
+    const runId = run.stamp.runId;
+    const reported = this.reported.get(runId);
+    this.reported.delete(runId);
+    this.sent.add(runId);
+    if (this.sent.size > MAX_SENT_RUN_IDS) this.sent.delete(this.sent.values().next().value!);
+    this.onSummary(
+      run,
+      withReportedOutcome(inferSkillRunOutcome(run, nextSkill === run.stamp.name), reported),
+    );
   }
 }
