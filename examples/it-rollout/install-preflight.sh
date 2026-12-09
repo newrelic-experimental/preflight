@@ -10,7 +10,13 @@
 #   4. backs up the user's config, then runs `preflight install --tier-file` for that
 #      user, which merges the IT tier into their config (their own account stays as
 #      the "default" tier)
-#   5. proves the helper works as that user, then validates the config
+#   5. registers the Preflight MCP server at user scope, proves the helper works as
+#      that user, then validates the config
+#
+# By default the IT tier is placed first (--tier-position first), which makes it the
+# primary tier. The primary tier alone receives the audit log entries (tool names, file
+# paths, commands), so the IT account sees that detail for every developer. Pass
+# --tier-position last to keep a developer's own account primary.
 #
 # Re-running with the same arguments changes nothing. Re-running with a newer
 # --version upgrades the package and keeps the config.
@@ -18,7 +24,13 @@
 # Files it needs next to it: it-tier.json, nr-preflight-key.
 # Use --check first: it reports every problem at once and changes nothing.
 #
-# Exit codes: 0 success, 1 a check or step failed, 2 bad arguments.
+# Jamf passes the mount point, computer name and user name as $1 to $3 before the
+# policy's own parameters. The script drops them when $1 is "/", so the policy
+# parameters can be the options below.
+#
+# Exit codes: 0 success, 1 a check or step failed, 2 bad arguments, 3 installed but the
+# machine will not send data yet (for example the Claude Code CLI is missing, so the MCP
+# server could not be registered). Treat 3 as a failure to retry after fixing the cause.
 
 set -euo pipefail
 
@@ -33,6 +45,8 @@ readonly MIN_NODE_MAJOR=22
 readonly NODE_VERSION="22.23.5"
 readonly NODE_PKG_SHA256="89fadefd7798158d8990ca9ed7dbb58f8ca7593adb92fe3da8a445db99415533"
 readonly NODE_PKG_TEAM_ID="HX7739G8FX"
+# The key `preflight install` writes its MCP server under in ~/.mcp.json.
+readonly MCP_SERVER_KEY="newrelic-preflight"
 readonly TIER_TEMPLATE="$SCRIPT_DIR/it-tier.json"
 readonly HELPER_SOURCE="$SCRIPT_DIR/nr-preflight-key"
 
@@ -50,6 +64,10 @@ CHECK_ONLY=0
 INSTALL_NODE=0
 NODE_PENDING=0
 CLAUDE_BIN=""
+TIER_POSITION="first"
+BACKUP_PATH=""
+# Set to 1 when the install ran but the machine will not send data yet.
+INCOMPLETE=0
 
 PROBLEMS=0
 USER_HOME=""
@@ -83,6 +101,10 @@ Options:
   --registry URL      npm registry for the version check and the install, when the
                       machine must use a mirror.
   --log FILE          Log file. Default: /var/log/nr-preflight-rollout.log
+  --tier-position P   "first" (default) makes the IT tier primary, so the IT account also
+                      receives the audit log (tool names, file paths, commands).
+                      "last" keeps a developer's own account primary. A machine with no key
+                      of its own ends up with the IT tier as primary either way.
   --install-node      macOS only, needs root. When Node.js 22 or later is not installed,
                       install the pinned official release (see NODE_VERSION in this
                       script) from nodejs.org before the Preflight install. The download
@@ -175,8 +197,13 @@ default_user() {
 # ---------------------------------------------------------------------------
 
 parse_args() {
+  # A Jamf Scripts payload passes "/", the computer name and the user name first.
+  if [ "${1:-}" = "/" ] && [ $# -ge 3 ]; then
+    shift 3
+  fi
   while [ $# -gt 0 ]; do
     case "$1" in
+      --tier-position) TIER_POSITION="${2:-}"; shift 2 ;;
       --version) VERSION="${2:-}"; shift 2 ;;
       --account-id) ACCOUNT_ID="${2:-}"; shift 2 ;;
       --key-file) KEY_SOURCE="${2:-}"; shift 2 ;;
@@ -206,6 +233,10 @@ parse_args() {
     exit 2
   fi
   REQUESTED_VERSION="$VERSION"
+  if [ "$TIER_POSITION" != "first" ] && [ "$TIER_POSITION" != "last" ]; then
+    printf '%s\n' '--tier-position must be "first" or "last"' >&2
+    exit 2
+  fi
   if ! printf '%s' "$ACCOUNT_ID" | grep -Eq '^[0-9]{1,12}$'; then
     printf '%s\n' '--account-id must be 1 to 12 digits' >&2
     exit 2
@@ -509,7 +540,8 @@ install_package() {
     log "STEP  $PACKAGE@$VERSION is already installed globally"
   else
     log "STEP  installing $PACKAGE@$VERSION globally (was: ${current:-not installed})"
-    npm_cmd install -g "$PACKAGE@$VERSION" --no-audit --no-fund >>"$LOG_FILE" 2>&1 ||
+    # --ignore-scripts: root should not run the install scripts of third-party dependencies.
+    npm_cmd install -g "$PACKAGE@$VERSION" --ignore-scripts --no-audit --no-fund >>"$LOG_FILE" 2>&1 ||
       die "npm install -g $PACKAGE@$VERSION failed. See $LOG_FILE."
   fi
 
@@ -570,17 +602,22 @@ backup_config() {
     log "OK    the config already has the '$tier_name' tier, so no backup is needed"
     return 0
   fi
+  # The folder belongs to the user, so make the backup as that user: root following a
+  # planted symlink at a guessable name could overwrite any file. mktemp creates a new
+  # file with mode 600 and refuses to follow a link at the name.
   local backup
-  backup="$cfg.pre-it-rollout.$(date '+%Y%m%d%H%M%S')"
-  cp -p "$cfg" "$backup"
-  chmod 600 "$backup"
+  backup="$(as_user mktemp "$cfg.pre-it-rollout.$(date '+%Y%m%d%H%M%S').XXXXXX")" ||
+    die "Could not create a backup file next to $cfg."
+  as_user cp -p "$cfg" "$backup" || die "Could not back up $cfg to $backup."
+  as_user chmod 600 "$backup" || die "Could not set mode 600 on $backup."
+  BACKUP_PATH="$backup"
   log "OK    backed up the existing config to $backup"
 }
 
 # Writes the IT tier file and hands it to `preflight install --tier-file`, which does
-# the merge: the user's own key stays as the "default" tier, the IT tier goes first
-# (primary), local or unset mode becomes both, and the tier keeps its own collectorHost
-# without touching the user's. Running it again changes nothing.
+# the merge: the user's own key stays as the "default" tier, the IT tier goes where
+# --tier-position says, local or unset mode becomes both, and the tier keeps its own
+# collectorHost without touching the user's. Running it again changes nothing.
 run_preflight_install() {
   local helper="$LIBEXEC_DIR/nr-preflight-key"
   local tier_dir tier_file tier_name status=0
@@ -597,21 +634,24 @@ run_preflight_install() {
   chmod 644 "$tier_file"
   tier_name="$("$JQ_BIN" -r '.name' "$tier_file")"
 
+  local restore_hint="Nothing in this run changed the config, so there is nothing to restore."
+  [ -z "$BACKUP_PATH" ] || restore_hint="Restore the backup at $BACKUP_PATH if the config changed."
   if is_root; then
-    "$PREFLIGHT_BIN" install --target-user "$TARGET_USER" --tier-file "$tier_file" --tier-position first >>"$LOG_FILE" 2>&1 || status=$?
+    "$PREFLIGHT_BIN" install --target-user "$TARGET_USER" --tier-file "$tier_file" --tier-position "$TIER_POSITION" >>"$LOG_FILE" 2>&1 || status=$?
   else
-    "$PREFLIGHT_BIN" install --tier-file "$tier_file" --tier-position first >>"$LOG_FILE" 2>&1 || status=$?
+    "$PREFLIGHT_BIN" install --tier-file "$tier_file" --tier-position "$TIER_POSITION" >>"$LOG_FILE" 2>&1 || status=$?
   fi
   rm -f "$tier_file"
   rmdir "$tier_dir" 2>/dev/null || true
-  [ "$status" -eq 0 ] || die "'preflight install --tier-file' failed for $TARGET_USER. See $LOG_FILE. Restore the backup next to the config if it changed."
+  [ "$status" -eq 0 ] || die "'preflight install --tier-file' failed for $TARGET_USER. See $LOG_FILE. $restore_hint"
 
-  # The result must keep the IT tier first (the primary tier) and unique tier names.
+  # The result must contain the IT tier, with unique tier names. Its position is not
+  # checked: a tier that already existed on an earlier run keeps the position it had.
   local cfg="$USER_HOME/.newrelic-preflight/config.json"
   # shellcheck disable=SC2016  # $n is a jq variable
   "$JQ_BIN" -e --arg n "$tier_name" \
-    '.tiers[0].name == $n and ((.tiers | map(.name) | unique | length) == (.tiers | length))' "$cfg" >/dev/null ||
-    die "The config at $cfg does not have '$tier_name' as its first tier. Restore the backup next to it and investigate."
+    '(.tiers | map(.name) | index($n) != null) and ((.tiers | map(.name) | unique | length) == (.tiers | length))' "$cfg" >/dev/null ||
+    die "The config at $cfg does not have the '$tier_name' tier, or has duplicate tier names. $restore_hint"
   log "OK    hooks, MCP server and the '$tier_name' tier set for $TARGET_USER ($("$JQ_BIN" -r '.tiers | map(.name) | join(", ")' "$cfg"))"
 }
 
@@ -629,7 +669,8 @@ verify() {
   if as_user "$PREFLIGHT_BIN" validate >>"$LOG_FILE" 2>&1; then
     log "OK    'preflight validate' ran for $TARGET_USER"
   else
-    warn "'preflight validate' exited non-zero for $TARGET_USER. See $LOG_FILE."
+    warn "'preflight validate' exited non-zero for $TARGET_USER, so the config may not load. See $LOG_FILE."
+    INCOMPLETE=1
   fi
   # Keep the doctor output in the log, and repeat its failures and warnings in the
   # script's own output so they show up in the MDM result, not only in the log file.
@@ -675,15 +716,19 @@ check_claude() {
 
 register_user_mcp() {
   local mcp="$USER_HOME/.mcp.json" claude_json="$USER_HOME/.claude.json"
-  local name cmd
-  name="$("$JQ_BIN" -r '[.mcpServers // {} | to_entries[] | select((.value.args // []) | index("--stdio"))][0].key // empty' "$mcp" 2>/dev/null || true)"
-  cmd="$("$JQ_BIN" -r '[.mcpServers // {} | to_entries[] | select((.value.args // []) | index("--stdio"))][0].value.command // empty' "$mcp" 2>/dev/null || true)"
-  if [ -z "$name" ] || [ -z "$cmd" ]; then
-    warn "Could not read the Preflight server entry from $mcp, so it was not registered at user scope."
+  # `preflight install` writes the server under this key. Reading it by name keeps an
+  # unrelated server that also takes --stdio from being registered in its place.
+  local name="$MCP_SERVER_KEY" cmd
+  # shellcheck disable=SC2016  # $n is a jq variable
+  cmd="$("$JQ_BIN" -r --arg n "$name" '.mcpServers[$n].command // empty' "$mcp" 2>/dev/null || true)"
+  if [ -z "$cmd" ]; then
+    warn "Could not read the '$name' server entry from $mcp, so it was not registered at user scope."
+    INCOMPLETE=1
     return 0
   fi
   if ! find_claude; then
-    warn "The Claude Code CLI was not found for $TARGET_USER, so '$name' is only in $mcp. Claude Code will ask the user to approve it on first use. Re-run this script after Claude Code is installed."
+    warn "The Claude Code CLI was not found for $TARGET_USER, so '$name' is only in $mcp. Claude Code will ask the user to approve it on first use, and sends nothing until then. Re-run this script after Claude Code is installed."
+    INCOMPLETE=1
     return 0
   fi
   # `claude mcp add` fails when the name exists, so look first. Only the one key is read.
@@ -697,6 +742,7 @@ register_user_mcp() {
     log "OK    '$name' is registered at user scope in $claude_json, so Claude Code starts it in every folder without an approval prompt"
   else
     warn "Registering '$name' at user scope failed for $TARGET_USER. See $LOG_FILE. The server is still in $mcp, but Claude Code will not start it until the user approves it."
+    INCOMPLETE=1
   fi
 }
 
@@ -717,10 +763,11 @@ verify_wiring() {
     bad=1
   fi
 
-  if "$JQ_BIN" -e '[.mcpServers // {} | to_entries[] | select((.value.args // []) | index("--stdio"))] | length > 0' "$mcp" >/dev/null 2>&1; then
-    log "OK    the Preflight MCP server is registered in $mcp"
+  # shellcheck disable=SC2016  # $n is a jq variable
+  if "$JQ_BIN" -e --arg n "$MCP_SERVER_KEY" '.mcpServers[$n].args // [] | index("--stdio") != null' "$mcp" >/dev/null 2>&1; then
+    log "OK    the Preflight MCP server '$MCP_SERVER_KEY' is registered in $mcp"
   else
-    problem "No Preflight MCP server entry found in $mcp. Nothing would drain the hook events to New Relic."
+    problem "No '$MCP_SERVER_KEY' MCP server entry found in $mcp. Nothing would drain the hook events to New Relic."
     bad=1
   fi
 
@@ -731,7 +778,7 @@ verify_wiring() {
     bad=1
   fi
 
-  [ "$bad" -eq 0 ] || die "The install finished but $TARGET_USER's Preflight wiring is incomplete (see the FAIL lines above). Restore the config backup next to the config if you need to roll back."
+  [ "$bad" -eq 0 ] || die "The install finished but $TARGET_USER's Preflight wiring is incomplete (see the FAIL lines above).${BACKUP_PATH:+ The config backup is at $BACKUP_PATH if you need to roll back.}"
 }
 
 # Claude Code reads its MCP servers and hooks when a session starts. A user who already
@@ -788,6 +835,10 @@ main() {
   verify
   warn_if_claude_running
 
+  if [ "$INCOMPLETE" -eq 1 ]; then
+    log "RESULT incomplete. Preflight is installed for $TARGET_USER, but the WARN lines above mean the machine will not send data yet. Fix the cause and re-run (it is safe to re-run). Exiting 3."
+    exit 3
+  fi
   log "RESULT done. $TARGET_USER must quit Claude Code fully and start it again to load the new configuration. Until then nothing reaches New Relic."
 }
 
