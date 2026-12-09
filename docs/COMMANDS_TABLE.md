@@ -512,12 +512,13 @@ Report how the skill run you are in went, as the skill's author defines success.
 
 **Parameters:**
 
-| Parameter      | Type   | Required | Description                                                                                                      |
-| -------------- | ------ | -------- | ---------------------------------------------------------------------------------------------------------------- |
-| `outcome`      | string | Yes      | `"succeeded"`, `"partial"`, or `"failed"`                                                                        |
-| `reason`       | string | No       | Short snake_case reason code of at most 64 characters, such as `tests_failed`. Free text is rejected             |
-| `notes`        | string | No       | Free-text notes, cut to 1024 characters and redacted. Sent as `AiSkillRunNote` only when content recording is on |
-| `skill_run_id` | string | No       | Run to report on. Default: the main agent's open skill run in this session                                       |
+| Parameter      | Type   | Required | Description                                                                                                                                                                   |
+| -------------- | ------ | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `skill`        | string | Yes      | Name of the skill you are running. Must match the main agent's open run (`/review`, `review` and `plugin:review` match alike) unless `skill_run_id` is given                  |
+| `outcome`      | string | Yes      | `"succeeded"`, `"partial"`, or `"failed"`                                                                                                                                     |
+| `reason`       | string | No       | Short reason code: lowercase words joined by underscores, at most 48 characters and 6 words, no digits, such as `tests_failed`. Free text and secret-like values are rejected |
+| `notes`        | string | No       | Free-text notes, cut to 1024 characters and redacted. Sent as `AiSkillRunNote` only when content recording is on                                                              |
+| `skill_run_id` | string | No       | Run to report on, in place of the main agent's open run                                                                                                                       |
 
 **Returns:**
 
@@ -533,7 +534,7 @@ Report how the skill run you are in went, as the skill's author defines success.
 
 `notes_recorded` is `false` when no notes were given or content recording is off (`recordContent`, always off under `highSecurity`).
 
-**Errors:** with no open run and no `skill_run_id`, with an unknown `skill_run_id`, or when the run's `AiSkillRunSummary` was already sent, the tool returns an error and records nothing. Report while the skill is still active. A report made after the run closed still counts while its summary is waiting to be sent (see `AiSkillRunSummary`). A second report for the same run replaces the first. It only reaches the main agent's open run by default, so a subagent's run needs its `skill_run_id`.
+**Errors:** with no open run and no `skill_run_id`, with a `skill` that is not the open run, with an unknown `skill_run_id`, or when the run's `AiSkillRunSummary` was already sent, the tool returns an error and records nothing. Report while the skill is still active. A report made after the run closed still counts while its summary is waiting to be sent (see `AiSkillRunSummary`). A second report for the same run replaces the first. Without `skill_run_id` the tool reports on the main agent's open run only: when that run is another skill than `skill`, it errors and records nothing, so a subagent's report cannot land on its parent's run. A subagent's own run is not reachable that way.
 
 **Data source:** `SkillRunLedger`, `SkillActivationTracker`
 
@@ -544,9 +545,9 @@ To have a skill report, add this to its `SKILL.md`:
 ```markdown
 ## Report the outcome
 
-When the work above is finished, call the `nr_observe_report_skill_outcome` tool once. Set `outcome` to
+When the work above is finished, call the `nr_observe_report_skill_outcome` tool once with `skill` set to this skill's name. Set `outcome` to
 `succeeded` if every step completed and its checks passed, `partial` if some did not, or `failed` if the
-goal was not met. Add a short snake_case `reason` such as `tests_failed` when it is not `succeeded`.
+goal was not met. Add a short `reason` such as `tests_failed`, letters and underscores only, when it is not `succeeded`.
 Call it before you give your final answer.
 ```
 

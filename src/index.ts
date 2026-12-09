@@ -1463,7 +1463,10 @@ async function main(): Promise<void> {
       onRunIdleClosed: (stamp, timestamp) => skillRunLedger.recordRunClosed(stamp.runId, timestamp),
     });
     const skillOutcomeReporter: SkillOutcomeReporter = {
-      openRunId: () => skillActivationTracker.openRun(sessionTraceId)?.runId ?? null,
+      openRun: () => {
+        const open = skillActivationTracker.openRun(sessionTraceId);
+        return open ? { runId: open.runId, skillName: open.name } : null;
+      },
       record: (runId, reported) =>
         skillRunLedger.recordReportedOutcome(runId, reported, sessionTraceId),
       recordNotes: (runId, notes) => {

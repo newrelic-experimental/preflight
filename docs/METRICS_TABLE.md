@@ -705,7 +705,7 @@ A skill can report its own outcome with `nr_observe_report_skill_outcome`. The r
 | `project_id`          | string | Project identifier (if configured)                                                                                    |
 | `org_id`              | string | Organization identifier (if configured)                                                                               |
 
-How each skill goes: `FROM AiSkillRunSummary SELECT count(*) AS runs, percentage(count(*), WHERE error_count > 0) AS 'runs with a failed call', percentage(count(*), WHERE retry_alert_count > 0 OR anti_pattern_count > 0) AS 'runs with retries or anti-patterns', percentage(count(*), WHERE outcome = 'succeeded') AS 'inferred successes', average(tool_call_count) FACET skill_name SINCE 30 days ago`. What each skill costs: `FROM AiWorkUnit SELECT average(cost_usd), percentile(duration_ms, 50, 90) FACET skill_name SINCE 30 days ago`. Join the two on `skill_run_id` to put cost beside failures for the same run.
+How each skill goes: `FROM AiSkillRunSummary SELECT count(*) AS runs, percentage(count(*), WHERE error_count > 0) AS 'runs with a failed call', percentage(count(*), WHERE retry_alert_count > 0 OR anti_pattern_count > 0) AS 'runs with retries or anti-patterns', percentage(count(*), WHERE inferred_outcome = 'succeeded') AS 'inferred successes', average(tool_call_count) FACET skill_name SINCE 30 days ago`. What each skill costs: `FROM AiWorkUnit SELECT average(cost_usd), percentile(duration_ms, 50, 90) FACET skill_name SINCE 30 days ago`. Join the two on `skill_run_id` to put cost beside failures for the same run.
 
 Source: `src/metrics/skill-run-ledger.ts` and `src/transport/nr-ingest.ts`, `skillRunSummaryToNrEvent()` and `ingestSkillRunSummary()`
 
