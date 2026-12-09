@@ -13,7 +13,7 @@ import {
 import { resolve } from 'node:path';
 
 describe('KNOWN_EVENT_TYPES', () => {
-  it('enumerates exactly the 14 event types NrIngestManager emits', () => {
+  it('enumerates exactly the 17 event types NrIngestManager emits', () => {
     expect([...KNOWN_EVENT_TYPES].sort()).toEqual(
       [
         'AiAntiPattern',
@@ -26,6 +26,7 @@ describe('KNOWN_EVENT_TYPES', () => {
         'AiProxyRequest',
         'AiRetryAlert',
         'AiSkillRun',
+        'AiSkillRunNote',
         'AiSkillRunSummary',
         'AiSubagentTurn',
         'AiToolCall',
@@ -69,7 +70,14 @@ describe('EVENT_TYPE_SENSITIVITY', () => {
 
   it('marks raw-detail-bearing event types personal-only (spec categorization table)', () => {
     expect([...PERSONAL_ONLY_EVENT_TYPES].sort()).toEqual(
-      ['AiToolCall', 'AiMcpToolCall', 'AiWorkflowRun', 'AiAntiPattern', 'AiAuditEvent'].sort(),
+      [
+        'AiToolCall',
+        'AiMcpToolCall',
+        'AiWorkflowRun',
+        'AiAntiPattern',
+        'AiAuditEvent',
+        'AiSkillRunNote',
+      ].sort(),
     );
   });
 

@@ -150,7 +150,11 @@ describe('createWorkUnitEmitter', () => {
       getOwnSessionId: () => 'own',
       getSink: () => sink,
     });
-    const outcome = { outcome: 'succeeded', outcomeSource: 'inferred' } as const;
+    const outcome = {
+      outcome: 'succeeded',
+      outcomeSource: 'inferred',
+      inferredOutcome: 'succeeded',
+    } as const;
     emit(run('other'), outcome);
     emit(run('own'), outcome);
     emit(run(null), outcome);
