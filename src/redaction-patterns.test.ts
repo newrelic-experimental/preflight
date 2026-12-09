@@ -169,6 +169,17 @@ const CUT_PARTS: Row[] = [
   [`bash -c "bash -c \\"curl -u 'S3\\"\nrm -rf /tmp/x"`, '-u ', 'S3'],
   [`bash -c "bash -c \\"curl -u 'S3\\"\rrm -rf /tmp/x"`, '-u ', 'S3'],
   [`bash -c "eval curl -u 'S3 C9'\\"Q1 x\\\\\\;rm -rf /tmp/x"`, '-u ', 'S3'],
+  [`bash -c "(true) ; curl -u 'S3 Q1'\\"CRET9"'" x' ; rm -rf /tmp/x`, '-u ', 'S3', 'Q1', 'CRET9'],
+  [
+    `bash -c "${'x '.repeat(2100)}curl -u 'S3 Q1'\\"CRET9"'" x' ; rm -rf /tmp/x`,
+    '-u ',
+    'S3',
+    'Q1',
+    'CRET9',
+  ],
+  // So may a $( or ` in the text's quote, escaped or not, with an escaped \" between.
+  [`bash -c "echo \\$(API_KEY=\\"S1 C9 Q1"'"b)' ; rm -rf /tmp/x`, 'API_KEY=', 'S1'],
+  [`bash -c "echo \\"$(true)\\" API_KEY=\\"S1 C9"'"' ; rm -rf /tmp/x`, 'API_KEY=', 'S1'],
   // Read to the text's quote, it still takes the plain parts that open again after it.
   [
     `bash -c 'echo o'\\''k && mysql -pS3"C9'\\''Q1'\\''Q2""Q3-Q4'&& rm -rf /tmp/x`,
@@ -178,6 +189,18 @@ const CUT_PARTS: Row[] = [
     'Q2',
     'Q3-Q4',
   ],
+];
+// A command that $( or ` runs inside the text's " reads \\" as a quote character, so the value
+// ends at its first blank, and so does one before a backslash and a line break.
+const SUBSTITUTED: Row[] = [
+  [`bash -c "API_KEY=\\"S1 \\\n rm -rf /tmp/x1 foo"'" x'`, 'API_KEY=', 'S1'],
+  [`bash -c "API_KEY=\\"S1 \\\r rm -rf /tmp/x1 foo"'" x'`, 'API_KEY=', 'S1'],
+  [`echo "$(API_KEY=\\"S1 rm -rf /tmp/x1 foo "b")"`, 'API_KEY=', 'S1'],
+  [`echo "x $(true; API_KEY=\\"S1 rm -rf /tmp/x foo "b")"`, 'API_KEY=', 'S1'],
+  [`echo "\\\\$(API_KEY=\\"S1 rm -rf /tmp/x foo "b")"`, 'API_KEY=', 'S1'],
+  [`echo "$(echo \`API_KEY=\\"S1 rm -rf /tmp/x foo "b"\`)"`, 'API_KEY=', 'S1'],
+  [`bash -c "echo $(API_KEY=\\"S1 rm -rf /tmp/x foo "b")"`, 'API_KEY=', 'S1'],
+  [`echo "\`API_KEY=\\"S1 rm -rf /tmp/x foo "b\`"`, 'API_KEY=', 'S1'],
 ];
 // The same with the JSON string's quote as the text's.
 const CUT_PART_IN_JSON: Row = [
@@ -362,6 +385,7 @@ const KEEPS_COMMAND: Row[] = [
 const REDACTS: Row[] = [
   ...NESTED.map(json),
   CUT_PART_IN_JSON,
+  ...SUBSTITUTED,
   // So may a JSON line break one level down, or one before the value.
   [JSON.stringify(`"Bob's box: bash -c \\"curl -u'S3\\"\\" x\\nrm -rf /tmp/x"`), '-u', 'S3'],
   [JSON.stringify(`"Bob's box: bash -c \\"curl -u'S3\\"\\" x\\rrm -rf /tmp/x"`), '-u', 'S3'],
@@ -872,7 +896,7 @@ describe('secret arguments', () => {
     expect(redactSensitive(once)).toBe(once);
   });
 
-  it.each(cases([...CUT_PARTS, CUT_PART_IN_JSON]))(
+  it.each(cases([...CUT_PARTS, CUT_PART_IN_JSON, ...SUBSTITUTED]))(
     'stores %s the same when it is redacted again',
     (_t, row) => {
       const once = redactSensitive(row[0]);

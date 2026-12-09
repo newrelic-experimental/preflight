@@ -159,16 +159,28 @@ function valueEnd(text, from, quote) {
 }
 function outlastedEnd(text, from, quote) {
   const end = bareWord(text, from, quote, endsCommand);
-  return unitAt(text, end, quote) === CLOSE && !mayEndCommand(text, from, end) ? end : bareWord(text, from, quote);
+  return unitAt(text, end, quote) === CLOSE && !mayEndCommand(text, from, end) && !(quote === "double" && substitutes(text, from)) ? end : bareWord(text, from, quote);
 }
 function mayEndCommand(text, from, end) {
   if (text.slice(from, end).includes(REDACTED)) return true;
   for (let i = from; i < end; i++) {
     if (text.charCodeAt(i) !== BACKSLASH) continue;
     const after = text.charCodeAt(i + 1);
-    if (isOperator(after) || after === 110 || after === 114) return true;
+    if (isOperator(after) || after === LF || after === CR || after === 110 || after === 114)
+      return true;
   }
   return false;
+}
+function substitutes(text, from) {
+  for (let i = from - 1; i >= 0; i--) {
+    const c = text.charCodeAt(i);
+    if (c === 96 || c === 40 && text.charCodeAt(i - 1) === DOLLAR) return true;
+    if (c !== DOUBLE_QUOTE) continue;
+    let k = i;
+    while (k > 0 && text.charCodeAt(k - 1) === BACKSLASH) k--;
+    if ((i - k) % 2 === 0) return false;
+  }
+  return true;
 }
 function reopenedClose(text, at, quote) {
   if (quote === "comment" || unitAt(text, at, quote) !== CLOSE) return -1;

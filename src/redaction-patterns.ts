@@ -199,10 +199,13 @@ function valueEnd(text: string, from: number, quote: Quote): number {
 
 // A value whose quoted part the text's quote outlasts reads as one word up to that quote, blanks in
 // the part included, as in bash -c "curl -u 'a b'\"c d"'" x'. It ends at its first blank instead
-// when a level of quoting may end the command before that quote.
+// when a level of quoting may end the command before that quote, or when a $( or ` inside the
+// text's " may run the command, which reads \" there as a quote character, not as a quote.
 function outlastedEnd(text: string, from: number, quote: Quote): number {
   const end = bareWord(text, from, quote, endsCommand);
-  return unitAt(text, end, quote) === CLOSE && !mayEndCommand(text, from, end)
+  return unitAt(text, end, quote) === CLOSE &&
+    !mayEndCommand(text, from, end) &&
+    !(quote === 'double' && substitutes(text, from))
     ? end
     : bareWord(text, from, quote);
 }
@@ -214,9 +217,24 @@ function mayEndCommand(text: string, from: number, end: number): boolean {
   for (let i = from; i < end; i++) {
     if (text.charCodeAt(i) !== BACKSLASH) continue;
     const after = text.charCodeAt(i + 1);
-    if (isOperator(after) || after === 0x6e || after === 0x72) return true;
+    if (isOperator(after) || after === LF || after === CR || after === 0x6e || after === 0x72)
+      return true;
   }
   return false;
+}
+
+// Whether a $( or ` comes between the text's " and `from`, escaped or not, since a deeper level may
+// run it. Few values in one quote outlast it, so the scans stay about linear in the text.
+function substitutes(text: string, from: number): boolean {
+  for (let i = from - 1; i >= 0; i--) {
+    const c = text.charCodeAt(i);
+    if (c === 0x60 || (c === 0x28 && text.charCodeAt(i - 1) === DOLLAR)) return true;
+    if (c !== DOUBLE_QUOTE) continue;
+    let k = i;
+    while (k > 0 && text.charCodeAt(k - 1) === BACKSLASH) k--;
+    if ((i - k) % 2 === 0) return false;
+  }
+  return true;
 }
 
 // Hiding a quoted part whose opening quote closes the text's quote leaves the rest read the same
