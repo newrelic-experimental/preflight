@@ -10,48 +10,25 @@ import { execCliBinary } from './exec-cli.js';
 
 const mockedExecFileSync = (childMod as unknown as { execFileSync: jest.Mock }).execFileSync;
 
-describe('execCliBinary', () => {
+// The .cmd quoting and refusal rules are covered through the Copilot install tests in
+// cli.test.ts, which run the real helper. These cover what the shared helper adds.
+describe('execCliBinary timeout', () => {
   beforeEach(() => {
     mockedExecFileSync.mockReset();
   });
 
-  it('runs an ordinary binary with an argv array and no shell', () => {
+  it('adds no timeout unless one is asked for', () => {
     execCliBinary('/usr/local/bin/claude', ['mcp', 'list']);
     expect(mockedExecFileSync).toHaveBeenCalledWith('/usr/local/bin/claude', ['mcp', 'list'], {
       stdio: 'pipe',
     });
   });
 
-  it('passes a timeout through when one is given', () => {
+  it('passes the timeout to an ordinary binary and to a .cmd shim', () => {
     execCliBinary('/usr/local/bin/claude', ['mcp', 'list'], { timeoutMs: 5000 });
-    expect(mockedExecFileSync).toHaveBeenCalledWith('/usr/local/bin/claude', ['mcp', 'list'], {
-      stdio: 'pipe',
-      timeout: 5000,
-    });
-  });
-
-  it('runs a .cmd shim through cmd.exe with every argument double-quoted', () => {
-    execCliBinary('C:\\npm\\claude.cmd', ['mcp', 'add', 'my server'], { timeoutMs: 5000 });
-    const [file, args, options] = mockedExecFileSync.mock.calls[0] as [
-      string,
-      string[],
-      Record<string, unknown>,
-    ];
-    expect(file).toMatch(/cmd(\.exe)?$/i);
-    expect(args.slice(0, 4)).toEqual(['/d', '/v:off', '/s', '/c']);
-    // cmd /s /c strips one outer pair of quotes, so the whole command is wrapped in another.
-    expect(args[4]).toBe('""C:\\npm\\claude.cmd" "mcp" "add" "my server""');
-    expect(options).toMatchObject({
-      stdio: 'pipe',
-      windowsVerbatimArguments: true,
-      timeout: 5000,
-    });
-  });
-
-  it('refuses an argument cmd.exe cannot quote safely', () => {
-    expect(() => execCliBinary('C:\\npm\\claude.cmd', ['--env', 'A=%PATH%'])).toThrow(
-      /cannot quote/,
-    );
-    expect(mockedExecFileSync).not.toHaveBeenCalled();
+    execCliBinary('C:\\npm\\claude.cmd', ['mcp', 'list'], { timeoutMs: 5000 });
+    const [plain, cmd] = mockedExecFileSync.mock.calls as [unknown, unknown, { timeout: number }][];
+    expect(plain[2]).toMatchObject({ timeout: 5000 });
+    expect(cmd[2]).toMatchObject({ timeout: 5000, windowsVerbatimArguments: true });
   });
 });
