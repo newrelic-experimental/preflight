@@ -216,6 +216,10 @@ Pin an exact version for production machines, and move the pin once a pilot grou
 looks healthy. Following `latest` on every machine gives you no way to hold the fleet
 on a known-good build while a bad release is investigated.
 
+## Example rollout kit
+
+[`examples/it-rollout/`](../examples/it-rollout) holds a tested starting point for the root-run script described above: `install-preflight.sh` checks the machine, installs a pinned `@newrelic/preflight`, merges an org tier, registers the MCP server at user scope and reads the result back. Its README covers the arguments, the Node.js options, and how to deploy the dashboards to the org account with a user API key. Read it before the first run and run `--check` first. It changes nothing and reports every problem at once.
+
 ## Adding an org-wide tier
 
 A tier sends a copy of each developer's events to an account or directory your organization owns, while the developer's own account keeps working. Managed settings `env` cannot express a `tiers` array, so add the tier with `preflight install --tier-file` in the same root-run script. It merges one tier into each user's `config.json` and leaves everything else in it alone.

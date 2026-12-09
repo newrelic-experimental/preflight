@@ -1,0 +1,22 @@
+{
+  "licenseKey": "FAKE-USER-OWN-KEY-0123456789ABCDEFGHNRAL",
+  "accountId": "999",
+  "developer": "MY_DEVELOPER",
+  "teamId": "MY_TEAM",
+  "repoUrlEnabled": true,
+  "collectorHost": "us",
+  "nrApiKey": "NRAK-FAKEFAKEFAKEFAKEFAKEFAKEFAKE",
+  "mode": "both",
+  "alerts": {
+    "personal": {
+      "dailyCostUsd": 1000,
+      "sessionCostUsd": 200
+    }
+  },
+  "dashboard": {
+    "port": 7777,
+    "host": "127.0.0.1",
+    "openOnStart": false
+  },
+  "platformTarget": "native"
+}
