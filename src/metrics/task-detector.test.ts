@@ -1,7 +1,7 @@
 import { jest, describe, it, expect, beforeEach, afterEach } from '@jest/globals';
-import { TaskDetector } from './task-detector.js';
+import { TaskDetector, type AiCodingTask } from './task-detector.js';
 import { CostTracker } from './cost-tracker.js';
-import type { ToolCallRecord } from '../storage/types.js';
+import type { SkillStamp, ToolCallRecord } from '../storage/types.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -1055,5 +1055,68 @@ describe('TaskDetector.reset()', () => {
     detector.reset('sess-1');
 
     expect(detector.getMetrics().totalTasksCompleted).toBe(0);
+  });
+});
+
+describe('amendToolCall()', () => {
+  const testRun = (overrides: Partial<ToolCallRecord> = {}) =>
+    makeRecord({ id: 'test-run', toolName: 'Bash', isTestCommand: true, ...overrides });
+  const failed = testRun({ success: false, errorType: 'tool_error' });
+  const skill: SkillStamp = { name: 'deploy', source: 'slash', runId: 'run-1' };
+
+  it('moves an open task to the amended outcome, once however often it repeats', () => {
+    const detector = new TaskDetector();
+    detector.recordToolCall(testRun({ activeSkill: skill }));
+    detector.amendToolCall(failed);
+    detector.amendToolCall(failed);
+
+    const task = detector.getCurrentTask()!;
+    expect([task.testsRun, task.testsPassed, task.toolCallCount]).toEqual([1, 0, 1]);
+    expect(task.toolCalls.map((c) => [c.success, c.errorType, c.activeSkill])).toEqual([
+      [false, 'tool_error', skill],
+    ]);
+  });
+
+  it('moves a completed task and the one waiting to be emitted to the amended outcome', () => {
+    const detector = new TaskDetector();
+    detector.recordToolCall(makeRecord({ id: 'build', toolName: 'Bash', isBuildCommand: true }));
+    detector.markBoundary(Date.now());
+    detector.amendToolCall(
+      makeRecord({ id: 'build', toolName: 'Bash', isBuildCommand: true, success: false }),
+    );
+
+    const pick = (t: AiCodingTask) => [t.buildRun, t.buildPassed, t.toolCalls[0]!.success];
+    expect(detector.getCompletedTasks().map(pick)).toEqual([[1, 0, false]]);
+    expect(detector.drainNewlyCompletedTasks().map(pick)).toEqual([[1, 0, false]]);
+  });
+
+  it('reaches a completed task while a later task is open', () => {
+    const detector = new TaskDetector();
+    detector.recordToolCall(testRun());
+    detector.markBoundary(Date.now());
+    detector.recordToolCall(makeRecord({ id: 'next', toolName: 'Read', filePath: '/b.ts' }));
+    detector.amendToolCall(failed);
+
+    expect(detector.getCompletedTasks().map((t) => t.testsPassed)).toEqual([0]);
+    expect(detector.getCurrentTask()!.toolCalls.map((c) => c.id)).toEqual(['next']);
+  });
+
+  it('clears a timeout once the late success arrives', () => {
+    const detector = new TaskDetector();
+    detector.recordToolCall(testRun({ success: false, errorType: 'timeout', durationMs: null }));
+    detector.amendToolCall(testRun({ durationMs: 70_000 }));
+
+    const call = detector.getCurrentTask()!.toolCalls[0]!;
+    expect([call.success, call.errorType, call.durationMs]).toEqual([true, undefined, 70_000]);
+    expect(detector.getCurrentTask()!.testsPassed).toBe(1);
+  });
+
+  it('ignores an amend for a call it never held', () => {
+    const detector = new TaskDetector();
+    detector.recordToolCall(testRun());
+    detector.markBoundary(Date.now());
+    detector.amendToolCall(testRun({ id: 'unknown', success: false }));
+
+    expect(detector.getCompletedTasks().map((t) => t.testsPassed)).toEqual([1]);
   });
 });

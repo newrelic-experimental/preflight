@@ -6,7 +6,8 @@ import {
   type SpawnSyncOptions,
   type SpawnSyncReturns,
 } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -211,6 +212,39 @@ describe('LocalSessionAggregator', () => {
       expect(summariesOf(agg)).toEqual([]);
     },
   );
+
+  it('saves the hash of the instruction file the session read or loaded last', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agg-instructions-'));
+    try {
+      const [claudeMd, agentsMd, notes] = ['CLAUDE.md', 'AGENTS.md', 'notes.md'].map((f) =>
+        join(dir, f),
+      );
+      writeFileSync(claudeMd, '# claude rules\n');
+      writeFileSync(agentsMd, '# agent rules\n');
+      writeFileSync(notes, '# not instructions\n');
+      const hashOf = (text: string) => createHash('sha256').update(text).digest('hex');
+      const agg = new LocalSessionAggregator({ instructionFilePaths: ['AGENTS.md'] });
+      const hashNow = () => summariesOf(agg)[0]?.instructionPromptHash;
+      const read = (filePath: string, toolName = 'Read') =>
+        agg.recordToolCall({ sessionId: REAL_ID, toolName, timestamp: 1, filePath });
+
+      read(notes);
+      expect(hashNow()).toBeNull();
+      agg.recordInstructionsLoaded({ sessionId: REAL_ID, filePath: claudeMd, timestamp: 2 });
+      expect(hashNow()).toBe(hashOf('# claude rules\n'));
+      read(agentsMd, 'Edit');
+      read(join(dir, 'missing', 'CLAUDE.md'));
+      read(notes);
+      expect(hashNow()).toBe(hashOf('# claude rules\n'));
+      read(agentsMd);
+      agg.recordInstructionsLoaded({ sessionId: REAL_ID, filePath: notes, timestamp: 3 });
+      expect(hashNow()).toBe(hashOf('# agent rules\n'));
+      agg.recordInstructionsLoaded({ sessionId: 'local-1', filePath: claudeMd, timestamp: 4 });
+      expect(agg.size()).toBe(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   it('keeps sessions separate so one window\u2019s chats do not merge', () => {
     const other = 'b0000000-0000-4000-8000-000000000000';

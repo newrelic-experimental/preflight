@@ -14,7 +14,7 @@
 import { randomUUID } from 'node:crypto';
 import type { MetricAggregator } from '../core/index.js';
 import { createLogger } from '../core/index.js';
-import type { ToolCallRecord } from '../storage/types.js';
+import { amendRecord, type ToolCallRecord } from '../storage/types.js';
 import type { CostTracker } from './cost-tracker.js';
 import type { Resettable } from './tracker-contracts.js';
 
@@ -118,98 +118,113 @@ export interface TaskDetectorOptions {
 }
 
 // ---------------------------------------------------------------------------
-// Internal mutable task accumulator
+// Task contents, derived from its calls
 // ---------------------------------------------------------------------------
 
-class ActiveTask {
-  readonly taskId: string;
-  readonly startTime: number;
+type CallTotals = Omit<
+  AiCodingTask,
+  'taskId' | 'startTime' | 'endTime' | 'durationMs' | 'estimatedCostUsd' | 'tokensUsed'
+>;
 
-  toolCallCount = 0;
-  private readonly toolCallsByType = new Map<string, number>();
-  private readonly filesReadSet = new Set<string>();
-  private readonly filesModifiedSet = new Set<string>();
-  private readonly rawToolCalls: ToolCallRecord[] = [];
-  linesChanged = 0;
-  linesAdded = 0;
-  linesRemoved = 0;
-  bashCommandsRun = 0;
-  testsRun = 0;
-  testsPassed = 0;
-  buildRun = 0;
-  buildPassed = 0;
-  askedUserQuestions = 0;
-  subAgentsSpawned = 0;
+function totalsOf(calls: readonly ToolCallRecord[]): CallTotals {
+  const toolCallsByType: Record<string, number> = {};
+  const filesRead = new Set<string>();
+  const filesModified = new Set<string>();
+  let linesChanged = 0;
+  let linesAdded = 0;
+  let linesRemoved = 0;
+  let bashCommandsRun = 0;
+  let testsRun = 0;
+  let testsPassed = 0;
+  let buildRun = 0;
+  let buildPassed = 0;
+  let askedUserQuestions = 0;
+  let subAgentsSpawned = 0;
 
-  constructor(taskId: string, startTime: number) {
-    this.taskId = taskId;
-    this.startTime = startTime;
-  }
-
-  addToolCall(record: ToolCallRecord): void {
-    this.toolCallCount++;
-    this.rawToolCalls.push(record);
-
+  for (const record of calls) {
     const tool = record.toolName;
-    this.toolCallsByType.set(tool, (this.toolCallsByType.get(tool) ?? 0) + 1);
+    toolCallsByType[tool] = (toolCallsByType[tool] ?? 0) + 1;
 
-    // File tracking
     const filePath = record.filePath as string | undefined;
     if (filePath) {
-      if (tool === 'Read') {
-        this.filesReadSet.add(filePath);
-      } else if (tool === 'Write' || tool === 'Edit') {
-        this.filesModifiedSet.add(filePath);
-      }
+      if (tool === 'Read') filesRead.add(filePath);
+      else if (tool === 'Write' || tool === 'Edit') filesModified.add(filePath);
     }
 
-    // Line change tracking
     if (tool === 'Write') {
       const lineCount = record.lineCount as number | undefined;
       if (lineCount != null) {
-        this.linesAdded += lineCount;
-        this.linesChanged += lineCount;
+        linesAdded += lineCount;
+        linesChanged += lineCount;
       }
     } else if (tool === 'Edit') {
       const newLines = (record.newLineCount as number | undefined) ?? 0;
       const oldLines = (record.oldLineCount as number | undefined) ?? 0;
       // Track actual additions and removals, not just net diff.
       // An edit that replaces 10 lines with 15 lines: removed=10, added=15 (not added=5).
-      this.linesAdded += newLines;
-      this.linesRemoved += oldLines;
-      this.linesChanged += Math.abs(newLines - oldLines);
+      linesAdded += newLines;
+      linesRemoved += oldLines;
+      linesChanged += Math.abs(newLines - oldLines);
     }
 
-    // Bash tracking
     if (tool === 'Bash') {
-      this.bashCommandsRun++;
+      bashCommandsRun++;
       if (record.isTestCommand) {
-        this.testsRun++;
-        if (record.success) this.testsPassed++;
+        testsRun++;
+        if (record.success) testsPassed++;
       }
       if (record.isBuildCommand) {
-        this.buildRun++;
-        if (record.success) this.buildPassed++;
+        buildRun++;
+        if (record.success) buildPassed++;
       }
     }
 
-    // AskUserQuestion tracking
-    if (tool === 'AskUserQuestion') {
-      this.askedUserQuestions++;
-    }
+    if (tool === 'AskUserQuestion') askedUserQuestions++;
+    if (tool === 'Agent') subAgentsSpawned++;
+  }
 
-    // Agent tracking
-    if (tool === 'Agent') {
-      this.subAgentsSpawned++;
-    }
+  return {
+    toolCallCount: calls.length,
+    toolCallsByType,
+    filesRead: [...filesRead].sort(),
+    filesModified: [...filesModified].sort(),
+    linesChanged,
+    linesAdded,
+    linesRemoved,
+    bashCommandsRun,
+    testsRun,
+    testsPassed,
+    buildRun,
+    buildPassed,
+    askedUserQuestions,
+    subAgentsSpawned,
+    toolCalls: [...calls],
+  };
+}
+
+/** The calls with the one `amend` names merged in, or null when none of them is that call. */
+function withAmend(
+  calls: readonly ToolCallRecord[],
+  amend: ToolCallRecord,
+): ToolCallRecord[] | null {
+  const index = calls.findIndex((call) => call.id === amend.id);
+  if (index < 0) return null;
+  const amended = [...calls];
+  amended[index] = amendRecord(calls[index]!, amend);
+  return amended;
+}
+
+class ActiveTask {
+  readonly taskId: string;
+  readonly startTime: number;
+  calls: ToolCallRecord[] = [];
+
+  constructor(taskId: string, startTime: number) {
+    this.taskId = taskId;
+    this.startTime = startTime;
   }
 
   toCompleted(endTime: number, estimatedCostUsd: number | null, tokensUsed: number): AiCodingTask {
-    const toolCallsByType: Record<string, number> = {};
-    for (const [tool, count] of this.toolCallsByType) {
-      toolCallsByType[tool] = count;
-    }
-
     return {
       taskId: this.taskId,
       startTime: this.startTime,
@@ -217,23 +232,9 @@ class ActiveTask {
       // Cap at 4 hours to guard against inflated durations from process suspension
       // (laptop sleep or container pause) causing the idle timer to fire on resume.
       durationMs: Math.min(endTime - this.startTime, 4 * 60 * 60 * 1000),
-      toolCallCount: this.toolCallCount,
-      toolCallsByType,
-      filesRead: [...this.filesReadSet].sort(),
-      filesModified: [...this.filesModifiedSet].sort(),
-      linesChanged: this.linesChanged,
-      linesAdded: this.linesAdded,
-      linesRemoved: this.linesRemoved,
-      bashCommandsRun: this.bashCommandsRun,
-      testsRun: this.testsRun,
-      testsPassed: this.testsPassed,
-      buildRun: this.buildRun,
-      buildPassed: this.buildPassed,
+      ...totalsOf(this.calls),
       estimatedCostUsd,
       tokensUsed,
-      askedUserQuestions: this.askedUserQuestions,
-      subAgentsSpawned: this.subAgentsSpawned,
-      toolCalls: [...this.rawToolCalls],
     };
   }
 }
@@ -289,7 +290,7 @@ export class TaskDetector implements Resettable {
     }
 
     // Accumulate the tool call
-    this.activeTask!.addToolCall(record);
+    this.activeTask!.calls.push(record);
 
     // Check for boundary signals
     if (record.toolName === 'AskUserQuestion') {
@@ -307,6 +308,27 @@ export class TaskDetector implements Resettable {
 
     // Reset idle timer
     this.resetIdleTimer();
+  }
+
+  /**
+   * Takes a later report for a call this detector already holds, in the open
+   * task or a kept completed one. The task's counts follow the amended call.
+   * A call it never held, or one already amended the same way, changes nothing.
+   */
+  amendToolCall(amend: ToolCallRecord): void {
+    const active = this.activeTask && withAmend(this.activeTask.calls, amend);
+    if (active) {
+      this.activeTask!.calls = active;
+      return;
+    }
+    for (const [index, task] of this.completedTasks.entries()) {
+      const calls = withAmend(task.toolCalls, amend);
+      if (!calls) continue;
+      const amended = { ...task, ...totalsOf(calls) };
+      this.completedTasks[index] = amended;
+      this.pendingEmission = this.pendingEmission.map((t) => (t === task ? amended : t));
+      return;
+    }
   }
 
   getCurrentTask(): AiCodingTask | null {
@@ -439,7 +461,7 @@ export class TaskDetector implements Resettable {
     return {
       totalTasksCompleted: this.lifetimeCompletedCount + this.seededTaskCount,
       currentTaskActive: this.activeTask !== null,
-      currentTaskToolCalls: this.activeTask?.toolCallCount ?? 0,
+      currentTaskToolCalls: this.activeTask?.calls.length ?? 0,
       averageTaskDurationMs: avgDuration,
       averageToolCallsPerTask: avgToolCalls,
       completedTasks: [...completed],
@@ -511,7 +533,7 @@ export class TaskDetector implements Resettable {
   private closeCurrentTask(endTime: number): AiCodingTask | null {
     if (this.activeTask === null) return null;
 
-    if (this.activeTask.toolCallCount === 0) {
+    if (this.activeTask.calls.length === 0) {
       // A boundary fired (Stop/AskUserQuestion/markBoundary) before this
       // task ever received a tool call — e.g. `startTaskIfNone` opened it
       // on UserPromptSubmit for a purely conversational turn. Per this
