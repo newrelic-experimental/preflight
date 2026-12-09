@@ -1574,11 +1574,20 @@ var MINTED_ID_PREFIX = "minted-";
 var CLAIM_SUFFIX = ".claimed";
 var OPEN_ENTRY_TTL_MS = 40 * 6e4;
 var MAX_LISTINGS = 5;
+var FAILURE_AFTER_POST_MS = 2 * 6e4;
+var COMPLETED_MARK = "done";
+var MAX_INPUT_KEY_CHARS = 64 * 1024;
 function mintedIdsDir(bufferPath) {
   return join(dirname2(bufferPath), MINTED_IDS_DIR_PREFIX + basename(bufferPath, ".jsonl"));
 }
 function toolKey(tool) {
-  const name = tool.toLowerCase();
+  return fnvKey(tool.toLowerCase());
+}
+function inputKey(input) {
+  const text = JSON.stringify(input) ?? "";
+  return fnvKey(`${text.length}:${text.slice(0, MAX_INPUT_KEY_CHARS)}`);
+}
+function fnvKey(name) {
   let a = 2166136261;
   let b = 16777619;
   for (let i = 0; i < name.length; i++) {
@@ -1587,17 +1596,22 @@ function toolKey(tool) {
   }
   return (a >>> 0).toString(16).padStart(8, "0") + (b >>> 0).toString(16).padStart(8, "0");
 }
+function parseState(rest) {
+  if (rest.length === 0) return { kind: "open" };
+  if (rest.length === 1) return { kind: "counted", lateUntil: Number(rest[0]) };
+  const [, completedAt, inputKey2] = rest;
+  if (inputKey2 === void 0) return void 0;
+  return { kind: "completed", completedAt: Number(completedAt), inputKey: inputKey2 };
+}
 function parseEntry(name) {
   if (name.endsWith(CLAIM_SUFFIX)) return void 0;
-  const [mintedAt, key, id, lateUntil, extra] = name.split(".");
-  if (key === void 0 || id === void 0 || extra !== void 0) return void 0;
-  return {
-    name,
-    mintedAt: Number(mintedAt),
-    key,
-    id,
-    lateUntil: lateUntil === void 0 ? void 0 : Number(lateUntil)
-  };
+  const [mintedAt, key, id, ...rest] = name.split(".");
+  if (key === void 0 || id === void 0) return void 0;
+  const state = parseState(rest);
+  return state && { name, mintedAt: Number(mintedAt), key, id, state };
+}
+function openName(entry) {
+  return `${entry.mintedAt}.${entry.key}.${entry.id}`;
 }
 function listEntries(dir) {
   try {
@@ -1615,26 +1629,35 @@ function mintToolUseId(bufferPath, tool, at) {
       flag: "wx",
       mode: 384
     });
+    for (const entry of listEntries(dir) ?? []) {
+      if (entry.state.kind === "completed") claim(join(dir, entry.name), unlinkSync3);
+    }
     return id;
   } catch {
     return void 0;
   }
 }
-function takeMintedToolUseId(bufferPath, tool, at) {
+function takeMintedToolUseId(bufferPath, tool, at, post) {
   const dir = mintedIdsDir(bufferPath);
   const key = toolKey(tool);
+  const input = inputKey(post.input);
+  const keep = (entry) => (path) => renameSync(path, join(dir, `${openName(entry)}.${COMPLETED_MARK}.${at}.${input}`));
   for (let listing = 0; listing < MAX_LISTINGS; listing++) {
     const entries = listEntries(dir)?.filter((entry) => entry.key === key);
     if (entries === void 0) return void 0;
-    const open = entries.filter((entry) => entry.lateUntil === void 0);
-    const counted = entries.filter((entry) => entry.lateUntil !== void 0);
+    const followed = entries.filter(
+      (entry) => post.failure && entry.state.kind === "completed" && entry.state.inputKey === input
+    );
+    const open = entries.filter((entry) => entry.state.kind === "open");
+    const counted = entries.filter((entry) => entry.state.kind === "counted");
     let contended = false;
-    for (const entry of [...open, ...counted]) {
-      if (!claim(join(dir, entry.name), unlinkSync3)) {
+    for (const entry of [...followed, ...open, ...counted]) {
+      const expired = entry.state.kind === "open" ? at - entry.mintedAt > OPEN_ENTRY_TTL_MS : entry.state.kind === "counted" ? at > entry.state.lateUntil : at - entry.state.completedAt > FAILURE_AFTER_POST_MS;
+      const act = expired ? unlinkSync3 : keep(entry);
+      if (!claim(join(dir, entry.name), act)) {
         contended = true;
         continue;
       }
-      const expired = entry.lateUntil === void 0 ? at - entry.mintedAt > OPEN_ENTRY_TTL_MS : at > entry.lateUntil;
       if (!expired) return entry.id;
     }
     if (!contended) return void 0;
@@ -2600,7 +2623,10 @@ function processHook(raw, cliEvent) {
       mkdirSync3(bufferDir, { recursive: true, mode: 448 });
     }
     if (event.toolUseId === void 0 && (event.mode === "pre" || event.mode === "post") && !POST_ONLY_EVENTS.has(eventName ?? "")) {
-      const id = event.mode === "pre" ? mintToolUseId(bufferPath, String(event.tool), timestamp) : takeMintedToolUseId(bufferPath, String(event.tool), timestamp);
+      const id = event.mode === "pre" ? mintToolUseId(bufferPath, String(event.tool), timestamp) : takeMintedToolUseId(bufferPath, String(event.tool), timestamp, {
+        failure: eventName === "posttoolusefailure",
+        input: data.tool_input
+      });
       if (id !== void 0) event.toolUseId = id;
     }
     const line = JSON.stringify(event) + "\n";
