@@ -95,10 +95,10 @@ import { LatencyTracker } from './metrics/latency-tracker.js';
 import { LiveSessionRegistry } from './metrics/live-session-registry.js';
 import {
   collectCommitsAcrossRepos,
-  holdsExactUsage,
   LocalSessionAggregator,
   RepoNameResolver,
   resolveAuthorEmail,
+  sessionByteEstimator,
 } from './metrics/local-session-aggregator.js';
 import { ModelUsageTracker } from './metrics/model-usage-tracker.js';
 import { PersonalCoach } from './metrics/personal-coach.js';
@@ -1517,18 +1517,9 @@ async function main(): Promise<void> {
     // local-session-aggregator.ts for why that hits Copilot but not Claude Code.
     // It prices its estimates at the configured model: in --local the
     // tracker's model is whichever session last reported, not this one.
-    const estimateModel = config.model;
-    const estimateStore = sessionStore;
-    const localSessionAggregator = new LocalSessionAggregator({
-      price: (usage) => ({
-        model: estimateModel,
-        costUsd: costTracker.priceUsage(usage, estimateModel).totalUsd,
-      }),
-      hasExactUsageOnFile: (sessionId) => {
-        const saved = estimateStore.loadSession(sessionId);
-        return saved !== null && holdsExactUsage(saved);
-      },
-    });
+    const localSessionAggregator = new LocalSessionAggregator(
+      sessionByteEstimator(sessionStore, costTracker, config.model),
+    );
     const usageSinks = { costTracker, modelUsageTracker, localSessionAggregator };
     const markOwnTaskBoundary = (timestamp: number): void =>
       localSessionAggregator.markTaskBoundary(

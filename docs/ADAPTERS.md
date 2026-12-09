@@ -75,7 +75,7 @@ Each `MCP_CLIENT === '<name>'` or `NEW_RELIC_AI_PLATFORM === '<name>'` check bel
 
 **Sizes:** each tool call records the size of its input and output, in characters of the payload text. Shell calls count the `command` and the `output`, MCP calls the `tool_input` and the `result_json`, reads the `file_path` and the `content`, and edits the `edits`. `beforeReadFile` and `afterFileEdit` have no pre event, so the post event carries the input size. An `nr_observe_report_tokens` call that the hook records as a self-report carries no output size, so a size estimate cannot count its result on top of the report.
 
-**Cost:** until a conversation's first exact token report, Preflight estimates each of its tool calls from these sizes, at about 4 characters per token, priced at the configured `model` (default `claude-sonnet-4-6`). Every process that drains the hook buffer estimates the calls it drains, Cursor's own `--stdio` engine and a `--local` dashboard alike. The estimate counts tool payloads only, not prompts or replies, so it undercounts. A self-report stops new estimates and keeps the earlier ones, since it covers one response. When another process records the report, a process stops estimating at its next save, so it can add estimates for up to one save interval (30 seconds by default) past the report. The session file keeps the estimate in `byteEstimates`, apart from `exactTotals`.
+**Cost:** until a conversation's first exact token report, Preflight estimates each of its tool calls from these sizes, at about 4 characters per token, priced at the configured `model` (default `claude-sonnet-4-6`). Every process that drains the hook buffer estimates the calls it drains, Cursor's own `--stdio` engine and a `--local` dashboard alike. The estimate counts tool payloads only, not prompts or replies, so it undercounts. A self-report stops new estimates and keeps the earlier ones, since it covers one response. When another process records the report, a process stops estimating at its next save, so it can add estimates for up to one save interval (30 seconds by default) past the report. A process that cannot read the session store keeps estimating and reads it again at each save. The session file keeps the estimate in `byteEstimates`, apart from `exactTotals`.
 
 **Setup:**
 
@@ -115,7 +115,7 @@ Each `MCP_CLIENT === '<name>'` or `NEW_RELIC_AI_PLATFORM === '<name>'` check bel
 
 **Sizes:** each tool call records the size of its input and output, in characters of the payload text. Commands count the command line, edits the `edits`, MCP calls the `mcp_tool_arguments` and the `mcp_result`, and reads the file path and the file. `post_read_code` names the file but sends none of its content, so the collector stats the file and counts its whole size on disk in bytes, even when the agent read only part of it. `post_run_command` sends no command output, so a command records no output size.
 
-**Cost:** each trajectory is estimated from these sizes until its first exact token report, as for Cursor.
+**Cost:** each trajectory is estimated from these sizes until its first exact token report, as for Cursor. Prompts and replies are not counted, so the estimate undercounts them, but a read can overcount: `post_read_code` counts the whole file even when the agent read only part of it.
 
 **Setup:**
 

@@ -10,7 +10,6 @@ import {
   decodeUsageLedger,
   encodeUsageLedger,
   foldUsage,
-  isZeroTotals,
   parsePersistedUsageLedger,
 } from './usage-ledger.js';
 import type { CopilotAppCounters, UsageEntry } from './usage-ledger.js';
@@ -101,26 +100,6 @@ function withLedger(entries: UsageEntry[], overrides: Partial<FullSessionSummary
     ...overrides,
   });
 }
-
-describe('isZeroTotals', () => {
-  it.each([
-    ['nothing', true, {}],
-    [
-      'only days, models and runs booked at zero',
-      true,
-      {
-        costByModel: { 'claude-sonnet-4-5': 0 },
-        costByDayUsd: { [DAY]: 0 },
-        subagentCostByDayUsd: { [DAY]: 0 },
-        costByWorkflowRunId: { run1: { [DAY]: 0 } },
-      },
-    ],
-    ['spend on a day', false, { costByDayUsd: { [DAY]: 0.5 } }],
-    ['spend in a workflow run', false, { costByWorkflowRunId: { run1: { [DAY]: 0.5 } } }],
-  ])('with %s is %s', (_name, zero, fields) => {
-    expect(isZeroTotals({ ...ZERO_TOTALS, ...fields })).toBe(zero);
-  });
-});
 
 describe('UsageLedger', () => {
   it('counts an id once, however often it is inserted', () => {

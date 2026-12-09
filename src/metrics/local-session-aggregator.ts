@@ -35,8 +35,18 @@ import {
   hasRecordedUsage,
   usageLedgerOf,
   type FullSessionSummary,
+  type SessionStore,
 } from '../storage/session-store.js';
-import { UsageLedger, dayOf, estimatedUsage, isZeroTotals, tokenCount } from './usage-ledger.js';
+import type { CostTracker } from './cost-tracker.js';
+import {
+  UsageLedger,
+  ZERO_TOTALS,
+  dayOf,
+  estimatedUsage,
+  isZeroTotals,
+  subtractTotals,
+  tokenCount,
+} from './usage-ledger.js';
 import type { PricingMark } from './usage-ledger.js';
 import type { ModelBreakdownEntry } from './model-usage-tracker.js';
 import { parsePrRepo } from './pr-ref.js';
@@ -713,10 +723,37 @@ function pricingOf(model: string): PricingMark | undefined {
     : undefined;
 }
 
-/** Whether a saved session holds exact usage, which ends its estimates. */
-export function holdsExactUsage(saved: FullSessionSummary): boolean {
+/**
+ * Prices estimates at `model` and gates them on the session saved in `store`.
+ * A store it cannot read counts as holding no report: the next save reads it
+ * again, and a replaying report retires what was estimated in between.
+ */
+export function sessionByteEstimator(
+  store: Pick<SessionStore, 'loadSession'>,
+  costTracker: Pick<CostTracker, 'priceUsage'>,
+  model: string,
+): ByteEstimator {
+  return {
+    price: (usage) => ({ model, costUsd: costTracker.priceUsage(usage, model).totalUsd }),
+    hasExactUsageOnFile: (sessionId) => {
+      try {
+        const saved = store.loadSession(sessionId);
+        return saved !== null && holdsExactUsage(saved);
+      } catch {
+        return false;
+      }
+    },
+  };
+}
+
+/**
+ * Whether a saved session holds exact usage, which ends its estimates. An
+ * older build saves days and runs booked at $0 with no usage behind them, so
+ * those keys are dropped before the check.
+ */
+function holdsExactUsage(saved: FullSessionSummary): boolean {
   const { entries, base } = usageLedgerOf(saved);
-  return !isZeroTotals(base) || entries.some((e) => !e.provisional);
+  return !isZeroTotals(subtractTotals(base, ZERO_TOTALS)) || entries.some((e) => !e.provisional);
 }
 
 function taskCountOf(tasks: TaskDetector): number {

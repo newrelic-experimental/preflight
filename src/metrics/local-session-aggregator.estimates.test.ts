@@ -4,25 +4,22 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import type { TokenUsage } from '../core/index.js';
 import { createApiHandler } from '../dashboard/routes/api-handler.js';
 import { SessionStore, type FullSessionSummary } from '../storage/session-store.js';
 import type { SessionWriter } from '../storage/session-writers.js';
+import { CostTracker } from './cost-tracker.js';
 import {
-  holdsExactUsage,
   LocalSessionAggregator,
   RepoNameResolver,
+  sessionByteEstimator,
 } from './local-session-aggregator.js';
 import { ToolSelectionScorer } from './tool-selection-scorer.js';
 
 const CONV = '668320d2-2fd8-4888-b33c-2a466fec86e7';
 const MODEL = 'claude-sonnet-4-6';
 
-/** One dollar per thousand estimated tokens, so a test can name its cost. */
-const price = (u: TokenUsage) => ({
-  model: MODEL,
-  costUsd: (u.inputTokens + u.outputTokens) / 1000,
-});
+/** Sonnet 4.6's list price of a call whose payloads come to `chars` characters. */
+const callUsd = (chars: number): number => ((chars * 2) / 3 / 4) * 3e-6 + (chars / 3 / 4) * 15e-6;
 
 class StubRepoResolver extends RepoNameResolver {
   override resolve(): string | null {
@@ -48,15 +45,11 @@ function storageDir(): string {
   return dir;
 }
 
-function startProcess(dir: string): Process {
+function startProcess(dir: string, reads?: Pick<SessionStore, 'loadSession'>): Process {
   const store = new SessionStore({ storagePath: dir });
-  const agg = new LocalSessionAggregator({
-    price,
-    hasExactUsageOnFile: (sessionId) => {
-      const saved = store.loadSession(sessionId);
-      return saved !== null && holdsExactUsage(saved);
-    },
-  });
+  const agg = new LocalSessionAggregator(
+    sessionByteEstimator(reads ?? store, new CostTracker(), MODEL),
+  );
   const writer: SessionWriter = store.writer('aggregator');
   return {
     agg,
@@ -112,10 +105,10 @@ describe('LocalSessionAggregator byte estimates for Cursor and Windsurf', () => 
       dashboard.save();
 
       const saved = load(dir);
-      expect(saved.estimatedCostUsd).toBeCloseTo(2.25);
+      expect(saved.estimatedCostUsd).toBeCloseTo(callUsd(6000) + callUsd(3000), 9);
       expect(saved.tokensInput).toBe(1500);
       expect(saved.tokensOutput).toBe(750);
-      expect(saved.byteEstimates?.costUsd).toBeCloseTo(2.25);
+      expect(saved.byteEstimates?.costUsd).toBeCloseTo(callUsd(6000) + callUsd(3000), 9);
       expect(saved.exactTotals?.costUsd).toBe(0);
     },
   );
@@ -140,6 +133,24 @@ describe('LocalSessionAggregator byte estimates for Cursor and Windsurf', () => 
     expect(load(dir).byteEstimates).toBeUndefined();
   });
 
+  it('keeps recording and estimating when the session store cannot be read', () => {
+    const dir = storageDir();
+    const unreadable = {
+      loadSession: (): never => {
+        throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+      },
+    };
+    const dashboard = startProcess(dir, unreadable);
+    dashboard.agg.recordToolCall(toolCall('cursor', 6000, t0));
+    dashboard.save();
+    dashboard.agg.recordToolCall(toolCall('cursor', 3000, t0 + 1000));
+    dashboard.save();
+
+    const saved = load(dir);
+    expect(saved.toolCallCount).toBe(2);
+    expect(saved.byteEstimates?.costUsd).toBeCloseTo(callUsd(6000) + callUsd(3000), 9);
+  });
+
   it('keeps the estimates before a self-report and estimates nothing after it', () => {
     const dir = storageDir();
     const dashboard = startProcess(dir);
@@ -157,9 +168,9 @@ describe('LocalSessionAggregator byte estimates for Cursor and Windsurf', () => 
     dashboard.save();
 
     const saved = load(dir);
-    expect(saved.estimatedCostUsd).toBeCloseTo(4.5);
-    expect(saved.byteEstimates?.costUsd).toBeCloseTo(1.5);
-    expect(saved.exactTotals?.costUsd).toBeCloseTo(3);
+    expect(saved.estimatedCostUsd).toBeCloseTo(3 + callUsd(6000), 9);
+    expect(saved.byteEstimates?.costUsd).toBeCloseTo(callUsd(6000), 9);
+    expect(saved.exactTotals?.costUsd).toBeCloseTo(3, 9);
   });
 
   it('adds the estimates of two processes that drained one conversation', () => {
@@ -174,8 +185,8 @@ describe('LocalSessionAggregator byte estimates for Cursor and Windsurf', () => 
 
     const saved = load(dir);
     expect(saved.toolCallCount).toBe(2);
-    expect(saved.estimatedCostUsd).toBeCloseTo(2.25);
-    expect(saved.byteEstimates?.costUsd).toBeCloseTo(2.25);
+    expect(saved.estimatedCostUsd).toBeCloseTo(callUsd(6000) + callUsd(3000), 9);
+    expect(saved.byteEstimates?.costUsd).toBeCloseTo(callUsd(6000) + callUsd(3000), 9);
   });
 
   it('stops estimating at its next save once another process saved a self-report', () => {
@@ -203,9 +214,9 @@ describe('LocalSessionAggregator byte estimates for Cursor and Windsurf', () => 
 
     const saved = load(dir);
     expect(saved.toolCallCount).toBe(4);
-    expect(saved.byteEstimates?.costUsd).toBeCloseTo(3);
-    expect(saved.exactTotals?.costUsd).toBeCloseTo(3);
-    expect(saved.estimatedCostUsd).toBeCloseTo(6);
+    expect(saved.byteEstimates?.costUsd).toBeCloseTo(2 * callUsd(6000), 9);
+    expect(saved.exactTotals?.costUsd).toBeCloseTo(3, 9);
+    expect(saved.estimatedCostUsd).toBeCloseTo(3 + 2 * callUsd(6000), 9);
   });
 
   it('retires the estimates once another writer saves a report that replays the conversation', () => {
@@ -225,7 +236,7 @@ describe('LocalSessionAggregator byte estimates for Cursor and Windsurf', () => 
     watcher.save();
 
     const saved = load(dir);
-    expect(saved.estimatedCostUsd).toBeCloseTo(3);
+    expect(saved.estimatedCostUsd).toBeCloseTo(3, 9);
     expect(saved.byteEstimates?.costUsd).toBe(0);
   });
 
@@ -240,8 +251,8 @@ describe('LocalSessionAggregator byte estimates for Cursor and Windsurf', () => 
     after.save();
 
     const saved = load(dir);
-    expect(saved.estimatedCostUsd).toBeCloseTo(2.25);
-    expect(saved.byteEstimates?.costUsd).toBeCloseTo(2.25);
+    expect(saved.estimatedCostUsd).toBeCloseTo(callUsd(6000) + callUsd(3000), 9);
+    expect(saved.byteEstimates?.costUsd).toBeCloseTo(callUsd(6000) + callUsd(3000), 9);
   });
 
   it('estimates nothing after a restart once the saved conversation holds a report', () => {
@@ -265,8 +276,8 @@ describe('LocalSessionAggregator byte estimates for Cursor and Windsurf', () => 
 
     const saved = load(dir);
     expect(saved.toolCallCount).toBe(2);
-    expect(saved.estimatedCostUsd).toBeCloseTo(4.5);
-    expect(saved.byteEstimates?.costUsd).toBeCloseTo(1.5);
+    expect(saved.estimatedCostUsd).toBeCloseTo(3 + callUsd(6000), 9);
+    expect(saved.byteEstimates?.costUsd).toBeCloseTo(callUsd(6000), 9);
   });
 
   it('estimates nothing after a restart once an older build saved exact cost', () => {
@@ -290,7 +301,7 @@ describe('LocalSessionAggregator byte estimates for Cursor and Windsurf', () => 
     after.save();
 
     const saved = load(dir);
-    expect(saved.estimatedCostUsd).toBeCloseTo(3);
+    expect(saved.estimatedCostUsd).toBeCloseTo(3, 9);
     expect(saved.byteEstimates).toBeUndefined();
   });
 
@@ -331,8 +342,8 @@ describe('LocalSessionAggregator byte estimates for Cursor and Windsurf', () => 
     dashboard.save();
 
     const saved = load(dir);
-    expect(saved.byteEstimates?.costUsd).toBeCloseTo(4.5);
-    expect(saved.estimatedCostUsd).toBeCloseTo(4.5);
+    expect(saved.byteEstimates?.costUsd).toBeCloseTo(3 * callUsd(6000), 9);
+    expect(saved.estimatedCostUsd).toBeCloseTo(3 * callUsd(6000), 9);
   });
 
   it('estimates nothing once an older build saved exact tokens of an unpriced model', () => {
@@ -351,10 +362,9 @@ describe('LocalSessionAggregator byte estimates for Cursor and Windsurf', () => 
   it('counts an estimate priced at an unpriced model as an unpriced call', () => {
     const dir = storageDir();
     const store = new SessionStore({ storagePath: dir });
-    const agg = new LocalSessionAggregator({
-      price: () => ({ model: 'claude-foo-9-9', costUsd: 0 }),
-      hasExactUsageOnFile: () => false,
-    });
+    const agg = new LocalSessionAggregator(
+      sessionByteEstimator(store, new CostTracker(), 'claude-foo-9-9'),
+    );
     agg.recordToolCall(toolCall('cursor', 6000, t0));
     const [rollup] = agg.toSummaries({
       developer: 'tester',
@@ -373,7 +383,7 @@ describe('LocalSessionAggregator byte estimates for Cursor and Windsurf', () => 
   it('serves the estimate on the dashboard API', async () => {
     const dir = storageDir();
     const dashboard = startProcess(dir);
-    dashboard.agg.recordToolCall(toolCall('cursor', 6000, Date.now() - 1000));
+    dashboard.agg.recordToolCall(toolCall('cursor', 600_000, Date.now() - 1000));
     dashboard.save();
 
     const handler = createApiHandler({ sessionStore: new SessionStore({ storagePath: dir }) });
@@ -393,9 +403,9 @@ describe('LocalSessionAggregator byte estimates for Cursor and Windsurf', () => 
 
     const sessions = (await get('/api/sessions')) as FullSessionSummary[];
     const row = sessions.find((s) => s.sessionId === CONV);
-    expect(row?.estimatedCostUsd).toBeCloseTo(1.5);
-    expect(row?.byteEstimates?.costUsd).toBeCloseTo(1.5);
+    expect(row?.estimatedCostUsd).toBeCloseTo(callUsd(600_000), 9);
+    expect(row?.byteEstimates?.costUsd).toBeCloseTo(callUsd(600_000), 9);
     const today = (await get('/api/sessions/today/aggregate')) as { totalCostUsd: number };
-    expect(today.totalCostUsd).toBeCloseTo(1.5);
+    expect(today.totalCostUsd).toBeCloseTo(callUsd(600_000), 9);
   });
 });
