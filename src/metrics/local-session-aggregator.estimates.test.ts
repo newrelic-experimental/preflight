@@ -47,9 +47,9 @@ function storageDir(): string {
 
 function startProcess(dir: string, reads?: Pick<SessionStore, 'loadSession'>): Process {
   const store = new SessionStore({ storagePath: dir });
-  const agg = new LocalSessionAggregator(
-    sessionByteEstimator(reads ?? store, new CostTracker(), MODEL),
-  );
+  const agg = new LocalSessionAggregator({
+    estimator: sessionByteEstimator(reads ?? store, new CostTracker(), MODEL),
+  });
   const writer: SessionWriter = store.writer('aggregator');
   return {
     agg,
@@ -362,9 +362,9 @@ describe('LocalSessionAggregator byte estimates for Cursor and Windsurf', () => 
   it('counts an estimate priced at an unpriced model as an unpriced call', () => {
     const dir = storageDir();
     const store = new SessionStore({ storagePath: dir });
-    const agg = new LocalSessionAggregator(
-      sessionByteEstimator(store, new CostTracker(), 'claude-foo-9-9'),
-    );
+    const agg = new LocalSessionAggregator({
+      estimator: sessionByteEstimator(store, new CostTracker(), 'claude-foo-9-9'),
+    });
     agg.recordToolCall(toolCall('cursor', 6000, t0));
     const [rollup] = agg.toSummaries({
       developer: 'tester',

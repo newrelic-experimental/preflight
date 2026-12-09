@@ -1,7 +1,15 @@
 import { beforeAll, describe, it, expect } from '@jest/globals';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -9,7 +17,10 @@ import { join, resolve } from 'node:path';
 interface DriftMetrics {
   readonly currentPromptHash: string | null;
   readonly currentVariantSessionCount: number;
-  readonly variantStats: ReadonlyArray<{ readonly sessionCount: number }>;
+  readonly variantStats: ReadonlyArray<{
+    readonly promptHash: string;
+    readonly sessionCount: number;
+  }>;
 }
 
 interface RpcMessage {
@@ -71,7 +82,12 @@ function makeSandbox(): {
   return { root, project, sid, env, bindToSession };
 }
 
-function readInstructionFile(env: Record<string, string>, sid: string, project: string): void {
+function readInstructionFile(
+  env: Record<string, string>,
+  sid: string,
+  project: string,
+  file = 'CLAUDE.md',
+): void {
   const toolUseId = `toolu_${randomUUID()}`;
   for (const event of ['PreToolUse', 'PostToolUse']) {
     const r = spawnSync(process.execPath, [join(dist, 'hooks', 'collector-script.js')], {
@@ -79,7 +95,7 @@ function readInstructionFile(env: Record<string, string>, sid: string, project: 
         hook_event_name: event,
         session_id: sid,
         tool_name: 'Read',
-        tool_input: { file_path: join(project, 'CLAUDE.md') },
+        tool_input: { file_path: join(project, file) },
         tool_use_id: toolUseId,
         cwd: project,
         permission_mode: 'default',
@@ -89,6 +105,53 @@ function readInstructionFile(env: Record<string, string>, sid: string, project: 
     });
     expect(r.status).toBe(0);
   }
+}
+
+function loadInstructionFile(env: Record<string, string>, sid: string, project: string): void {
+  const r = spawnSync(process.execPath, [join(dist, 'hooks', 'collector-script.js')], {
+    input: JSON.stringify({
+      hook_event_name: 'InstructionsLoaded',
+      session_id: sid,
+      file_path: join(project, 'CLAUDE.md'),
+      memory_type: 'Project',
+      load_reason: 'session_start',
+      cwd: project,
+    }),
+    env,
+  });
+  expect(r.status).toBe(0);
+}
+
+async function startLocalDashboard(env: Record<string, string>): Promise<{
+  drift: () => Promise<DriftMetrics | null>;
+  sessionsUnder: (expected: Record<string, number>) => Promise<Record<string, number>>;
+  stop: () => Promise<void>;
+}> {
+  const port = await freePort();
+  const child = spawn(process.execPath, [join(dist, 'index.js'), '--local'], {
+    env: { ...env, NR_AI_DASHBOARD_PORT: String(port) },
+    stdio: 'ignore',
+  });
+  const drift = async (): Promise<DriftMetrics | null> => {
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/api/instruction-drift`);
+      return res.ok ? ((await res.json()) as DriftMetrics) : null;
+    } catch {
+      return null;
+    }
+  };
+  await waitFor(drift, (m) => m !== null);
+  return {
+    drift,
+    sessionsUnder: async (expected) =>
+      countsByHash(await waitFor(drift, (m) => sameCounts(countsByHash(m), expected))),
+    stop: () =>
+      new Promise<void>((res) => {
+        if (child.exitCode !== null) return res();
+        child.once('exit', () => res());
+        child.kill('SIGTERM');
+      }),
+  };
 }
 
 function startStdioEngine(env: Record<string, string>): {
@@ -152,6 +215,11 @@ async function waitFor<T>(read: () => Promise<T>, done: (value: T) => boolean): 
 }
 
 const counted = (m: DriftMetrics | null) => (m?.variantStats ?? []).map((v) => v.sessionCount);
+const countsByHash = (m: DriftMetrics | null): Record<string, number> =>
+  Object.fromEntries((m?.variantStats ?? []).map((v) => [v.promptHash, v.sessionCount]));
+const sameCounts = (a: Record<string, number>, b: Record<string, number>) =>
+  JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
+const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 
 describe('instruction drift counts each session once', () => {
   beforeAll(() => {
@@ -185,30 +253,59 @@ describe('instruction drift counts each session once', () => {
     }
   }, 60_000);
 
-  it("leaves the --local server's own synthetic id out of the count", async () => {
-    const { root, project, sid, env } = makeSandbox();
-    const port = await freePort();
-    const child = spawn(process.execPath, [join(dist, 'index.js'), '--local'], {
-      env: { ...env, NR_AI_DASHBOARD_PORT: String(port) },
-      stdio: 'ignore',
-    });
+  it('a --local dashboard counts each observed session once, under the instructions it read', async () => {
+    const { root, project, env } = makeSandbox();
+    const other = join(root, 'other-project');
+    mkdirSync(other, { recursive: true });
+    const [v1, v2, otherRules] = [
+      '# rules\nrun the tests\n',
+      '# rules\nrun the tests twice\n',
+      '# other rules\nship small PRs\n',
+    ];
+    writeFileSync(join(other, 'CLAUDE.md'), otherRules);
+    writeFileSync(join(other, 'notes.md'), '# notes\n');
+    const [first, second] = [randomUUID(), randomUUID()];
+    const savedHash = (sid: string): unknown => {
+      const dir = join(root, 'store', 'sessions');
+      const file = readdirSync(dir).find((f) => f.endsWith(`_${sid}.json`));
+      return file ? JSON.parse(readFileSync(join(dir, file), 'utf-8')).instructionPromptHash : null;
+    };
+    const expected = { [sha256(v1)]: 1, [sha256(otherRules)]: 1 };
+    let local = await startLocalDashboard(env);
     try {
-      const drift = async (): Promise<DriftMetrics | null> => {
-        try {
-          const res = await fetch(`http://127.0.0.1:${port}/api/instruction-drift`);
-          return res.ok ? ((await res.json()) as DriftMetrics) : null;
-        } catch {
-          return null;
-        }
-      };
-      await waitFor(drift, (m) => m !== null);
-      readInstructionFile(env, sid, project);
-      const seen = await waitFor(drift, (m) => m?.currentPromptHash != null);
-      expect(seen?.currentPromptHash).not.toBeNull();
+      readInstructionFile(env, first, project);
+      expect(await local.sessionsUnder({ [sha256(v1)]: 1 })).toEqual({ [sha256(v1)]: 1 });
+      writeFileSync(join(project, 'CLAUDE.md'), v2);
+      readInstructionFile(env, first, project);
+      expect(await local.sessionsUnder({ [sha256(v2)]: 1 })).toEqual({ [sha256(v2)]: 1 });
+      writeFileSync(join(project, 'CLAUDE.md'), v1);
+      readInstructionFile(env, first, project);
+      loadInstructionFile(env, second, other);
+      readInstructionFile(env, second, other, 'notes.md');
+      expect(await local.sessionsUnder(expected)).toEqual(expected);
       await sleep(PERSIST_MS * 5);
-      expect(counted(await drift())).toEqual([]);
+      expect(savedHash(first)).toBe(sha256(v1));
+      expect(savedHash(second)).toBe(sha256(otherRules));
+
+      await local.stop();
+      local = await startLocalDashboard(env);
+      expect(await local.sessionsUnder(expected)).toEqual(expected);
     } finally {
-      child.kill('SIGKILL');
+      await local.stop();
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it("a --local dashboard reads the platform's own instruction files", async () => {
+    const { root, project, sid, env } = makeSandbox();
+    writeFileSync(join(project, 'AGENTS.md'), '# codex rules\n');
+    const local = await startLocalDashboard({ ...env, NEW_RELIC_AI_PLATFORM: 'codex' });
+    try {
+      readInstructionFile(env, sid, project, 'AGENTS.md');
+      const expected = { [sha256('# codex rules\n')]: 1 };
+      expect(await local.sessionsUnder(expected)).toEqual(expected);
+    } finally {
+      await local.stop();
       rmSync(root, { recursive: true, force: true });
     }
   }, 60_000);
