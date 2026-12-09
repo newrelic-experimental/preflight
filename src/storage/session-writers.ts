@@ -20,7 +20,7 @@ import {
   type FullSessionSummary,
   type SerializedFullSessionSummary,
 } from './session-store.js';
-import { isAwaitingLatePost, type ReplayTimelineEntry } from './types.js';
+import { preferredCopiesFirst, type ReplayTimelineEntry } from './types.js';
 
 /**
  * Each writer's files for session `<sid>` live in `sessions/.writers/<sid>/`,
@@ -259,18 +259,13 @@ function repeatedCalls(inWriteOrder: readonly FullSessionSummary[]): ReplayTimel
   const anyKept = callIndex();
   const kept = inWriteOrder.map(() => callIndex());
   const repeats = inWriteOrder.map((): ReplayTimelineEntry[] => []);
-  const newestFirst = [...inWriteOrder.keys()].reverse();
-  for (const awaitingPost of [false, true]) {
-    for (const i of newestFirst) {
-      for (const e of inWriteOrder[i].timeline ?? []) {
-        if (isAwaitingLatePost(e) !== awaitingPost) continue;
-        if (anyKept.has(e) && kept.some((other, j) => j !== i && other.has(e))) {
-          repeats[i].push(e);
-        } else {
-          kept[i].add(e);
-          anyKept.add(e);
-        }
-      }
+  const copies = inWriteOrder.flatMap((s, i) => (s.timeline ?? []).map((e) => ({ i, e })));
+  for (const { i, e } of preferredCopiesFirst(copies, (c) => c.e)) {
+    if (anyKept.has(e) && kept.some((other, j) => j !== i && other.has(e))) {
+      repeats[i].push(e);
+    } else {
+      kept[i].add(e);
+      anyKept.add(e);
     }
   }
   return repeats;
