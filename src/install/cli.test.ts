@@ -716,11 +716,24 @@ describe('user-scope MCP registration', () => {
     expect(output()).not.toContain('MCP server registered at user scope');
   });
 
+  it('says the previous entry is gone when replacing it failed after the remove', async () => {
+    mockedClaudeUserMcp.registerClaudeUserMcp.mockReturnValue({
+      status: 'failed',
+      cliPath: '/usr/local/bin/claude',
+      reason: 'spawnSync claude ETIMEDOUT',
+      removedExisting: true,
+    });
+    await runInstallCli(['install']);
+    expect(output()).toContain('The previous user-scope entry was removed');
+    expect(output()).toContain('claude mcp add --scope user newrelic-preflight');
+  });
+
   it('warns with the reason and the manual command when the CLI call fails', async () => {
     mockedClaudeUserMcp.registerClaudeUserMcp.mockReturnValue({
       status: 'failed',
       cliPath: '/usr/local/bin/claude',
       reason: 'claude exited 1',
+      removedExisting: false,
     });
     await runInstallCli(['install']);
     expect(output()).toContain('Could not register the MCP server at user scope: claude exited 1');

@@ -24,7 +24,13 @@ export interface McpServerSpec {
 export type ClaudeUserMcpResult =
   | { readonly status: 'registered'; readonly cliPath: string }
   | { readonly status: 'cli-not-found' }
-  | { readonly status: 'failed'; readonly cliPath: string; readonly reason: string };
+  | {
+      readonly status: 'failed';
+      readonly cliPath: string;
+      readonly reason: string;
+      // True when replacing an existing entry failed after the old one was removed.
+      readonly removedExisting: boolean;
+    };
 
 export interface ClaudeCliDeps {
   readonly home: string;
@@ -107,12 +113,17 @@ function failureText(err: unknown): string {
   return `${err.message}\n${typeof stderr === 'string' || Buffer.isBuffer(stderr) ? stderr.toString() : ''}`;
 }
 
+function failureReason(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
 /**
  * Registers the server at user scope. A fresh registration is one CLI call. When the CLI
  * says the name is already registered, the old entry is replaced so a re-run is idempotent
- * and a moved binary path is refreshed. Any other failure leaves an existing entry alone,
- * so a transient error cannot take a working registration away. The CLI is handed an argv
- * array and no shell.
+ * and a moved binary path is refreshed. If the first add fails for any other reason, an
+ * existing entry is left alone. Replacing is not atomic: when the add after the remove
+ * fails, the old entry is gone, and the result says so through `removedExisting`. The CLI
+ * is handed an argv array and no shell.
  */
 export function registerClaudeUserMcp(
   spec: McpServerSpec,
@@ -125,19 +136,17 @@ export function registerClaudeUserMcp(
     return { status: 'registered', cliPath };
   } catch (err) {
     if (!ALREADY_REGISTERED.test(failureText(err))) {
-      return {
-        status: 'failed',
-        cliPath,
-        reason: err instanceof Error ? err.message : String(err),
-      };
+      return { status: 'failed', cliPath, reason: failureReason(err), removedExisting: false };
     }
   }
+  let removedExisting = false;
   try {
     deps.run(cliPath, REMOVE_ARGS);
+    removedExisting = true;
     deps.run(cliPath, addArgs(spec));
     return { status: 'registered', cliPath };
   } catch (err) {
-    return { status: 'failed', cliPath, reason: err instanceof Error ? err.message : String(err) };
+    return { status: 'failed', cliPath, reason: failureReason(err), removedExisting };
   }
 }
 

@@ -170,16 +170,40 @@ describe('registerClaudeUserMcp', () => {
       status: 'failed',
       cliPath: '/bin/claude',
       reason: 'spawnSync claude ETIMEDOUT',
+      removedExisting: false,
     });
     expect(run.mock.calls).toEqual([['/bin/claude', ADD_ARGS]]);
   });
 
-  it('reports a failure when replacing the existing entry fails', () => {
+  it('says the old entry is gone when replacing it fails after the remove', () => {
+    // An in-memory stand-in for the user-scope store, so the test pins the final state.
+    let entry: string | null = 'old command';
+    let adds = 0;
+    const run = jest.fn<ClaudeCliDeps['run']>((_cli, args) => {
+      if (args[1] === 'remove') {
+        if (entry === null) throw new Error('No MCP server named');
+        entry = null;
+        return;
+      }
+      adds += 1;
+      if (entry !== null) throw alreadyExistsError();
+      if (adds > 1) throw new Error('spawnSync claude ETIMEDOUT');
+      entry = 'new command';
+    });
+    // First add collides, remove succeeds, second add times out.
+    entry = 'old command';
+    const result = registerClaudeUserMcp(SPEC, makeDeps({ findOnPath: () => '/bin/claude', run }));
+    expect(result).toMatchObject({ status: 'failed', removedExisting: true });
+    expect(entry).toBeNull();
+  });
+
+  it('does not claim the old entry was removed when the remove itself fails', () => {
     const run = jest.fn<ClaudeCliDeps['run']>((_cli, args) => {
       if (args[1] === 'add') throw alreadyExistsError();
+      throw new Error('claude exited 1');
     });
     const result = registerClaudeUserMcp(SPEC, makeDeps({ findOnPath: () => '/bin/claude', run }));
-    expect(result.status).toBe('failed');
+    expect(result).toMatchObject({ status: 'failed', removedExisting: false });
   });
 
   it('runs nothing when the CLI is not found', () => {

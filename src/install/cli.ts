@@ -658,6 +658,11 @@ function registerUserScopeMcp(mergedMcp: Record<string, unknown>, mcpPath: strin
     print('  Once Claude Code is installed, run:');
   } else {
     print(`\n⚠ Could not register the MCP server at user scope: ${result.reason}`);
+    if (result.removedExisting) {
+      print(
+        '  The previous user-scope entry was removed while replacing it, so there is none now.',
+      );
+    }
     print('  To register it by hand, run:');
   }
   print(`    ${manualRegisterCommand(spec)}`);
