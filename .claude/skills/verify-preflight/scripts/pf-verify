@@ -90,7 +90,8 @@ cmd_restart() {
 stop_server() {
   local pid; pid="$(server_pid)"
   alive || return 0
-  ps -o command= -p "$pid" | grep -q -- "--config $RUN/store/config.json" ||
+  local cmd; cmd="$(ps -o command= -p "$pid" || true)"
+  grep -q -- "--config $RUN/store/config.json" <<<"$cmd" ||
     die "pid $pid is not this run's server; refusing to kill it"
   kill "$pid"
   for _ in $(seq 1 20); do alive || break; sleep 0.25; done
