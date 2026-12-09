@@ -44,6 +44,7 @@ import {
 } from './cost-tools.js';
 import { registerWorkflowTools } from './workflow-tools.js';
 import type { FeedbackCollector } from './workflow-tools.js';
+import type { SkillOutcomeReporter } from './skill-outcome-tool.js';
 import { registerCrossSessionTools } from './cross-session-tools.js';
 import type { ContextWindowTracker } from '../metrics/context-window-tracker.js';
 import type { ContextTrackerRegistry } from '../metrics/context-tracker.js';
@@ -455,6 +456,7 @@ export interface ToolRegistrationOptions {
   antiPatternDetector?: AntiPatternDetector;
   efficiencyScorer?: EfficiencyScorer;
   feedbackCollector?: FeedbackCollector;
+  skillOutcomeReporter?: SkillOutcomeReporter;
   onTaskBoundary?: (timestamp: number) => void;
   sessionStore?: SessionStore;
   weeklySummaryGenerator?: WeeklySummaryGenerator;
