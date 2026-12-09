@@ -48,6 +48,13 @@ describe('addWizardTier', () => {
     expect(twice.config.tiers).toEqual(once.config.tiers);
   });
 
+  it('refuses a tier that would become primary unless the user put it first', () => {
+    expect(() => addWizardTier({ mode: 'cloud' }, makeChoice())).toThrow(/primary tier/);
+
+    const first = addWizardTier({ mode: 'cloud' }, { ...makeChoice(), position: 'first' });
+    expect((first.config.tiers as { name: string }[]).map((t) => t.name)).toEqual(['team']);
+  });
+
   it('throws on a tier the config loader would reject, without returning a config', () => {
     expect(() =>
       addWizardTier(

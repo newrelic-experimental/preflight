@@ -4525,38 +4525,52 @@ describe('stdio integration', () => {
     );
 
     it('saves a Cursor report once, to the conversation whose hook carried it', async () => {
-      await withPendingEngine('cursor', async (client, hook, sessionFile) => {
-        hook({
-          hook_event_name: 'beforeShellExecution',
-          conversation_id: 'conv-silent',
-          command: 'ls',
-        });
-        hook({ hook_event_name: 'afterShellExecution', conversation_id: 'conv-silent' });
-        for (let attempt = 0; attempt < 2; attempt++) {
-          const result = await client.callTool({
-            name: 'nr_observe_report_tokens',
-            arguments: report,
+      await withPendingEngine(
+        'cursor',
+        async (client, hook, sessionFile) => {
+          hook({
+            hook_event_name: 'beforeShellExecution',
+            conversation_id: 'conv-silent',
+            command: 'x'.repeat(4000),
           });
           hook({
-            hook_event_name: 'afterMCPExecution',
-            conversation_id: 'conv-reported',
-            mcp_server_name: 'newrelic-preflight',
-            tool_name: 'nr_observe_report_tokens',
-            tool_input: JSON.stringify(report),
-            result_json: JSON.stringify(result),
+            hook_event_name: 'afterShellExecution',
+            conversation_id: 'conv-silent',
+            output: 'y'.repeat(2000),
           });
-        }
+          for (let attempt = 0; attempt < 2; attempt++) {
+            const result = await client.callTool({
+              name: 'nr_observe_report_tokens',
+              arguments: report,
+            });
+            hook({
+              hook_event_name: 'afterMCPExecution',
+              conversation_id: 'conv-reported',
+              mcp_server_name: 'newrelic-preflight',
+              tool_name: 'nr_observe_report_tokens',
+              tool_input: JSON.stringify(report),
+              result_json: JSON.stringify(result),
+            });
+          }
 
-        const reported = await sessionFile('conv-reported');
-        expect(reported?.tokensInput).toBe(1000);
-        expect(reported?.tokensOutput).toBe(200);
-        expect(reported?.tokensThinking).toBe(100);
-        expect(reported?.estimatedCostUsd).toBeGreaterThan(0);
-        const silent = await sessionFile('conv-silent');
-        expect(silent?.toolCallCount).toBe(1);
-        expect(silent?.tokensInput).toBe(0);
-        expect(silent?.estimatedCostUsd).toBeNull();
-      });
+          const reported = await sessionFile('conv-reported');
+          expect(reported?.tokensInput).toBe(1000);
+          expect(reported?.tokensOutput).toBe(200);
+          expect(reported?.tokensThinking).toBe(100);
+          expect(reported?.estimatedCostUsd).toBeGreaterThan(0);
+          const silent = await sessionFile('conv-silent');
+          expect(silent?.toolCallCount).toBe(1);
+          const exact = silent?.exactTotals as { costUsd: number } | undefined;
+          const estimate = silent?.byteEstimates as { costUsd: number } | undefined;
+          // 1000 input and 500 output tokens at Opus 4.7's $5 and $25 per million.
+          const opusUsd = 1000 * 5e-6 + 500 * 25e-6;
+          expect(exact?.costUsd).toBe(0);
+          expect(estimate?.costUsd).toBeCloseTo(opusUsd, 9);
+          expect(silent?.estimatedCostUsd).toBeCloseTo(opusUsd, 9);
+          expect(silent?.usageLedger).toMatchObject({ models: ['claude-opus-4-7'] });
+        },
+        { MCP_CLIENT: 'cursor', NEW_RELIC_AI_MODEL: 'claude-opus-4-7' },
+      );
     }, 30000);
 
     it('leaves the report to the hook and stays pending even when a breadcrumb is written', async () => {

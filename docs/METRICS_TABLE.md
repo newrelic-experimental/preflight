@@ -300,6 +300,30 @@ Emitted for each anti-pattern detected within a completed task.
 
 Source: `src/transport/nr-ingest.ts` — `antiPatternToNrEvent()`
 
+##### Anti-pattern reference
+
+Each `type` fires when a count reaches 3 within one task. The threshold is the same for all five types and is not configurable. The `suggestion` field is one generic sentence per type (`stuck_loop` varies it by command category), so use the guidance below to decide what to change.
+
+| `type`            | What triggers it                                                                                                                                                                                                                    | Fields to inspect         | What to change                                                                                                                                           |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `thrashing`       | After the agent edits a file, 3 or more failed test runs count against it, until a different file is edited. A passing test run resets that file's count.                                                                           | `file`, `iterations`      | The agent is guessing instead of diagnosing. Have it read the full failure output first, or give it the failing test and the expected behavior up front. |
+| `re_reading`      | The same file is read 3 or more times. Nothing resets the count within the task.                                                                                                                                                    | `file`, `read_count`      | Context may have been compacted and the agent lost the file. Split the task into smaller pieces, or put the key facts in `CLAUDE.md`.                    |
+| `stuck_loop`      | The exact same Bash command runs 3 or more times in a row. Other tool calls in between do not break the streak. A different Bash command does.                                                                                      | `command`, `repeat_count` | Re-running rarely changes the result. Read the output, or change the code or the request, before retrying.                                               |
+| `blind_editing`   | A file is edited or written 3 or more times with no successful test, build or lint run in between. Reading that file resets its count. A successful test, build or lint run resets the count for every file. A failed run does not. | `file`, `edit_count`      | Have the agent verify between edits, or add a "run tests after each change" rule to `CLAUDE.md`.                                                         |
+| `over_delegation` | 3 or more sub-agent calls in the task failed or were interrupted. Successful spawns do not count. This is the only type with no `file` or `command`.                                                                                | `agent_count`             | Find out why the first sub-agent failed (bad prompt, missing tool access, permissions) before spawning another.                                          |
+
+For `stuck_loop`, the `suggestion` text names the command category: test runner, build, git or network. Any other command gets a generic "try a different approach" sentence.
+
+`re_reading`, `stuck_loop` and `blind_editing` are counted per agent, so parallel sub-agents that each do something once do not add up to one pattern. `thrashing` and `over_delegation` are counted across the whole task.
+
+To see where patterns come from, group by task and file:
+
+```sql
+FROM AiAntiPattern SELECT count(*) FACET type, file SINCE 1 week ago
+```
+
+Each event carries `task_id`, and `session_id` when one is available, so you can pivot from a pattern to the task or session that produced it.
+
 #### `AiBudgetWarning`
 
 **What it is:** A record written when spend crosses 50%, 80% or 100% of a budget you configured. Use it to alert before you overspend, and to see which periods or teams run hot.

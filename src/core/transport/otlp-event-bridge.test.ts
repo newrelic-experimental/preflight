@@ -150,8 +150,42 @@ describe('OtlpEventBridge', () => {
     const firstCall = emitMock.mock.calls[0][0] as EmittedLogRecord;
     expect(firstCall.severityText).toBe('INFO');
     expect(firstCall.body).toBe('AiToolCall');
-    expect(firstCall.timestamp).toBe(1000);
+    expect(firstCall.timestamp).toBe(1_000_000);
     expect(firstCall.attributes).toMatchObject({ eventType: 'AiToolCall', timestamp: 1000 });
+  });
+
+  describe('log record timestamp unit', () => {
+    const NOW_MS = 1_796_000_000_123;
+
+    function makeAuditEvent(overrides: Partial<NrEventData> = {}): NrEventData {
+      return { eventType: 'AiAuditEvent', timestamp: Math.floor(NOW_MS / 1000), ...overrides };
+    }
+
+    function emitOne(event: NrEventData): EmittedLogRecord {
+      const bridge = new OtlpEventBridge({
+        endpoint: 'https://otlp.nr-data.net',
+        appName: 'test-app',
+      });
+      bridge.sendEvents([event]);
+      const providerInstance = (LoggerProvider as jest.Mock).mock.results[0]
+        .value as MockLoggerProviderInstance;
+      return providerInstance._emitMock.mock.calls[0][0] as EmittedLogRecord;
+    }
+
+    it('converts a seconds-valued timestamp to milliseconds', () => {
+      const record = emitOne(makeAuditEvent());
+      expect(record.timestamp).toBe(Math.floor(NOW_MS / 1000) * 1000);
+    });
+
+    it('passes a milliseconds-valued timestamp through unchanged', () => {
+      const record = emitOne(makeAuditEvent({ timestamp: NOW_MS }));
+      expect(record.timestamp).toBe(NOW_MS);
+    });
+
+    it('keeps the event attribute value as the event reported it', () => {
+      const record = emitOne(makeAuditEvent());
+      expect(record.attributes['timestamp']).toBe(Math.floor(NOW_MS / 1000));
+    });
   });
 
   // ---------------------------------------------------------------------------
