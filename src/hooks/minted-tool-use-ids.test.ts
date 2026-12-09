@@ -44,7 +44,7 @@ describe('a failure that follows a post of the same call', () => {
     expect(failure(100_500)).toBe(id);
   });
 
-  it('tells apart inputs that differ only past the part it hashes', () => {
+  it('tells apart long inputs that share the part it hashes but not their length', () => {
     const long = 'x'.repeat(70_000);
     mintToolUseId(buffer, 'Bash', 1_000);
     takeMintedToolUseId(buffer, 'Bash', 2_000, { failure: false, input: { command: long } });

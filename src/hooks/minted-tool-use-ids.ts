@@ -20,17 +20,19 @@ import { basename, dirname, join } from 'node:path';
  * - `<pre ms>.<tool key>.<id>.<late until ms>` is counted: a processor gave
  *   up waiting and recorded the pre as unpaired, and a late post can still
  *   amend that record until the time in the name.
- * - `<pre ms>.<tool key>.<id>.done.<post ms>.<input key>` is completed: a
- *   post took the id. The Copilot CLI fires
- *   `PostToolUseFailure` after `PostToolUse` for one call when another hook
- *   rewrites its result to failure, and neither carries a tool id. A failure
- *   with the same input takes the id again, so the call stays one record,
- *   within `FAILURE_AFTER_POST_MS` and until the session's next pre mints an
- *   id, which deletes every completed entry.
+ * - `<pre ms>.<tool key>.<id>.<done|failed>.<post ms>.<input key>` is
+ *   completed: a `PostToolUse` (`done`) or a `PostToolUseFailure` (`failed`)
+ *   took the id. The Copilot CLI fires `PostToolUseFailure` after
+ *   `PostToolUse` for one call when another hook rewrites its result to
+ *   failure, and neither carries a tool id. A failure with the same input
+ *   takes the id again, so the call stays one record, within
+ *   `FAILURE_AFTER_POST_MS` and until the session's next pre mints an id,
+ *   which deletes every completed entry.
  *
  * A post takes the oldest open entry of its tool, else the oldest counted one,
  * the same order in which HookEventProcessor pairs a post without an id. A
- * failure first takes a completed entry of its tool with its input.
+ * failure first takes a `done` entry of its tool with its input, and takes a
+ * `failed` one, a repeat of its own report, only when nothing else is left.
  */
 export const MINTED_IDS_DIR_PREFIX = 'minted-ids-';
 const MINTED_ID_PREFIX = 'minted-';
@@ -42,14 +44,20 @@ const OPEN_ENTRY_TTL_MS = 40 * 60_000;
 const MAX_LISTINGS = 5;
 // Hooks for one call run in order, each up to 30 seconds by default.
 export const FAILURE_AFTER_POST_MS = 2 * 60_000;
-const COMPLETED_MARK = 'done';
+// Which post completed an entry: a success can still be followed by a failure.
+const COMPLETED_BY = { post: 'done', failure: 'failed' } as const;
 // Enough of the input to tell two calls apart without hashing a whole file write.
 const MAX_INPUT_KEY_CHARS = 64 * 1024;
 
 type EntryState =
   | { readonly kind: 'open' }
   | { readonly kind: 'counted'; readonly lateUntil: number }
-  | { readonly kind: 'completed'; readonly completedAt: number; readonly inputKey: string };
+  | {
+      readonly kind: 'completed';
+      readonly by: keyof typeof COMPLETED_BY;
+      readonly completedAt: number;
+      readonly inputKey: string;
+    };
 
 interface Entry {
   readonly name: string;
@@ -98,9 +106,10 @@ function fnvKey(name: string): string {
 function parseState(rest: readonly string[]): EntryState | undefined {
   if (rest.length === 0) return { kind: 'open' };
   if (rest.length === 1) return { kind: 'counted', lateUntil: Number(rest[0]) };
-  const [, completedAt, inputKey] = rest;
+  const [mark, completedAt, inputKey] = rest;
   if (inputKey === undefined) return undefined;
-  return { kind: 'completed', completedAt: Number(completedAt), inputKey };
+  const by = mark === COMPLETED_BY.failure ? 'failure' : 'post';
+  return { kind: 'completed', by, completedAt: Number(completedAt), inputKey };
 }
 
 function parseEntry(name: string): Entry | undefined {
@@ -153,19 +162,26 @@ export function takeMintedToolUseId(
   const dir = mintedIdsDir(bufferPath);
   const key = toolKey(tool);
   const input = inputKey(post.input);
+  const mark = COMPLETED_BY[post.failure ? 'failure' : 'post'];
   // A counted entry drops its late window, which only an unpaired pre needs.
   const keep = (entry: Entry) => (path: string) =>
-    renameSync(path, join(dir, `${openName(entry)}.${COMPLETED_MARK}.${at}.${input}`));
+    renameSync(path, join(dir, `${openName(entry)}.${mark}.${at}.${input}`));
   for (let listing = 0; listing < MAX_LISTINGS; listing++) {
     const entries = listEntries(dir)?.filter((entry) => entry.key === key);
     if (entries === undefined) return undefined;
-    const followed = entries.filter(
-      (entry) => post.failure && entry.state.kind === 'completed' && entry.state.inputKey === input,
-    );
+    const followed = (by: keyof typeof COMPLETED_BY) =>
+      entries.filter(
+        (entry) =>
+          post.failure &&
+          entry.state.kind === 'completed' &&
+          entry.state.by === by &&
+          entry.state.inputKey === input,
+      );
     const open = entries.filter((entry) => entry.state.kind === 'open');
     const counted = entries.filter((entry) => entry.state.kind === 'counted');
     let contended = false;
-    for (const entry of [...followed, ...open, ...counted]) {
+    // A call no failure took yet comes first, so a repeated failure is the fallback.
+    for (const entry of [...followed('post'), ...open, ...counted, ...followed('failure')]) {
       const expired =
         entry.state.kind === 'open'
           ? at - entry.mintedAt > OPEN_ENTRY_TTL_MS

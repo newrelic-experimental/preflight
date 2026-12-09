@@ -4690,6 +4690,32 @@ describe('a Copilot CLI call reported without a tool id', () => {
     ]);
   });
 
+  it('fails both calls when two parallel calls with one input are both rewritten', () => {
+    pre('Bash');
+    pre('Bash');
+    post('Bash');
+    failure('Bash');
+    post('Bash');
+    failure('Bash');
+
+    expect(stored()).toEqual([
+      { tool: 'Bash', success: false, error: 'Bash was rewritten' },
+      { tool: 'Bash', success: false, error: 'Bash was rewritten' },
+    ]);
+  });
+
+  it('gives each of two parallel calls with one input its own failure', () => {
+    pre('Bash');
+    pre('Bash');
+    failure('Bash');
+    failure('Bash');
+
+    expect(stored()).toEqual([
+      { tool: 'Bash', success: false, error: 'Bash was rewritten' },
+      { tool: 'Bash', success: false, error: 'Bash was rewritten' },
+    ]);
+  });
+
   it('gives a genuine failure of a parallel call its own record', () => {
     pre('Bash', LS);
     pre('Bash', PWD);
