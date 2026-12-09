@@ -1,5 +1,5 @@
 import { describe, it, expect } from '@jest/globals';
-import { mergeTier } from './tier-merge.js';
+import { mergeTier, TierWouldBePrimaryError } from './tier-merge.js';
 
 function makeTier(overrides?: Record<string, unknown>): Record<string, unknown> {
   return {
@@ -68,7 +68,7 @@ describe('mergeTier', () => {
   it('keeps an existing tiers array as it is and adds only the new tier', () => {
     const mine = {
       name: 'mine',
-      destination: { type: 'local', path: '/tmp/x' },
+      destination: { type: 'nr', licenseKey: 'mine-key' },
       eventTypes: ['*'],
     };
     const { config } = mergeTier(makeConfig({ tiers: [mine] }), makeTier());
@@ -95,14 +95,90 @@ describe('mergeTier', () => {
     expect(mergeTier(makeConfig({ mode: 'cloud' }), makeTier()).config.mode).toBe('cloud');
   });
 
-  it('takes the new tier key when the config has no top-level key', () => {
-    const { config, tiers } = (() => {
-      const result = mergeTier({ mode: 'local', developer: 'dev' }, makeTier());
-      return { config: result.config, tiers: result.config.tiers };
-    })();
+  it.each([
+    ['no config', {}],
+    ['local mode', { mode: 'local' }],
+    ['cloud mode with no key', { mode: 'cloud' }],
+    [
+      'only a local tier',
+      {
+        mode: 'both',
+        tiers: [
+          { name: 'disk', destination: { type: 'local', path: '/tmp/x' }, eventTypes: ['*'] },
+        ],
+      },
+    ],
+  ])('refuses to make an nr tier primary on %s unless asked for first', (_label, config) => {
+    for (const position of [undefined, 'last'] as const) {
+      expect(() => mergeTier(config, makeTier(), { position })).toThrow(TierWouldBePrimaryError);
+    }
+    expect(() => mergeTier(config, makeTier(), { position: 'first' })).not.toThrow();
+  });
 
-    expect(tiers).toEqual([makeTier()]);
+  it('blames the tiers, not a missing key, when a top-level key sits beside local-only tiers', () => {
+    const config = {
+      mode: 'both',
+      licenseKey: 'own-key',
+      tiers: [{ name: 'disk', destination: { type: 'local', path: '/tmp/x' }, eventTypes: ['*'] }],
+    };
+
+    expect(() => mergeTier(config, makeTier())).toThrow('its tiers have no New Relic tier');
+    expect(() => mergeTier({ mode: 'local' }, makeTier())).toThrow(
+      'no New Relic account of its own',
+    );
+  });
+
+  it('adds a local tier to a config with no account of its own', () => {
+    const local = {
+      name: 'disk',
+      destination: { type: 'local', path: '/tmp/x' },
+      eventTypes: ['*'],
+    };
+
+    expect(mergeTier({ mode: 'local' }, local).config.tiers).toEqual([local]);
+  });
+
+  it('keeps an existing nr tier primary when the config has no top-level key', () => {
+    const team = {
+      name: 'team',
+      destination: { type: 'nr', licenseKey: 'team-key' },
+      eventTypes: ['*'],
+    };
+
+    const { config } = mergeTier({ mode: 'both', tiers: [team] }, makeTier());
+
+    expect(config.tiers).toEqual([team, makeTier()]);
+  });
+
+  it('says the tier is primary only when it was put first', () => {
+    const primaryNote = (notes: readonly string[]): boolean =>
+      notes.some((n) => n.includes('"nr-it" is now the primary tier'));
+
+    expect(primaryNote(mergeTier(makeConfig(), makeTier(), { position: 'first' }).notes)).toBe(
+      true,
+    );
+    expect(primaryNote(mergeTier(makeConfig(), makeTier()).notes)).toBe(false);
+    const local = makeTier({ destination: { type: 'local', path: '/tmp/x' } });
+    expect(primaryNote(mergeTier(makeConfig(), local, { position: 'first' }).notes)).toBe(false);
+  });
+
+  it('takes the new tier key when the tier is put first on a config with no top-level key', () => {
+    const { config } = mergeTier({ mode: 'local', developer: 'dev' }, makeTier(), {
+      position: 'first',
+    });
+
+    expect(config.tiers).toEqual([makeTier()]);
     expect(config.licenseKeyCommand).toEqual(['/usr/local/libexec/nr-preflight-key']);
+  });
+
+  it.each([
+    ['a bare program name', ['op', 'read']],
+    ['a relative path', ['./bin/key']],
+    ['an empty first element', ['']],
+  ])('rejects a licenseKeyCommand that starts with %s', (_label, licenseKeyCommand) => {
+    const tier = makeTier({ destination: { type: 'nr', licenseKeyCommand } });
+
+    expect(() => mergeTier(makeConfig(), tier)).toThrow('must be an absolute path');
   });
 
   it('moves a collectorHost written beside destination into the destination and leaves the top level alone', () => {
@@ -134,11 +210,11 @@ describe('mergeTier', () => {
   it('gives the top level the tier collectorHost only when the tier key becomes the top-level key', () => {
     const tier = makeTier({ collectorHost: 'staging' });
 
-    const taken = mergeTier({ mode: 'local', developer: 'dev' }, tier);
+    const taken = mergeTier({ mode: 'local', developer: 'dev' }, tier, { position: 'first' });
     expect(taken.config.collectorHost).toBe('staging');
     expect(taken.notes.join(' ')).toContain('top-level key');
 
-    const keptHost = mergeTier({ mode: 'local', collectorHost: 'eu' }, tier);
+    const keptHost = mergeTier({ mode: 'local', collectorHost: 'eu' }, tier, { position: 'first' });
     expect(keptHost.config.collectorHost).toBe('eu');
   });
 
