@@ -14,10 +14,10 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
-function makeRecord(tool = 'Read'): ToolCallRecord {
+function makeRecord(tool = 'Read', sessionId: string | null = 'session-1'): ToolCallRecord {
   return {
     id: `id-${Date.now()}`,
-    sessionId: 'session-1',
+    sessionId,
     toolName: tool,
     toolUseId: `use-${Date.now()}`,
     timestamp: Date.now(),
@@ -69,7 +69,7 @@ describe('HomelabForwarder SSRF protection', () => {
           serverUrl: 'http://192.168.1.100:7777',
           token: 't',
           developer: 'd',
-          sessionId: 's',
+          ownSessionId: () => 's',
         }),
     ).not.toThrow();
   });
@@ -81,7 +81,7 @@ describe('HomelabForwarder SSRF protection', () => {
           serverUrl: 'http://169.254.169.254:7777',
           token: 't',
           developer: 'd',
-          sessionId: 's',
+          ownSessionId: () => 's',
         }),
     ).toThrow(/cloud metadata service endpoint/);
   });
@@ -93,7 +93,7 @@ describe('HomelabForwarder SSRF protection', () => {
           serverUrl: 'ftp://192.168.1.100:7777',
           token: 't',
           developer: 'd',
-          sessionId: 's',
+          ownSessionId: () => 's',
         }),
     ).toThrow(/scheme "ftp:" is not allowed/);
   });
@@ -106,7 +106,7 @@ describe('HomelabForwarder', () => {
       serverUrl: url,
       token: 'test-token',
       developer: 'alice',
-      sessionId: 'session-1',
+      ownSessionId: () => 'session-1',
     });
 
     forwarder.enqueue(makeRecord('Read'));
@@ -127,29 +127,82 @@ describe('HomelabForwarder', () => {
     await new Promise<void>((res) => server.close(() => res()));
   });
 
-  it('drops oldest event when buffer overflows at 1000', () => {
+  const forward = async (
+    ownSessionId: () => string,
+    drive: (forwarder: HomelabForwarder) => void,
+  ): Promise<Record<string, string[]>> => {
+    const { server, url, requests } = await startMockServer(() => 204);
     const forwarder = new HomelabForwarder({
-      serverUrl: 'http://nowhere',
+      serverUrl: url,
       token: 't',
       developer: 'd',
-      sessionId: 's',
+      ownSessionId,
     });
-    for (let i = 0; i < 1001; i++) {
-      forwarder.enqueue({
-        id: `id-${i}`,
-        sessionId: 's',
-        toolName: `tool-${i}`,
-        toolUseId: `u-${i}`,
-        timestamp: i,
-        durationMs: 1,
-        success: true,
-      });
-    }
-    // Access internal buffer for test verification
-    const buf = (forwarder as unknown as { buffer: ToolCallRecord[] }).buffer;
-    expect(buf).toHaveLength(1000);
-    expect(buf[0].toolName).toBe('tool-1'); // tool-0 was dropped
-    expect(buf[999].toolName).toBe('tool-1000');
+    drive(forwarder);
+    await forwarder.stop();
+    await new Promise<void>((res) => server.close(() => res()));
+    return Object.fromEntries(
+      requests.map(({ body }) => {
+        const { sessionId, records } = body as { sessionId: string; records: ToolCallRecord[] };
+        return [sessionId, records.map((r) => r.toolName)];
+      }),
+    );
+  };
+
+  it('drops oldest event when buffer overflows at 1000', async () => {
+    const { 'session-1': tools } = await forward(
+      () => 's',
+      (forwarder) => {
+        for (let i = 0; i < 1001; i++) forwarder.enqueue(makeRecord(`tool-${i}`));
+      },
+    );
+    expect(tools).toHaveLength(1000);
+    expect(tools[0]).toBe('tool-1');
+    expect(tools[999]).toBe('tool-1000');
+  });
+
+  describe('the session a call is filed under', () => {
+    it('is the session the call names, whatever the engine owns', async () => {
+      const forwarded = await forward(
+        () => 'pending-1',
+        (forwarder) => {
+          forwarder.enqueue(makeRecord('Read', 'session-a'));
+          forwarder.enqueue(makeRecord('Edit', 'session-b'));
+          forwarder.enqueue(makeRecord('Bash', 'session-a'));
+        },
+      );
+
+      expect(forwarded).toEqual({ 'session-a': ['Read', 'Bash'], 'session-b': ['Edit'] });
+    });
+
+    it("is the engine's session when the call arrived, for a call that names none", async () => {
+      let own = 'session-a';
+      const forwarded = await forward(
+        () => own,
+        (forwarder) => {
+          forwarder.enqueue(makeRecord('Read', null));
+          own = 'session-b';
+          forwarder.enqueue(makeRecord('Edit', null));
+        },
+      );
+
+      expect(forwarded).toEqual({ 'session-a': ['Read'], 'session-b': ['Edit'] });
+    });
+
+    it.each(['pending-1', 'local-1'])(
+      'leaves out a call that names no session while the engine owns %s',
+      async (own) => {
+        const forwarded = await forward(
+          () => own,
+          (forwarder) => {
+            forwarder.enqueue(makeRecord('Read', null));
+            forwarder.enqueue(makeRecord('Edit', 'session-a'));
+          },
+        );
+
+        expect(forwarded).toEqual({ 'session-a': ['Edit'] });
+      },
+    );
   });
 
   it('does not post when buffer is empty', async () => {
@@ -158,7 +211,7 @@ describe('HomelabForwarder', () => {
       serverUrl: url,
       token: 't',
       developer: 'd',
-      sessionId: 's',
+      ownSessionId: () => 's',
     });
     await forwarder.stop();
     expect(requests).toHaveLength(0);
@@ -171,7 +224,7 @@ describe('HomelabForwarder', () => {
       serverUrl: url,
       token: 't',
       developer: 'd',
-      sessionId: 's',
+      ownSessionId: () => 's',
     });
     forwarder.enqueue(makeRecord());
     // flush() should not throw
@@ -186,7 +239,7 @@ describe('HomelabForwarder', () => {
       serverUrl: url,
       token: 't',
       developer: 'd',
-      sessionId: 's',
+      ownSessionId: () => 's',
     });
     forwarder.enqueue(makeRecord());
     await forwarder.stop();
@@ -210,7 +263,7 @@ describe('HomelabForwarder', () => {
       serverUrl: url,
       token: 't',
       developer: 'd',
-      sessionId: 's',
+      ownSessionId: () => 's',
     });
 
     forwarder.enqueue(makeRecord('Read'));
