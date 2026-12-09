@@ -38,7 +38,7 @@ function parseBoolEnv(value: string | undefined): boolean | undefined {
 }
 
 // CI vendors that don't set `CI` (or set it inconsistently).
-const CI_VENDOR_VARS = [
+export const CI_VENDOR_VARS = [
   'GITHUB_ACTIONS',
   'GITLAB_CI',
   'BUILDKITE',
