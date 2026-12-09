@@ -4882,9 +4882,10 @@ describe('AiWorkUnit', () => {
 
 describe('AiSkillRunSummary', () => {
   const run = CLOSED_RUN;
+  const outcome = { outcome: 'partial', outcomeSource: 'inferred' } as const;
 
   it('carries how the run went and none of its cost, tokens or duration', () => {
-    const event = skillRunSummaryToNrEvent(run, {
+    const event = skillRunSummaryToNrEvent(run, outcome, {
       developer: 'dev1',
       appName: 'my-app',
       sessionId: 'sess-1',
@@ -4903,6 +4904,8 @@ describe('AiSkillRunSummary', () => {
       error_count: 1,
       retry_alert_count: 2,
       anti_pattern_count: 3,
+      outcome: 'partial',
+      outcome_source: 'inferred',
       developer: 'dev1',
       app_name: 'my-app',
       platform: 'claude-code',
@@ -4913,7 +4916,7 @@ describe('AiSkillRunSummary', () => {
 
   it('joins the AiWorkUnit row of the same run on the skill attributes', () => {
     const attrs = { developer: 'dev1', appName: 'my-app', sessionId: 'sess-1' };
-    const summary = skillRunSummaryToNrEvent(run, attrs);
+    const summary = skillRunSummaryToNrEvent(run, outcome, attrs);
     const unit = workUnitToNrEvent(run, attrs);
 
     for (const key of ['skill_name', 'skill_source', 'skill_run_id', 'started_at', 'timestamp']) {
@@ -4923,7 +4926,7 @@ describe('AiSkillRunSummary', () => {
 
   it('routes a run with no session under the manager session, next to its AiWorkUnit', async () => {
     const manager = new NrIngestManager(makeIngestOptions({ sessionTraceId: 'trace-1' }));
-    manager.ingestSkillRunSummary({ ...run, sessionId: null, agentId: 'agent-9' });
+    manager.ingestSkillRunSummary({ ...run, sessionId: null, agentId: 'agent-9' }, outcome);
     manager.start();
     await manager.stop();
 

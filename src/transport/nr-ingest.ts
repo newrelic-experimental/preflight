@@ -26,6 +26,7 @@ import { isSyntheticSessionId, isUnscopedAggregatorSessionId } from '../hooks/se
 import { VERSION } from '../version.js';
 import type { SkillStamp, ToolCallRecord, SubagentTokenEvent } from '../storage/types.js';
 import type { ClosedSkillRun } from '../metrics/skill-run-ledger.js';
+import type { SkillRunOutcome } from '../metrics/skill-run-outcome.js';
 import type { ProxyToolCallRecord, ProxyRequestRecord } from '../proxy/types.js';
 import type { AiCodingTask } from '../metrics/task-detector.js';
 import type { OutcomeType } from '../metrics/cost-per-outcome.js';
@@ -1087,6 +1088,7 @@ export function workUnitToNrEvent(
  */
 export function skillRunSummaryToNrEvent(
   run: ClosedSkillRun,
+  outcome: SkillRunOutcome,
   attrs: {
     developer: string;
     appName: string;
@@ -1106,6 +1108,8 @@ export function skillRunSummaryToNrEvent(
     error_count: run.errorCount,
     retry_alert_count: run.retryAlertCount,
     anti_pattern_count: run.antiPatternCount,
+    outcome: outcome.outcome,
+    outcome_source: outcome.outcomeSource,
     developer: attrs.developer,
     app_name: attrs.appName,
     platform: run.platform ?? 'claude-code',
@@ -1832,8 +1836,8 @@ export class NrIngestManager {
     this.routeEvent(event);
   }
 
-  ingestSkillRunSummary(run: ClosedSkillRun): void {
-    const event = skillRunSummaryToNrEvent(run, {
+  ingestSkillRunSummary(run: ClosedSkillRun, outcome: SkillRunOutcome): void {
+    const event = skillRunSummaryToNrEvent(run, outcome, {
       developer: this.developer,
       appName: this.appName,
       sessionId: run.sessionId ?? this.sessionTraceId,
