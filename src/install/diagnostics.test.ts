@@ -220,19 +220,19 @@ describe('runDiagnostics', () => {
   });
 
   describe('Check: Usage reports', () => {
-    // CI turns usage reports off, so these run as if outside it.
-    const CI_KEYS = ['CI', 'GITHUB_ACTIONS'] as const;
-    const savedCi = Object.fromEntries(CI_KEYS.map((k) => [k, process.env[k]]));
+    // CI and DO_NOT_TRACK turn usage reports off, so these run as if outside them.
+    const OPT_OUT_KEYS = ['CI', 'GITHUB_ACTIONS', 'DO_NOT_TRACK'] as const;
+    const savedOptOut = Object.fromEntries(OPT_OUT_KEYS.map((k) => [k, process.env[k]]));
 
     beforeEach(() => {
-      for (const k of CI_KEYS) delete process.env[k];
+      for (const k of OPT_OUT_KEYS) delete process.env[k];
     });
 
     afterEach(() => {
       delete process.env.NEW_RELIC_AI_USAGE_REPORTS;
-      for (const k of CI_KEYS) {
-        if (savedCi[k] === undefined) delete process.env[k];
-        else process.env[k] = savedCi[k];
+      for (const k of OPT_OUT_KEYS) {
+        if (savedOptOut[k] === undefined) delete process.env[k];
+        else process.env[k] = savedOptOut[k];
       }
     });
 
