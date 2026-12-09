@@ -339,6 +339,16 @@ const WINDOWS_BINARY_SUFFIXES = ['.cmd', '.ps1', '.exe', ''];
 // for Nix/Homebrew installs where binaries live outside /usr/bin.
 // PATH is ':'-delimited on POSIX and ';'-delimited on Windows (whose
 // entries themselves contain drive-letter colons, e.g. "C:\foo").
+export function isExecutableFile(path: string): boolean {
+  try {
+    if (!statSync(path).isFile()) return false;
+    accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function resolveNamedBinaryOnPath(name: string): string | null {
   const delimiter = process.platform === 'win32' ? ';' : ':';
   const pathDirs = (process.env.PATH ?? '').split(delimiter).filter(Boolean);
@@ -346,14 +356,7 @@ export function resolveNamedBinaryOnPath(name: string): string | null {
   for (const dir of pathDirs) {
     for (const suffix of suffixes) {
       const candidate = join(dir, `${name}${suffix}`);
-      try {
-        if (statSync(candidate).isFile()) {
-          accessSync(candidate, constants.X_OK);
-          return candidate;
-        }
-      } catch {
-        continue;
-      }
+      if (isExecutableFile(candidate)) return candidate;
     }
   }
   return null;

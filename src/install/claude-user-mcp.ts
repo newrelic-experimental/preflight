@@ -1,10 +1,9 @@
-import { execFileSync } from 'node:child_process';
-import { accessSync, constants, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
+import { execCliBinary } from './exec-cli.js';
 import { MCP_SERVER_KEY } from './install-helper.js';
-import { resolveNamedBinaryOnPath } from './schedule.js';
+import { isExecutableFile, resolveNamedBinaryOnPath } from './schedule.js';
 
 // Claude Code treats ~/.mcp.json as a project file: it does not start a server listed
 // there until the user approves it in an interactive prompt, and a user who declined it
@@ -13,6 +12,7 @@ import { resolveNamedBinaryOnPath } from './schedule.js';
 // folder with no prompt, and still starts when the ~/.mcp.json entry was rejected.
 
 const CLI_TIMEOUT_MS = 30_000;
+const REMOVE_ARGS = ['mcp', 'remove', '--scope', 'user', MCP_SERVER_KEY] as const;
 
 export interface McpServerSpec {
   readonly command: string;
@@ -31,24 +31,12 @@ export interface ClaudeCliDeps {
   readonly run: (cliPath: string, args: readonly string[]) => void;
 }
 
-function isExecutableFile(path: string): boolean {
-  try {
-    if (!statSync(path).isFile()) return false;
-    accessSync(path, constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 function defaultDeps(): ClaudeCliDeps {
   return {
     home: homedir(),
     findOnPath: resolveNamedBinaryOnPath,
     isExecutable: isExecutableFile,
-    run: (cliPath, args) => {
-      execFileSync(cliPath, [...args], { stdio: 'pipe', timeout: CLI_TIMEOUT_MS });
-    },
+    run: (cliPath, args) => execCliBinary(cliPath, args, { timeoutMs: CLI_TIMEOUT_MS }),
   };
 }
 
@@ -106,7 +94,7 @@ export function registerClaudeUserMcp(
   const cliPath = findClaudeCli(deps);
   if (cliPath === null) return { status: 'cli-not-found' };
   try {
-    deps.run(cliPath, ['mcp', 'remove', '--scope', 'user', MCP_SERVER_KEY]);
+    deps.run(cliPath, REMOVE_ARGS);
   } catch {
     // Not registered yet: nothing to remove.
   }
@@ -132,7 +120,7 @@ export function removeClaudeUserMcp(deps: ClaudeCliDeps = defaultDeps()): boolea
   const cliPath = findClaudeCli(deps);
   if (cliPath === null) return false;
   try {
-    deps.run(cliPath, ['mcp', 'remove', '--scope', 'user', MCP_SERVER_KEY]);
+    deps.run(cliPath, REMOVE_ARGS);
     return true;
   } catch {
     return false;

@@ -41,6 +41,7 @@ import {
   removeClaudeUserMcp,
   serverSpecFromMcpConfig,
 } from './claude-user-mcp.js';
+import { execCliBinary } from './exec-cli.js';
 import { copilotSdkExtensionInstallPath } from '../hooks/copilot-sdk-extension-health.js';
 import { isWsl, resolveWindowsHome } from './platform.js';
 import { resolveInstallCredentials } from './credentials.js';
@@ -865,38 +866,8 @@ function handleInstall(options: {
 // Copilot install/uninstall handlers
 // ---------------------------------------------------------------------------
 
-// Node refuses to spawn a .cmd or .bat without a shell (CVE-2024-27980), and
-// npm installs the Copilot CLI as copilot.cmd on Windows, so that runs through
-// cmd.exe with every argument double-quoted. Inside quotes cmd.exe treats
-// & | < > ^ ( ) as text, but it still expands %VAR%, and a " or line break
-// ends the quote, so an argument holding any of those is refused. Every other
-// path gets an argv array and no shell.
-function execCopilotCli(cliPath: string, args: string[]): void {
-  if (!/\.(?:cmd|bat)$/i.test(cliPath)) {
-    execFileSync(cliPath, args, { stdio: 'pipe' });
-    return;
-  }
-  const quoted = [cliPath, ...args].map((arg) => {
-    if (/["%\r\n]/.test(arg)) {
-      throw new Error(
-        `an argument to ${cliPath} holds a ", %, or line break that cmd.exe cannot quote`,
-      );
-    }
-    // Double trailing backslashes so the closing quote is not escaped. Scanned
-    // by hand: a backslash-run regex anchored at the end is quadratic.
-    let end = arg.length;
-    while (end > 0 && arg[end - 1] === '\\') end--;
-    return `"${arg}${arg.slice(end)}"`;
-  });
-  // execFileSync hands its options to spawnSync, which honors this flag,
-  // though execFileSync's type leaves it out.
-  const options = { stdio: 'pipe' as const, windowsVerbatimArguments: true };
-  const command = `"${quoted.join(' ')}"`;
-  execFileSync(process.env.ComSpec ?? 'cmd.exe', ['/d', '/v:off', '/s', '/c', command], options);
-}
-
 // Idempotent: always remove-then-add rather than parsing `copilot mcp list`
-// output (undocumented/unstable format risk). Goes through execCopilotCli, so
+// output (undocumented/unstable format risk). Goes through execCliBinary, so
 // a license key containing shell metacharacters is never interpreted by a
 // shell.
 //
@@ -914,7 +885,7 @@ function registerCopilotMcpServer(
   accountId?: string,
 ): void {
   try {
-    execCopilotCli(copilotCliPath, ['mcp', 'remove', 'preflight']);
+    execCliBinary(copilotCliPath, ['mcp', 'remove', 'preflight']);
   } catch {
     /* not previously registered — fine */
   }
@@ -933,7 +904,7 @@ function registerCopilotMcpServer(
     target,
     ...targetArgs,
   ];
-  execCopilotCli(copilotCliPath, args);
+  execCliBinary(copilotCliPath, args);
 }
 
 function handleKiroInstall(): void {
@@ -1217,7 +1188,7 @@ async function handleCopilotUninstall(options: {
 
   if (copilotCliPath) {
     try {
-      execCopilotCli(copilotCliPath, ['mcp', 'remove', 'preflight']);
+      execCliBinary(copilotCliPath, ['mcp', 'remove', 'preflight']);
       print('✓ Removed preflight from `copilot mcp list`');
       anyRemoved = true;
     } catch (err) {
@@ -1556,6 +1527,10 @@ async function handleUninstall(options: {
       hadConfigFiles = true;
     }
   }
+  const touchesUserScopeMcp = !options.project && !options.windowsCc;
+  if (touchesUserScopeMcp && hadConfigFiles) {
+    changeSummary.push('  • Remove the user-scope MCP server registration, if there is one');
+  }
   const scheduleStatus = getScheduleStatus();
   const daemonStatus = getDashboardDaemonStatus();
   if (scheduleStatus.installed) {
@@ -1592,7 +1567,7 @@ async function handleUninstall(options: {
   }
   // Best effort: the install registers the server at user scope too. Silent when there is
   // no Claude Code CLI or no such registration.
-  if (!options.project && !options.windowsCc && removeClaudeUserMcp()) {
+  if (touchesUserScopeMcp && removeClaudeUserMcp()) {
     print('✓ Removed the user-scope MCP server registration');
   }
 

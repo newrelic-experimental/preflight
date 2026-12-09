@@ -743,6 +743,22 @@ describe('user-scope MCP registration', () => {
       await runInstallCli(['uninstall', '--project', '--yes']);
       expect(mockedClaudeUserMcp.removeClaudeUserMcp).not.toHaveBeenCalled();
     });
+
+    it('lists the user-scope removal in the confirmation summary when an MCP config exists', async () => {
+      const mockedFs = fsMod as unknown as { existsSync: jest.Mock };
+      mockedFs.existsSync.mockImplementation((p: unknown) => String(p).endsWith('.mcp.json'));
+      try {
+        await runInstallCli(['uninstall', '--yes']);
+      } finally {
+        mockedFs.existsSync.mockImplementation(() => false);
+      }
+      expect(output()).toContain('Remove the user-scope MCP server registration');
+    });
+
+    it('does not list the user-scope removal when there is no MCP config', async () => {
+      await runInstallCli(['uninstall', '--yes']);
+      expect(output()).not.toContain('Remove the user-scope MCP server registration');
+    });
   });
 });
 
