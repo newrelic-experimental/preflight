@@ -656,15 +656,24 @@ Source: `src/metrics/skill-run-ledger.ts` and `src/transport/nr-ingest.ts`, `wor
 
 #### `AiSkillRunSummary`
 
-**What it is:** One record for each skill run once it ends, with how the run went: how many of its calls failed, how many retry alerts it raised and how many anti-patterns it hit. Use it to see which skills run clean and which fail or loop. It carries no cost, tokens or duration. Those are on the run's `AiWorkUnit` row, and `skill_run_id` joins the two.
+**What it is:** One record for each skill run once it ends, with how the run went: how many of its calls failed, how many retry alerts it raised and how many anti-patterns it hit, plus an inferred `outcome`. Use it to see which skills run clean and which fail or loop. It carries no cost, tokens or duration. Those are on the run's `AiWorkUnit` row, and `skill_run_id` joins the two.
 
-It is emitted at the same moment as the run's `AiWorkUnit` row, for the same runs, so it has the same timing and the same gaps as `AiWorkUnit`. A text-only `/<skill>` run has a row with zero counts. A run that an idle gap closes has one. A run is sent once. The row is not cost-bearing, so companion mode does not tag it.
+It is sent for the same runs as the run's `AiWorkUnit` row, with the same gaps, but it can come later. Preflight waits to see whether the same agent runs the same skill again, and sends the row when that agent opens a skill, makes a call outside one, or stops, when the session ends, or after 10 minutes. A text-only `/<skill>` run has a row with zero counts. A run that an idle gap closes has one. A run is sent once. The row is not cost-bearing, so companion mode does not tag it.
 
 The counts cover the run's own calls, which are the calls stamped with its `skill_run_id` that were recorded before the row was sent. A call recorded after that is on `AiToolCall` and `AiTurnCost` only, as for `AiWorkUnit`:
 
 - `error_count` counts the calls recorded as unsuccessful, including calls the user denied or interrupted, the same way the session's error count does. It follows a call whose outcome changes after it was recorded, such as an orphan whose late result shows it succeeded.
 - `retry_alert_count` counts the retry or thrash alerts raised by a call in the run. Each alert is also an `AiRetryAlert` row.
 - `anti_pattern_count` counts the anti-patterns found by running the anti-pattern detector over the run's calls alone, up to its first 500 calls. It can differ from the `AiAntiPattern` rows of the task the run sits in, since a task and a run close at different times and cover different calls. A run that a subagent opens counts only the subagent's calls.
+
+`outcome` is a heuristic over the counts above and over whether the same skill ran again straight after the run. It cannot see whether the work was right, so a run can be `succeeded` and still wrong, and a run that did its job after some failed calls reads as worse than it was. Rules, first match wins:
+
+- `unknown`: the run made no calls and the skill did not run again.
+- `failed`: half or more of its calls failed.
+- `partial`: a fifth or more of its calls failed, it raised a retry or thrash alert, it hit an anti-pattern, or the same agent opened the same skill as its next skill. A run with no calls that was rerun is also `partial`.
+- `succeeded`: none of the above, so one failed call among ten or more still counts as clean.
+
+A subagent's run is compared only with that subagent's next skill, and a main-agent run only with the main agent's.
 
 | Field                 | Type   | Description                                                                                             |
 | --------------------- | ------ | ------------------------------------------------------------------------------------------------------- |
@@ -680,6 +689,8 @@ The counts cover the run's own calls, which are the calls stamped with its `skil
 | `error_count`         | number | Of those, the calls that failed                                                                         |
 | `retry_alert_count`   | number | Retry or thrash alerts raised by a call in the run                                                      |
 | `anti_pattern_count`  | number | Anti-patterns found in the run's own calls                                                              |
+| `outcome`             | string | `succeeded`, `partial`, `failed` or `unknown`; see the rules below                                      |
+| `outcome_source`      | string | Always `inferred` today: Preflight's reading of the run, not a verdict from its author                  |
 | `session_id`          | string | Session the run belongs to; falls back to the engine's session when the run has none                    |
 | `agent_id`            | string | Subagent that opened the run; absent when the main agent did                                            |
 | `parent_session_id`   | string | Equals `session_id` when set, since a subagent shares its parent's session; absent for a main-agent run |
@@ -690,7 +701,7 @@ The counts cover the run's own calls, which are the calls stamped with its `skil
 | `project_id`          | string | Project identifier (if configured)                                                                      |
 | `org_id`              | string | Organization identifier (if configured)                                                                 |
 
-How each skill goes: `FROM AiSkillRunSummary SELECT count(*) AS runs, percentage(count(*), WHERE error_count > 0) AS 'runs with a failed call', percentage(count(*), WHERE retry_alert_count > 0 OR anti_pattern_count > 0) AS 'runs with retries or anti-patterns', average(tool_call_count) FACET skill_name SINCE 30 days ago`. What each skill costs: `FROM AiWorkUnit SELECT average(cost_usd), percentile(duration_ms, 50, 90) FACET skill_name SINCE 30 days ago`. Join the two on `skill_run_id` to put cost beside failures for the same run.
+How each skill goes: `FROM AiSkillRunSummary SELECT count(*) AS runs, percentage(count(*), WHERE error_count > 0) AS 'runs with a failed call', percentage(count(*), WHERE retry_alert_count > 0 OR anti_pattern_count > 0) AS 'runs with retries or anti-patterns', percentage(count(*), WHERE outcome = 'succeeded') AS 'inferred successes', average(tool_call_count) FACET skill_name SINCE 30 days ago`. What each skill costs: `FROM AiWorkUnit SELECT average(cost_usd), percentile(duration_ms, 50, 90) FACET skill_name SINCE 30 days ago`. Join the two on `skill_run_id` to put cost beside failures for the same run.
 
 Source: `src/metrics/skill-run-ledger.ts` and `src/transport/nr-ingest.ts`, `skillRunSummaryToNrEvent()` and `ingestSkillRunSummary()`
 
