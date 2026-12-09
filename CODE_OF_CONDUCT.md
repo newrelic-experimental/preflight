@@ -1,5 +1,5 @@
-### Hello! We're glad you've joined us. 
+### Hello! We're glad you've joined us.
 
-We believe participation in our community should be a harassment free experience for everyone. 
+We believe participation in our community should be a harassment free experience for everyone.
 
-Learn more about our guidelines and principles by reading our [Code of Conduct](https://docs.newrelic.com/docs/licenses/open-source/code-of-conduct/) on our Open Source Website. 
+Learn more about our guidelines and principles by reading our [Code of Conduct](https://docs.newrelic.com/docs/licenses/open-source/code-of-conduct/) on our Open Source Website.
