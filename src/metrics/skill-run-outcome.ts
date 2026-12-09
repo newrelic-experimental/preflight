@@ -19,7 +19,7 @@ export const PARTIAL_ERROR_RATE = 0.2;
  * Reads how a run went from what Preflight already measured about it. It is a
  * heuristic, not the author's verdict:
  *
- * - `unknown`: the run made no calls and nothing followed it, so there is no evidence.
+ * - `unknown`: the run made no calls and the skill did not run again, so there is no evidence.
  * - `failed`: half or more of its calls failed.
  * - `partial`: a fifth or more of its calls failed, it raised a retry or thrash
  *   alert, it hit an anti-pattern, or the same skill ran again straight after it.

@@ -170,6 +170,8 @@ export class SkillRunLedger {
     for (const run of this.openRuns(sessionId ?? null)) {
       if (run.base.agentId === undefined) {
         run.totals.endedAt = Math.max(run.totals.endedAt, timestamp);
+        // The turn is over, so the same skill in a later prompt is new work, not a rerun.
+        run.nextSkill ??= '';
       }
     }
     for (const run of this.runs.values()) {

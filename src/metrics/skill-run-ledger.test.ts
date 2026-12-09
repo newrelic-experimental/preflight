@@ -608,6 +608,17 @@ describe('SkillRunLedger inferred outcome', () => {
     expect(outcomeOf('run-1')).toBe('succeeded');
   });
 
+  it('does not read the same skill in a later prompt as a rerun once the agent stopped', () => {
+    const { ledger, outcomeOf } = makeSummaryLedger();
+    const first = makeStamp('run-1');
+    cleanRun(ledger, first);
+    ledger.recordStop(SESSION, 4_000);
+    ledger.recordPrompt(SESSION, 5_000);
+    ledger.recordRunOpened(NEXT, { sessionId: SESSION, timestamp: 5_000 });
+    ledger.flush();
+    expect(outcomeOf('run-1')).toBe('succeeded');
+  });
+
   it('labels a run failed when half its calls failed', () => {
     const { ledger, outcomeOf } = makeSummaryLedger();
     const stamp = makeStamp('run-1');
