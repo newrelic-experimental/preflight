@@ -112,7 +112,11 @@ import { RecommendationEngine } from './metrics/recommendation-engine.js';
 import { RetryDetector } from './metrics/retry-detector.js';
 import { SessionTracker } from './metrics/session-tracker.js';
 import { SkillActivationTracker } from './metrics/skill-activation-tracker.js';
-import { createSkillRunEmitter, createWorkUnitEmitter } from './metrics/skill-run-emitter.js';
+import {
+  createSkillRunEmitter,
+  createSkillRunSummaryEmitter,
+  createWorkUnitEmitter,
+} from './metrics/skill-run-emitter.js';
 import { SkillRunLedger } from './metrics/skill-run-ledger.js';
 import { TaskCompletionTracker } from './metrics/task-completion-tracker.js';
 import { TaskDetector, type AiCodingTask } from './metrics/task-detector.js';
@@ -1444,7 +1448,10 @@ async function main(): Promise<void> {
       getOwnSessionId: () => sessionTraceId,
       getSink: () => capturedNrIngest,
     };
-    const skillRunLedger = new SkillRunLedger(createWorkUnitEmitter(skillRunEmitterOptions));
+    const skillRunLedger = new SkillRunLedger(
+      createWorkUnitEmitter(skillRunEmitterOptions),
+      createSkillRunSummaryEmitter(skillRunEmitterOptions),
+    );
     flushSkillRuns = () => skillRunLedger.flush();
     const emitSkillRunOpened = createSkillRunEmitter(skillRunEmitterOptions);
     const skillActivationTracker = new SkillActivationTracker({
