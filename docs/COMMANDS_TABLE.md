@@ -915,6 +915,63 @@ Source: `src/tools/cross-session-tools.ts`, `src/metrics/personal-coach.ts`
 
 ---
 
+### `nr_observe_get_agent_team_cost`
+
+What each Claude Code agent team run cost. In split-pane mode (`--teammate-mode tmux`) every teammate is its own session; this tool adds the teammate sessions that share a team to the lead session that started them.
+
+**Parameters:**
+
+| Parameter | Type   | Default | Description                                               |
+| --------- | ------ | ------- | --------------------------------------------------------- |
+| `since`   | string | —       | ISO date to filter sessions from (e.g., `"2026-04-01"`)   |
+| `limit`   | number | 20      | Maximum teams to return, highest cost first (maximum 500) |
+
+**Returns:**
+
+```json
+{
+  "teams": [
+    {
+      "team_name": "session-1a2b3c4d",
+      "lead_session_id": "1a2b3c4d-0000-4000-8000-000000000000",
+      "teammate_count": 2,
+      "total_cost_usd": 3.4,
+      "unpriced_sessions": 0,
+      "total_tool_calls": 210,
+      "members": [
+        {
+          "session_id": "1a2b3c4d-0000-4000-8000-000000000000",
+          "role": "lead",
+          "teammate_name": null,
+          "estimated_cost_usd": 1.2,
+          "tool_calls": 60,
+          "duration_ms": 900000
+        },
+        {
+          "session_id": "9f8e7d6c-0000-4000-8000-000000000000",
+          "role": "teammate",
+          "teammate_name": "researcher",
+          "estimated_cost_usd": 1.1,
+          "tool_calls": 70,
+          "duration_ms": 800000
+        }
+      ]
+    }
+  ],
+  "count": 1
+}
+```
+
+**Data source:** `SessionStore`
+
+**How it works:** Teammate sessions record a `teamName` of `session-<first 8 characters of the lead's session id>`. Sessions are grouped by that name and the lead is the session whose id starts with the same 8 characters. Only teams with at least one teammate session appear. `lead_session_id` is `null` and the lead's cost is missing from the total when the lead session falls outside the `since` window or was never recorded. A session with no price reports `estimated_cost_usd: null`; `total_cost_usd` sums the priced members only, and `unpriced_sessions` counts the rest, so a total of 0 with unpriced sessions means unknown, not free. A `limit` that is not a number falls back to 20. In-process teammates share the lead's session, so their cost is already in the lead's figure.
+
+**Requires:** `SessionStore`
+
+Source: `src/tools/cross-session-tools.ts`, `src/metrics/agent-team-cost.ts`
+
+---
+
 ### `nr_observe_get_platform_comparison`
 
 Side-by-side comparison of AI coding platforms on a given metric.

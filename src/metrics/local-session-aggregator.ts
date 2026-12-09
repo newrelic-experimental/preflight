@@ -30,8 +30,23 @@ import { SESSION_ID_RE } from '../hooks/self-report.js';
 import { isSyntheticSessionId } from '../hooks/synthetic-session-id.js';
 import { commitUrlFromRemote, repoNameFromRemote } from '../lib/git-remote.js';
 import { amendRecord, type ReplayTimelineEntry, type ToolCallRecord } from '../storage/types.js';
-import { costFieldsOfLedger, hasRecordedUsage } from '../storage/session-store.js';
-import { UsageLedger, dayOf, tokenCount } from './usage-ledger.js';
+import {
+  costFieldsOfLedger,
+  hasRecordedUsage,
+  usageLedgerOf,
+  type FullSessionSummary,
+  type SessionStore,
+} from '../storage/session-store.js';
+import type { CostTracker } from './cost-tracker.js';
+import {
+  UsageLedger,
+  ZERO_TOTALS,
+  dayOf,
+  estimatedUsage,
+  isZeroTotals,
+  subtractTotals,
+  tokenCount,
+} from './usage-ledger.js';
 import type { PricingMark } from './usage-ledger.js';
 import type { ModelBreakdownEntry } from './model-usage-tracker.js';
 import { parsePrRepo } from './pr-ref.js';
@@ -70,6 +85,27 @@ export interface ModelBreakdownTally {
   thinking: number;
 }
 
+/**
+ * Platforms whose hooks never name a session the engine can resolve, so no
+ * engine estimates their conversations: only this rollup can.
+ */
+const ESTIMATED_PLATFORMS: ReadonlySet<string> = new Set(['cursor', 'windsurf']);
+
+/** How the rollup prices and gates a byte-size estimate. */
+export interface ByteEstimator {
+  /** Prices one estimated call. */
+  price(usage: TokenUsage): { readonly model: string; readonly costUsd: number };
+  /** Whether the saved session already holds exact usage. */
+  hasExactUsageOnFile(sessionId: string): boolean;
+}
+
+/**
+ * Whether a session's tool calls are still estimated: `unread` until the
+ * saved session is checked, then `open` until exact usage arrives, then
+ * `closed` for good, as the engine stops at its first report.
+ */
+type EstimateGate = 'unread' | 'open' | 'closed';
+
 export interface LocalSessionRollup {
   sessionId: string;
   startTime: number;
@@ -107,6 +143,7 @@ export interface LocalSessionRollup {
   unsaved: boolean;
   models: Set<string>;
   successCount: number;
+  estimates: EstimateGate;
 }
 
 /**
@@ -189,6 +226,9 @@ export class LocalSessionAggregator {
   private anonymousUsageSeq = 0;
   /** Unique per process, so the ids it gives usages without one never collide across restarts. */
   private readonly instanceId = randomUUID().slice(0, 8);
+  private estimateSeq = 0;
+
+  constructor(private readonly estimator?: ByteEstimator) {}
 
   private static isReal(sessionId: string | null | undefined): sessionId is string {
     if (typeof sessionId !== 'string' || !SESSION_ID_RE.test(sessionId)) return false;
@@ -218,6 +258,7 @@ export class LocalSessionAggregator {
         unsaved: true,
         models: new Set(),
         successCount: 0,
+        estimates: 'unread',
       };
       this.sessions.set(sessionId, rollup);
     }
@@ -252,10 +293,18 @@ export class LocalSessionAggregator {
     return this.sessions.get(sessionId)?.unsaved === true;
   }
 
-  /** Records that the store wrote this session's file with what the rollup holds now. */
+  /**
+   * Records that the store wrote this session's file with what the rollup
+   * holds now. A rollup still estimating reads the saved session again, so a
+   * report another process saved ends its estimates here.
+   */
   markSaved(sessionId: string): void {
     const rollup = this.sessions.get(sessionId);
-    if (rollup) rollup.unsaved = false;
+    if (!rollup) return;
+    rollup.unsaved = false;
+    if (rollup.estimates === 'open' && this.estimator?.hasExactUsageOnFile(sessionId)) {
+      rollup.estimates = 'closed';
+    }
   }
 
   amendToolCall(record: ToolCallRecord): void {
@@ -299,6 +348,8 @@ export class LocalSessionAggregator {
     mcpPrRepo?: unknown;
     runInBackground?: unknown;
     toolUseId?: unknown;
+    inputSizeBytes?: number;
+    outputSizeBytes?: number;
   }): void {
     if (!LocalSessionAggregator.isReal(record.sessionId)) return;
     const timestamp = record.timestamp ?? Date.now();
@@ -315,6 +366,7 @@ export class LocalSessionAggregator {
     ) {
       rollup.platform = record.platform;
     }
+    this.recordEstimate(rollup, record, timestamp);
     // A `git -C <path>` / `cd <path> && git` command works on a repo that the
     // cwd never names, so without this the repo would be invisible to commit
     // hydration — the whole point of driving other repos from one workspace.
@@ -441,21 +493,15 @@ export class LocalSessionAggregator {
         cacheSavingsUsd = priced?.cacheSavingsUsd ?? cacheSavingsUsd * share;
       }
     }
-    let pricing: PricingMark | undefined;
-    if (usage.model && tokenCount(tokens) > 0) {
-      const resolution = resolvePricingDetail(usage.model);
-      if (resolution.kind === 'unpriced') pricing = { kind: 'unpriced' };
-      else if (resolution.source === 'estimated') {
-        pricing = { estimatedFrom: resolution.estimatedFrom };
-      }
-    }
+    const pricing = usage.model && tokenCount(tokens) > 0 ? pricingOf(usage.model) : undefined;
     // The same late-arrival rule as CostTracker, so both writers' copies of
     // a call agree on its day.
     const day = dayOf(timestamp, Date.now());
     const recorded = rollup.ledger.insert({
       id,
       provisional: false,
-      replaces: usage.agentId === undefined,
+      // A self-report covers one response, so as in CostTracker it retires no estimate.
+      replaces: usage.agentId === undefined && usage.selfReported !== true,
       ts: timestamp,
       day,
       model,
@@ -472,6 +518,7 @@ export class LocalSessionAggregator {
       ...(usage.workflowRunId && day !== null && { workflowRunId: usage.workflowRunId }),
       ...(pricing && { pricing }),
     });
+    if (recorded) rollup.estimates = 'closed';
     if (recorded && usage.selfReported) rollup.selfReportCount += 1;
     if (!recorded || !usage.model) return;
     rollup.models.add(usage.model);
@@ -492,6 +539,45 @@ export class LocalSessionAggregator {
     entry.cacheCreation += tokens.cacheCreationTokens;
     entry.thinking += tokens.thinkingTokens;
     rollup.modelBreakdown.set(usage.model, entry);
+  }
+
+  /**
+   * Estimates a Cursor or Windsurf call from its payload sizes, as the engine
+   * does for its own session before its first report. The estimate is
+   * provisional in the ledger, so any writer's replaying report retires it.
+   */
+  private recordEstimate(
+    rollup: LocalSessionRollup,
+    record: { inputSizeBytes?: number; outputSizeBytes?: number },
+    timestamp: number,
+  ): void {
+    const inputChars = record.inputSizeBytes ?? 0;
+    const outputChars = record.outputSizeBytes ?? 0;
+    if (!this.estimator || inputChars + outputChars <= 0) return;
+    if (!ESTIMATED_PLATFORMS.has(rollup.platform ?? '')) return;
+    if (rollup.estimates === 'unread') {
+      rollup.estimates = this.estimator.hasExactUsageOnFile(rollup.sessionId) ? 'closed' : 'open';
+    }
+    if (rollup.estimates === 'closed') return;
+    const usage = estimatedUsage(inputChars, outputChars);
+    const { model, costUsd } = this.estimator.price(usage);
+    const pricing = pricingOf(model);
+    rollup.ledger.insert({
+      id: `est:aggregator:${this.instanceId}:${++this.estimateSeq}`,
+      provisional: true,
+      replaces: false,
+      ts: timestamp,
+      day: dayOf(timestamp, Date.now()),
+      model,
+      inputTokens: usage.inputTokens,
+      outputTokens: usage.outputTokens,
+      thinkingTokens: 0,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0,
+      costUsd,
+      cacheSavingsUsd: 0,
+      ...(pricing && { pricing }),
+    });
   }
 
   /** Distinct working directories seen across all sessions. */
@@ -628,6 +714,47 @@ export class LocalSessionAggregator {
     }
     return out;
   }
+}
+
+function pricingOf(model: string): PricingMark | undefined {
+  const resolution = resolvePricingDetail(model);
+  if (resolution.kind === 'unpriced') return { kind: 'unpriced' };
+  return resolution.source === 'estimated'
+    ? { estimatedFrom: resolution.estimatedFrom }
+    : undefined;
+}
+
+/**
+ * Prices estimates at `model` and gates them on the session saved in `store`.
+ * A store it cannot read counts as holding no report: the next save reads it
+ * again, and a replaying report retires what was estimated in between.
+ */
+export function sessionByteEstimator(
+  store: Pick<SessionStore, 'loadSession'>,
+  costTracker: Pick<CostTracker, 'priceUsage'>,
+  model: string,
+): ByteEstimator {
+  return {
+    price: (usage) => ({ model, costUsd: costTracker.priceUsage(usage, model).totalUsd }),
+    hasExactUsageOnFile: (sessionId) => {
+      try {
+        const saved = store.loadSession(sessionId);
+        return saved !== null && holdsExactUsage(saved);
+      } catch {
+        return false;
+      }
+    },
+  };
+}
+
+/**
+ * Whether a saved session holds exact usage, which ends its estimates. An
+ * older build saves days and runs booked at $0 with no usage behind them, so
+ * those keys are dropped before the check.
+ */
+function holdsExactUsage(saved: FullSessionSummary): boolean {
+  const { entries, base } = usageLedgerOf(saved);
+  return !isZeroTotals(subtractTotals(base, ZERO_TOTALS)) || entries.some((e) => !e.provisional);
 }
 
 function taskCountOf(tasks: TaskDetector): number {

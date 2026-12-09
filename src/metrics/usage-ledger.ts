@@ -274,6 +274,20 @@ export function copilotAppRangeUsage(from: CopilotAppCounters, to: CopilotAppCou
   };
 }
 
+/** A byte-size estimate of a tool call's usage: about 4 characters per token. */
+export function estimatedUsage(inputChars: number, outputChars: number): TokenUsage {
+  const inputTokens = Math.round(inputChars / 4);
+  const outputTokens = Math.round(outputChars / 4);
+  return {
+    inputTokens,
+    outputTokens,
+    thinkingTokens: 0,
+    cacheReadTokens: 0,
+    cacheCreationTokens: 0,
+    totalTokens: inputTokens + outputTokens,
+  };
+}
+
 /** All the tokens a usage counts. */
 export function tokenCount(u: TokenUsage): number {
   return (

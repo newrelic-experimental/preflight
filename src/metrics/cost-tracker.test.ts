@@ -8,7 +8,7 @@ import { SessionTracker } from './session-tracker.js';
 import { buildCostTrackerSeed } from './cost-tracker-seed.js';
 import { buildSessionSummary, type FullSessionSummary } from '../storage/session-store.js';
 import { MetricAggregator } from '../core/index.js';
-import { decodeUsageLedger } from './usage-ledger.js';
+import { ZERO_TOTALS, decodeUsageLedger } from './usage-ledger.js';
 import type { ToolCallRecord } from '../storage/types.js';
 
 let stderrSpy: ReturnType<typeof jest.spyOn>;
@@ -1724,6 +1724,14 @@ describe('seedFromPersisted()', () => {
 
     tracker.seedFromPersisted(makeSeed({ totalCostUsd: 1, parentCostUsd: 1, dayCostUsd: 1 }));
     expect(tracker.getLastMutationMsForDay(localDateKey())).not.toBeNull();
+  });
+
+  it('knows the cost of a workflow run the checkpoint booked at $0', () => {
+    const tracker = new CostTracker();
+    const base = { ...ZERO_TOTALS, costByWorkflowRunId: { runX: { [localDateKey()]: 0 } } };
+    tracker.seedFromPersisted(makeSeed({ ledger: { entries: [], base } }));
+    expect(tracker.hasCostForWorkflowRun('runX')).toBe(true);
+    expect(tracker.getCostForWorkflowRun('runX')).toBe(0);
   });
 
   it('restores a fresh tracker from a persisted checkpoint at realistic multi-day scale', () => {

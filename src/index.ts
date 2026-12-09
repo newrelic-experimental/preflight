@@ -98,6 +98,7 @@ import {
   LocalSessionAggregator,
   RepoNameResolver,
   resolveAuthorEmail,
+  sessionByteEstimator,
 } from './metrics/local-session-aggregator.js';
 import { ModelUsageTracker } from './metrics/model-usage-tracker.js';
 import { PersonalCoach } from './metrics/personal-coach.js';
@@ -1514,7 +1515,11 @@ async function main(): Promise<void> {
     // persistSession() skips a synthetic id, so without this rollup the
     // sessions it observes are never written to disk at all. See
     // local-session-aggregator.ts for why that hits Copilot but not Claude Code.
-    const localSessionAggregator = new LocalSessionAggregator();
+    // It prices its estimates at the configured model: in --local the
+    // tracker's model is whichever session last reported, not this one.
+    const localSessionAggregator = new LocalSessionAggregator(
+      sessionByteEstimator(sessionStore, costTracker, config.model),
+    );
     const usageSinks = { costTracker, modelUsageTracker, localSessionAggregator };
     const markOwnTaskBoundary = (timestamp: number): void =>
       localSessionAggregator.markTaskBoundary(
