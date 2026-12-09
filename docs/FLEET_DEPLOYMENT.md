@@ -193,7 +193,9 @@ After a run, read back the result instead of trusting the exit code:
 - `mode` in `~/.newrelic-preflight/config.json` is `cloud` or `both`.
 - `preflight doctor` shows no failures. Hold the rollout on any `✗`.
 
-In New Relic, the first event per developer is when the rollout reached them:
+In New Relic, the first event per developer in the window shows when the rollout
+reached them. A developer who already ran Preflight before the rollout shows the
+start of the window instead, so judge only developers who are new to Preflight:
 
 ```sql
 FROM AiToolCall SELECT min(timestamp), count(*) FACET developer SINCE 7 days ago
@@ -204,9 +206,11 @@ The tool name is the `tool` attribute on `AiToolCall`, not `tool_name`.
 ### Keeping machines up to date
 
 `preflight schedule` and `preflight update` only work on a git clone and only on
-macOS, so they do nothing for a global npm install. Re-run your MDM script on a
-schedule instead. Each run upgrades the package only when `--version` changed, and
-leaves a config that already has your tier alone.
+macOS, so on a global npm install they refuse to run and exit with an error.
+Re-run your MDM script on a schedule instead. Have it upgrade the package only when
+the version you pin changes, and leave a config that already has your tier alone
+(`preflight install --tier-file` does that, since a second run with the same tier
+name changes nothing).
 
 Pin an exact version for production machines, and move the pin once a pilot group
 looks healthy. Following `latest` on every machine gives you no way to hold the fleet
