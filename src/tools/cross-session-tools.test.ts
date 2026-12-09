@@ -26,6 +26,7 @@ import { ZERO_QUALITY_PROXY_COUNTS } from '../metrics/quality-proxy-tracker.js';
 import type { ToolCallRecord } from '../storage/types.js';
 import {
   handleGetSessionHistory,
+  handleGetAgentTeamCost,
   handleGetWeeklySummary,
   handleGetTrends,
   handleGetCollaborationProfile,
@@ -151,6 +152,43 @@ describe('Cross-session tool handlers', () => {
   // -------------------------------------------------------------------------
   // 1. get_session_history
   // -------------------------------------------------------------------------
+
+  it('handleGetAgentTeamCost sums a team from persisted sessions and rejects a bad date', () => {
+    saveAsWriter(
+      store,
+      makeSummary({
+        sessionId: '1a2b3c4d-lead',
+        estimatedCostUsd: 1.5,
+        startTime: Date.now() - 2000,
+      }),
+    );
+    saveAsWriter(
+      store,
+      makeSummary({
+        sessionId: 'tm-1',
+        teamName: 'session-1a2b3c4d',
+        teammateName: 'coder',
+        estimatedCostUsd: 0.5,
+        startTime: Date.now() - 1000,
+      }),
+    );
+
+    const parsed = JSON.parse(handleGetAgentTeamCost(store, {}).content[0]!.text);
+    expect(parsed.count).toBe(1);
+    expect(parsed.teams[0]).toMatchObject({
+      team_name: 'session-1a2b3c4d',
+      lead_session_id: '1a2b3c4d-lead',
+      total_cost_usd: 2,
+    });
+    expect(parsed.teams[0].members[1]).toMatchObject({ role: 'teammate', teammate_name: 'coder' });
+
+    const bad = JSON.parse(
+      handleGetAgentTeamCost(store, { limit: 'abc' as unknown as number }).content[0]!.text,
+    );
+    expect(bad.count).toBe(1);
+
+    expect(handleGetAgentTeamCost(store, { since: 'nope' })).toMatchObject({ isError: true });
+  });
 
   it('handleGetSessionHistory returns paginated session summaries', () => {
     for (let i = 0; i < 5; i++) {
@@ -1481,6 +1519,7 @@ describe('registerCrossSessionTools()', () => {
     const { tools, handlers } = registerCrossSessionTools({});
     expect(tools).toEqual([]);
     expect(Object.keys(handlers).sort()).toEqual([
+      'nr_observe_get_agent_team_cost',
       'nr_observe_get_claudemd_impact',
       'nr_observe_get_collaboration_profile',
       'nr_observe_get_cost_per_outcome',
@@ -1568,6 +1607,7 @@ describe('registerCrossSessionTools()', () => {
       developer: 'alice',
     });
     expect(tools.map((t: { name: string }) => t.name).sort()).toEqual([
+      'nr_observe_get_agent_team_cost',
       'nr_observe_get_claudemd_impact',
       'nr_observe_get_collaboration_profile',
       'nr_observe_get_cost_per_outcome',
