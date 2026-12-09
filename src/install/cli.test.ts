@@ -95,6 +95,15 @@ jest.mock('./target-user.js', () => ({
   runInstallAsUser: jest.fn(() => 0),
 }));
 
+jest.mock('./claude-user-mcp.js', () => ({
+  serverSpecFromMcpConfig: jest.fn(() => null),
+  registerClaudeUserMcp: jest.fn(() => ({ status: 'cli-not-found' })),
+  removeClaudeUserMcp: jest.fn(() => false),
+  manualRegisterCommand: jest.fn(
+    () => 'claude mcp add --scope user newrelic-preflight -- /usr/local/bin/preflight --stdio',
+  ),
+}));
+
 import { LocalStore } from '../storage/index.js';
 import * as scheduleMod from './schedule.js';
 import * as platformMod from './platform.js';
@@ -104,6 +113,7 @@ import * as copilotInstallHelperMod from './copilot-install-helper.js';
 import * as configMod from '../config.js';
 import * as setupWizardMod from './setup-wizard.js';
 import * as targetUserMod from './target-user.js';
+import * as claudeUserMcpMod from './claude-user-mcp.js';
 import * as pricingInitMod from '../metrics/pricing-init.js';
 
 const mockedRunDiagnostics = diagnostics.runDiagnostics as jest.MockedFunction<
@@ -145,6 +155,11 @@ const mockedHelper = installHelperMod as unknown as {
   detectSettingsPath: jest.Mock;
   detectMcpConfigPath: jest.Mock;
   generateNrConfig: jest.Mock;
+};
+const mockedClaudeUserMcp = claudeUserMcpMod as unknown as {
+  serverSpecFromMcpConfig: jest.Mock;
+  registerClaudeUserMcp: jest.Mock;
+  removeClaudeUserMcp: jest.Mock;
 };
 const mockedTargetUser = targetUserMod as unknown as {
   lookupUser: jest.Mock;
@@ -610,6 +625,124 @@ describe('platform resolution via install', () => {
     await runInstallCli(['install']);
     const output = stdoutSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('');
     expect(output).toContain('Disabled duplicate Claude-format hook reading in VS Code');
+  });
+});
+
+describe('user-scope MCP registration', () => {
+  const SPEC = { command: '/usr/local/bin/preflight', args: ['--stdio'] };
+  let stdoutSpy: ReturnType<typeof jest.spyOn>;
+  let exitSpy: ReturnType<typeof jest.spyOn>;
+
+  const output = (): string => stdoutSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('');
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    stdoutSpy = jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    exitSpy = jest
+      .spyOn(process, 'exit')
+      .mockImplementation((code?: string | number | null | undefined) => {
+        throw new Error(`process.exit(${String(code)})`);
+      });
+    Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
+    mockedPlatform.isWsl.mockReturnValue(false);
+    mockedSchedule.resolveBinaryPath.mockReturnValue('/usr/local/bin/preflight');
+    mockedHelper.detectSettingsPath.mockReturnValue(`${homedir()}/.claude/settings.json`);
+    mockedHelper.detectMcpConfigPath.mockReturnValue(`${homedir()}/.mcp.json`);
+    mockedClaudeUserMcp.serverSpecFromMcpConfig.mockReturnValue(SPEC);
+    mockedClaudeUserMcp.registerClaudeUserMcp.mockReturnValue({
+      status: 'registered',
+      cliPath: '/usr/local/bin/claude',
+    });
+    mockedClaudeUserMcp.removeClaudeUserMcp.mockReturnValue(false);
+  });
+
+  afterEach(() => {
+    stdoutSpy.mockRestore();
+    exitSpy.mockRestore();
+    Object.defineProperty(process.stdin, 'isTTY', { value: undefined, configurable: true });
+    process.exitCode = undefined;
+  });
+
+  it('registers the server at user scope on a user-scope install', async () => {
+    await runInstallCli(['install']);
+    expect(mockedClaudeUserMcp.registerClaudeUserMcp).toHaveBeenCalledWith(SPEC);
+    expect(output()).toContain('MCP server registered at user scope');
+  });
+
+  it('does not register for a project-scope install', async () => {
+    await runInstallCli(['install', '--project']);
+    expect(mockedClaudeUserMcp.registerClaudeUserMcp).not.toHaveBeenCalled();
+  });
+
+  it('does not register when configuring the Windows app from WSL', async () => {
+    mockedPlatform.isWsl.mockReturnValue(true);
+    mockedPlatform.resolveWindowsHome.mockReturnValue('/mnt/c/Users/test');
+    await runInstallCli(['install', '--windows-cc']);
+    expect(mockedClaudeUserMcp.registerClaudeUserMcp).not.toHaveBeenCalled();
+  });
+
+  it('registers for Linux Claude Code inside WSL', async () => {
+    mockedPlatform.isWsl.mockReturnValue(true);
+    await runInstallCli(['install', '--linux-cc']);
+    expect(mockedClaudeUserMcp.registerClaudeUserMcp).toHaveBeenCalledWith(SPEC);
+  });
+
+  it('skips registration when the merged config has no readable Preflight entry', async () => {
+    mockedClaudeUserMcp.serverSpecFromMcpConfig.mockReturnValue(null);
+    await runInstallCli(['install']);
+    expect(mockedClaudeUserMcp.registerClaudeUserMcp).not.toHaveBeenCalled();
+  });
+
+  it('warns with the manual command when the Claude Code CLI is not found, and still succeeds', async () => {
+    mockedClaudeUserMcp.registerClaudeUserMcp.mockReturnValue({ status: 'cli-not-found' });
+    await runInstallCli(['install']);
+    expect(output()).toContain('Claude Code CLI (`claude`) was not found');
+    expect(output()).toContain(
+      'claude mcp add --scope user newrelic-preflight -- /usr/local/bin/preflight --stdio',
+    );
+    expect(output()).not.toContain('MCP server registered at user scope');
+  });
+
+  it('warns with the reason and the manual command when the CLI call fails', async () => {
+    mockedClaudeUserMcp.registerClaudeUserMcp.mockReturnValue({
+      status: 'failed',
+      cliPath: '/usr/local/bin/claude',
+      reason: 'claude exited 1',
+    });
+    await runInstallCli(['install']);
+    expect(output()).toContain('Could not register the MCP server at user scope: claude exited 1');
+    expect(output()).toContain('claude mcp add --scope user newrelic-preflight');
+  });
+
+  describe('uninstall', () => {
+    beforeEach(() => {
+      // Give the confirmation block something to remove so the uninstall runs.
+      mockedSchedule.getScheduleStatus.mockReturnValue({ installed: true, readable: true });
+      mockedSchedule.removeSchedule.mockReturnValue(true);
+    });
+
+    afterEach(() => {
+      mockedSchedule.getScheduleStatus.mockReturnValue({ installed: false, readable: false });
+      mockedSchedule.removeSchedule.mockReturnValue(false);
+    });
+
+    it('removes the user-scope registration and says so', async () => {
+      mockedClaudeUserMcp.removeClaudeUserMcp.mockReturnValue(true);
+      await runInstallCli(['uninstall', '--yes']);
+      expect(mockedClaudeUserMcp.removeClaudeUserMcp).toHaveBeenCalled();
+      expect(output()).toContain('Removed the user-scope MCP server registration');
+    });
+
+    it('stays silent when there was no user-scope registration', async () => {
+      await runInstallCli(['uninstall', '--yes']);
+      expect(mockedClaudeUserMcp.removeClaudeUserMcp).toHaveBeenCalled();
+      expect(output()).not.toContain('user-scope MCP server registration');
+    });
+
+    it('leaves the user-scope registration alone for a project-scope uninstall', async () => {
+      await runInstallCli(['uninstall', '--project', '--yes']);
+      expect(mockedClaudeUserMcp.removeClaudeUserMcp).not.toHaveBeenCalled();
+    });
   });
 });
 

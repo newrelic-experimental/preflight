@@ -35,6 +35,12 @@ import {
   applyHookCollisionFix,
   installCopilotSdkExtension,
 } from './copilot-install-helper.js';
+import {
+  manualRegisterCommand,
+  registerClaudeUserMcp,
+  removeClaudeUserMcp,
+  serverSpecFromMcpConfig,
+} from './claude-user-mcp.js';
 import { copilotSdkExtensionInstallPath } from '../hooks/copilot-sdk-extension-health.js';
 import { isWsl, resolveWindowsHome } from './platform.js';
 import { resolveInstallCredentials } from './credentials.js';
@@ -627,6 +633,29 @@ function hasStoredLicenseSource(): boolean {
 // Install handler
 // ---------------------------------------------------------------------------
 
+// The entry written to ~/.mcp.json is a project-scope server that Claude Code will not
+// start until the user approves it, so a user who never sees the prompt sends nothing.
+// Registering it at user scope too makes it start everywhere. Not finding the CLI is not
+// an install failure: the entry is still in ~/.mcp.json and the manual command is printed.
+function registerUserScopeMcp(mergedMcp: Record<string, unknown>, mcpPath: string): void {
+  const spec = serverSpecFromMcpConfig(mergedMcp);
+  if (spec === null) return;
+  const result = registerClaudeUserMcp(spec);
+  if (result.status === 'registered') {
+    print('✓ MCP server registered at user scope with the Claude Code CLI');
+    print('  - Starts in every folder, with no approval prompt');
+    return;
+  }
+  if (result.status === 'cli-not-found') {
+    print('\n⚠ The Claude Code CLI (`claude`) was not found, so the MCP server is only in');
+    print(`  ${mcpPath}. Claude Code will not start it until you approve it.`);
+  } else {
+    print(`\n⚠ Could not register the MCP server at user scope: ${result.reason}`);
+  }
+  print('  Once Claude Code is installed, run:');
+  print(`    ${manualRegisterCommand(spec)}`);
+}
+
 function handleInstall(options: {
   licenseKey?: string;
   accountId?: string;
@@ -785,6 +814,10 @@ function handleInstall(options: {
   );
   print(`✓ MCP server registered: ${mcpPath}`);
   print('  - Added preflight MCP server');
+  // wsl-windows-cc configures the Windows app, which this machine's `claude` CLI cannot reach.
+  if (scope === 'user' && platform !== 'wsl-windows-cc') {
+    registerUserScopeMcp(mergedMcp, mcpPath);
+  }
 
   if (nrConfigWritten) {
     print(`\n✓ New Relic config written: ${NR_CONFIG_PATH}`);
@@ -1556,6 +1589,11 @@ async function handleUninstall(options: {
   const configStep = removeClaudeCodeConfig(settingsPathsToClean, mcpPathsToClean);
   if (options.windowsCc) {
     print('  To reinstall Windows Claude Code mode, re-run: preflight install --windows-cc');
+  }
+  // Best effort: the install registers the server at user scope too. Silent when there is
+  // no Claude Code CLI or no such registration.
+  if (!options.project && !options.windowsCc && removeClaudeUserMcp()) {
+    print('✓ Removed the user-scope MCP server registration');
   }
 
   const scheduleStep = runStep('auto-update schedule', false, () => {
