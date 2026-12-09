@@ -17,10 +17,12 @@ it-tier.json, nr-preflight-key. Run it as root, once per machine.
 What it does, in order: checks the OS, the logged-in user, Node.js >= 22, npm, jq, that
 @newrelic/preflight@X.Y.Z exists on the npm registry, and that the key file is a real
 ingest key (not the placeholder, not an NRAK- user API key). Then it installs the package
-globally at exactly that version, installs the helper and the key file, backs up the
-user's config, runs `preflight install --target-user --tier-file --tier-position first`, which
-merges the nr-it tier into the config, proves the helper prints a key when run as that user, and runs `preflight
-validate` and `preflight doctor`. The license key is never printed or logged.
+globally at exactly that version (with --ignore-scripts, so root runs no dependency install
+scripts), installs the helper and the key file, backs up the user's config, runs
+`preflight install --target-user --tier-file --tier-position first`, which merges the nr-it
+tier into the config, registers the MCP server at user scope, proves the helper prints a key
+when run as that user, and runs `preflight validate` and `preflight doctor`. The license key
+is never printed or logged.
 
   --version      exact version, no ranges, or the word `latest`. Use 1.79.0 or later (it has
                  `install --tier-file` and the per-tier `collectorHost`). `latest` is looked up once
@@ -32,13 +34,29 @@ validate` and `preflight doctor`. The license key is never printed or logged.
   --registry     npm mirror URL, if the machines must not reach the public registry.
   --install-node macOS only, needs root. Installs Node.js when it is missing or older than 22
                  (see "Node.js" below). Off by default.
+  --tier-position first|last
+                 where the IT tier goes. Default first: nr-it becomes the primary tier, so the IT
+                 account also receives the audit log (tool names, file paths, commands) for every
+                 developer. last keeps a developer's own account primary. A machine with no key
+                 of its own ends up with nr-it as primary either way.
   --libexec-dir / --key-dir / --log   override the install locations (see below).
+
+A Jamf Scripts payload passes the mount point, computer name and user name as $1 to $3 before
+the policy's own parameters. The script drops them when $1 is "/", so put the options above
+in the policy's parameter fields.
 
 Re-running with the same arguments changes nothing. Re-running with a newer --version
 upgrades the package and keeps the config. The log is /var/log/nr-preflight-rollout.log.
 Exit codes: 0 success, 1 a check or step failed (nothing half-applied before the install
-step), 2 bad arguments. Each user's config is backed up as
-config.json.pre-it-rollout.<timestamp> before it is touched.
+step), 2 bad arguments, 3 installed, but the machine will not send data yet (for example the
+Claude Code CLI is missing, the MCP server could not be registered at user scope, or
+`preflight validate` failed). Treat 3 as a failure: fix the cause named in the WARN lines and
+re-run, which is safe. `preflight doctor` warnings are repeated in the output but do not
+change the exit code.
+
+Before the first change to a user's config that does not yet have the nr-it tier, the script
+copies it to config.json.pre-it-rollout.<timestamp>.<random>, made as that user with mode 600.
+A re-run on a config that already has the tier makes no backup, so there is nothing to pile up.
 
 If no one is logged in (macOS login window), the script stops with a clear message.
 Re-run it when a user is logged in, or pass --user.
@@ -56,8 +74,8 @@ So after the install the script also runs `claude mcp add --scope user` as the u
 the command from ~/.mcp.json. A user-scope server starts in every folder with no prompt, and
 it still starts when the ~/.mcp.json entry was rejected. This needs the Claude Code CLI
 (looked for in ~/.local/bin, ~/.claude/local, /opt/homebrew/bin, /usr/local/bin and PATH).
-When it is missing the script warns and carries on. Re-run the script after Claude Code is
-installed. The registration is skipped when the server is already in ~/.claude.json, so
+When it is missing the script warns and ends with exit 3, because that machine sends nothing
+yet. Re-run the script after Claude Code is installed. The registration is skipped when the server is already in ~/.claude.json, so
 re-running is safe.
 
 The script also reads back, after the install, that the hooks, the MCP entry and a cloud or
@@ -107,8 +125,9 @@ example-input-config.json / example-output-config.json
                          input, not written by hand.
 
 The merged result is each user's own ~/.newrelic-preflight/config.json (0600, owned by
-the user). If your script runs as root, chown the file back to the user and keep mode 0600
-after writing it.
+the user). `preflight install --target-user` writes it as that user, so install-preflight.sh
+needs no chown. If you write the file yourself as root instead, chown it back to the user and
+keep mode 0600.
 
 Order of operations
 -------------------
@@ -120,7 +139,8 @@ Order of operations
      preflight install --target-user USER --tier-file /abs/path/it-tier.json --tier-position first
    The path must be absolute and readable by USER: the install reads it as that user.
    --tier-position first makes nr-it the primary tier; without it the tier is appended
-   and the user's own account stays primary. install-preflight.sh does this step.
+   and the user's own account stays primary. install-preflight.sh does this step, with
+   first as its default and --tier-position last to append instead.
 4. Restart the user's AI tool so Preflight reloads the config.
 
 What the merge produces
@@ -135,8 +155,11 @@ Event types and collectorHost in it-tier.json
 ---------------------------------------------
 eventTypes is ["*"], so the IT account receives every event type, including the personal-only
 ones that carry bash commands and file paths (AiToolCall, AiAuditEvent and the like). Because
-nr-it is the primary tier, Preflight does not log its usual wildcard warning for it. Change
-it to an explicit list of safe-shared types if IT should only see aggregates.
+nr-it is the primary tier, Preflight does not log its usual wildcard warning for it. The
+primary tier also alone receives the audit log entries, so with the default --tier-position
+first the IT account sees tool names, file paths and commands whatever eventTypes lists.
+Change eventTypes to an explicit list of safe-shared types and pass --tier-position last if
+IT should only see aggregates.
 
 collectorHost sits inside destination in it-tier.json and is set to "us". It is a per-tier
 setting: it applies to nr-it only, so the user's own "default" tier and any collectorHost the
