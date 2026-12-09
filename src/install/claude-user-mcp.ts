@@ -13,6 +13,8 @@ import { isExecutableFile, resolveNamedBinaryOnPath } from './schedule.js';
 
 const CLI_TIMEOUT_MS = 30_000;
 const REMOVE_ARGS = ['mcp', 'remove', '--scope', 'user', MCP_SERVER_KEY] as const;
+// What `claude mcp add` prints on stderr, and exits 1, when the name is already registered.
+const ALREADY_REGISTERED = /already exists/i;
 
 export interface McpServerSpec {
   readonly command: string;
@@ -63,7 +65,11 @@ export function findClaudeCli(deps: ClaudeCliDeps = defaultDeps()): string | nul
   return null;
 }
 
-/** Reads the Preflight server's command and args out of a merged ~/.mcp.json object. */
+/**
+ * Reads the Preflight server's command and args out of a merged ~/.mcp.json object. Other
+ * fields on the entry, such as a user-added `env`, are not copied: the CLI would take their
+ * values as arguments, where `ps` shows them.
+ */
 export function serverSpecFromMcpConfig(config: Record<string, unknown>): McpServerSpec | null {
   const servers = config.mcpServers;
   if (typeof servers !== 'object' || servers === null) return null;
@@ -77,14 +83,35 @@ export function serverSpecFromMcpConfig(config: Record<string, unknown>): McpSer
   return { command, args };
 }
 
+// Quotes one word for a shell, so a path with a space still pastes as one argument.
+function shellQuote(word: string): string {
+  if (/^[A-Za-z0-9_@%+=:,./\\-]+$/.test(word)) return word;
+  if (process.platform === 'win32') return `"${word}"`;
+  return `'${word.replace(/'/g, `'\\''`)}'`;
+}
+
 /** The command a user can run by hand when the install could not. */
 export function manualRegisterCommand(spec: McpServerSpec): string {
-  return `claude mcp add --scope user ${MCP_SERVER_KEY} -- ${[spec.command, ...spec.args].join(' ')}`;
+  const words = [spec.command, ...spec.args].map(shellQuote).join(' ');
+  return `claude mcp add --scope user ${MCP_SERVER_KEY} -- ${words}`;
+}
+
+function addArgs(spec: McpServerSpec): readonly string[] {
+  return ['mcp', 'add', '--scope', 'user', MCP_SERVER_KEY, '--', spec.command, ...spec.args];
+}
+
+// execFileSync puts the child's stderr in the error message and on `stderr`.
+function failureText(err: unknown): string {
+  if (!(err instanceof Error)) return String(err);
+  const stderr = (err as { stderr?: unknown }).stderr;
+  return `${err.message}\n${typeof stderr === 'string' || Buffer.isBuffer(stderr) ? stderr.toString() : ''}`;
 }
 
 /**
- * Registers the server at user scope. Removes any user-scope entry of the same name first,
- * so a re-run is idempotent and a moved binary path is refreshed. The CLI is handed an argv
+ * Registers the server at user scope. A fresh registration is one CLI call. When the CLI
+ * says the name is already registered, the old entry is replaced so a re-run is idempotent
+ * and a moved binary path is refreshed. Any other failure leaves an existing entry alone,
+ * so a transient error cannot take a working registration away. The CLI is handed an argv
  * array and no shell.
  */
 export function registerClaudeUserMcp(
@@ -94,35 +121,39 @@ export function registerClaudeUserMcp(
   const cliPath = findClaudeCli(deps);
   if (cliPath === null) return { status: 'cli-not-found' };
   try {
-    deps.run(cliPath, REMOVE_ARGS);
-  } catch {
-    // Not registered yet: nothing to remove.
+    deps.run(cliPath, addArgs(spec));
+    return { status: 'registered', cliPath };
+  } catch (err) {
+    if (!ALREADY_REGISTERED.test(failureText(err))) {
+      return {
+        status: 'failed',
+        cliPath,
+        reason: err instanceof Error ? err.message : String(err),
+      };
+    }
   }
   try {
-    deps.run(cliPath, [
-      'mcp',
-      'add',
-      '--scope',
-      'user',
-      MCP_SERVER_KEY,
-      '--',
-      spec.command,
-      ...spec.args,
-    ]);
+    deps.run(cliPath, REMOVE_ARGS);
+    deps.run(cliPath, addArgs(spec));
+    return { status: 'registered', cliPath };
   } catch (err) {
     return { status: 'failed', cliPath, reason: err instanceof Error ? err.message : String(err) };
   }
-  return { status: 'registered', cliPath };
 }
 
-/** Removes the user-scope entry. Returns true only when the CLI reported it removed. */
-export function removeClaudeUserMcp(deps: ClaudeCliDeps = defaultDeps()): boolean {
+export type ClaudeUserMcpRemoval = 'removed' | 'not-registered' | 'cli-not-found';
+
+/** Removes the user-scope entry. `not-registered` covers both "no such entry" and a CLI error. */
+export function removeClaudeUserMcp(deps: ClaudeCliDeps = defaultDeps()): ClaudeUserMcpRemoval {
   const cliPath = findClaudeCli(deps);
-  if (cliPath === null) return false;
+  if (cliPath === null) return 'cli-not-found';
   try {
     deps.run(cliPath, REMOVE_ARGS);
-    return true;
+    return 'removed';
   } catch {
-    return false;
+    return 'not-registered';
   }
 }
+
+/** The command a user can run by hand to remove the entry the install added. */
+export const MANUAL_REMOVE_COMMAND = `claude mcp remove --scope user ${MCP_SERVER_KEY}`;

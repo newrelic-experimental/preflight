@@ -171,11 +171,14 @@ A user-scope server starts in every folder with no prompt, and it still starts w
 when it can find the Claude Code CLI, in `PATH` or in `~/.local/bin`, `~/.claude/local`,
 `/opt/homebrew/bin`, `/usr/local/bin` or `~/.npm-global/bin`. A successful run prints
 `MCP server registered at user scope`. Running it again replaces the entry, so a moved
-`preflight` binary is picked up.
+`preflight` binary is picked up. The user-scope entry carries only the command and its
+arguments. An `env` block you added to the `~/.mcp.json` entry is not copied, because the
+CLI would take its values as command-line arguments.
 
 Without that line, the install did not register the server. Either the release predates
-user-scope registration, or the CLI was not found, in which case the install prints a
-warning and the command below. Run it as the target user once Claude Code is installed:
+user-scope registration, the install was a `--project` one, or the install printed a
+warning and the command below: the CLI was not found, or the CLI refused the
+registration. Run it as the target user once Claude Code is installed:
 
 ```bash
 sudo -u "$LOGGED_IN_USER" -H claude mcp add --scope user newrelic-preflight \
@@ -184,7 +187,8 @@ sudo -u "$LOGGED_IN_USER" -H claude mcp add --scope user newrelic-preflight \
 
 Run it only when `claude mcp list` does not already show `newrelic-preflight` at user
 scope, so a re-run adds no duplicate. `preflight uninstall` removes the user-scope entry
-too.
+too, as long as it still finds Preflight's hooks or `~/.mcp.json` entry to remove. `--project`
+and `--windows-cc` uninstalls leave it alone.
 
 Users must quit Claude Code fully and start it again before the change takes effect.
 Running the install again on a machine with a rejected or half-finished install is

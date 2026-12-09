@@ -335,10 +335,6 @@ export function getDashboardDaemonStatus(): DashboardDaemonStatus {
 // .cmd stays ahead of .exe so npm's global dir resolves exactly as before.
 const WINDOWS_BINARY_SUFFIXES = ['.cmd', '.ps1', '.exe', ''];
 
-// Walk PATH directly — avoids hardcoding the `which` location and is safe
-// for Nix/Homebrew installs where binaries live outside /usr/bin.
-// PATH is ':'-delimited on POSIX and ';'-delimited on Windows (whose
-// entries themselves contain drive-letter colons, e.g. "C:\foo").
 export function isExecutableFile(path: string): boolean {
   try {
     if (!statSync(path).isFile()) return false;
@@ -349,6 +345,10 @@ export function isExecutableFile(path: string): boolean {
   }
 }
 
+// Walk PATH directly — avoids hardcoding the `which` location and is safe
+// for Nix/Homebrew installs where binaries live outside /usr/bin.
+// PATH is ':'-delimited on POSIX and ';'-delimited on Windows (whose
+// entries themselves contain drive-letter colons, e.g. "C:\foo").
 export function resolveNamedBinaryOnPath(name: string): string | null {
   const delimiter = process.platform === 'win32' ? ';' : ':';
   const pathDirs = (process.env.PATH ?? '').split(delimiter).filter(Boolean);

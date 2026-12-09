@@ -36,6 +36,7 @@ import {
   installCopilotSdkExtension,
 } from './copilot-install-helper.js';
 import {
+  MANUAL_REMOVE_COMMAND,
   manualRegisterCommand,
   registerClaudeUserMcp,
   removeClaudeUserMcp,
@@ -640,7 +641,11 @@ function hasStoredLicenseSource(): boolean {
 // an install failure: the entry is still in ~/.mcp.json and the manual command is printed.
 function registerUserScopeMcp(mergedMcp: Record<string, unknown>, mcpPath: string): void {
   const spec = serverSpecFromMcpConfig(mergedMcp);
-  if (spec === null) return;
+  if (spec === null) {
+    print(`\n⚠ Could not read the MCP server entry from ${mcpPath}, so it was not registered at`);
+    print('  user scope. Claude Code will not start it until you approve it.');
+    return;
+  }
   const result = registerClaudeUserMcp(spec);
   if (result.status === 'registered') {
     print('✓ MCP server registered at user scope with the Claude Code CLI');
@@ -650,10 +655,11 @@ function registerUserScopeMcp(mergedMcp: Record<string, unknown>, mcpPath: strin
   if (result.status === 'cli-not-found') {
     print('\n⚠ The Claude Code CLI (`claude`) was not found, so the MCP server is only in');
     print(`  ${mcpPath}. Claude Code will not start it until you approve it.`);
+    print('  Once Claude Code is installed, run:');
   } else {
     print(`\n⚠ Could not register the MCP server at user scope: ${result.reason}`);
+    print('  To register it by hand, run:');
   }
-  print('  Once Claude Code is installed, run:');
   print(`    ${manualRegisterCommand(spec)}`);
 }
 
@@ -1566,9 +1572,17 @@ async function handleUninstall(options: {
     print('  To reinstall Windows Claude Code mode, re-run: preflight install --windows-cc');
   }
   // Best effort: the install registers the server at user scope too. Silent when there is
-  // no Claude Code CLI or no such registration.
-  if (touchesUserScopeMcp && removeClaudeUserMcp()) {
-    print('✓ Removed the user-scope MCP server registration');
+  // no such registration, and points at the manual command when the CLI cannot be found.
+  if (touchesUserScopeMcp) {
+    const removal = removeClaudeUserMcp();
+    if (removal === 'removed') {
+      print('✓ Removed the user-scope MCP server registration');
+    } else if (removal === 'cli-not-found' && hadConfigFiles) {
+      print('ℹ The Claude Code CLI (`claude`) was not found, so a user-scope MCP server');
+      print(
+        `  registration was not checked. If there is one, remove it with: ${MANUAL_REMOVE_COMMAND}`,
+      );
+    }
   }
 
   const scheduleStep = runStep('auto-update schedule', false, () => {

@@ -98,7 +98,8 @@ jest.mock('./target-user.js', () => ({
 jest.mock('./claude-user-mcp.js', () => ({
   serverSpecFromMcpConfig: jest.fn(() => null),
   registerClaudeUserMcp: jest.fn(() => ({ status: 'cli-not-found' })),
-  removeClaudeUserMcp: jest.fn(() => false),
+  removeClaudeUserMcp: jest.fn(() => 'not-registered'),
+  MANUAL_REMOVE_COMMAND: 'claude mcp remove --scope user newrelic-preflight',
   manualRegisterCommand: jest.fn(
     () => 'claude mcp add --scope user newrelic-preflight -- /usr/local/bin/preflight --stdio',
   ),
@@ -653,7 +654,7 @@ describe('user-scope MCP registration', () => {
       status: 'registered',
       cliPath: '/usr/local/bin/claude',
     });
-    mockedClaudeUserMcp.removeClaudeUserMcp.mockReturnValue(false);
+    mockedClaudeUserMcp.removeClaudeUserMcp.mockReturnValue('not-registered');
   });
 
   afterEach(() => {
@@ -667,6 +668,17 @@ describe('user-scope MCP registration', () => {
     await runInstallCli(['install']);
     expect(mockedClaudeUserMcp.registerClaudeUserMcp).toHaveBeenCalledWith(SPEC);
     expect(output()).toContain('MCP server registered at user scope');
+  });
+
+  it('reads the server spec from the merged MCP config it just wrote', async () => {
+    const merged = {
+      mcpServers: {
+        'newrelic-preflight': { command: '/usr/local/bin/preflight', args: ['--stdio'] },
+      },
+    };
+    mockedHelper.mergeMcpConfig.mockReturnValueOnce(merged);
+    await runInstallCli(['install']);
+    expect(mockedClaudeUserMcp.serverSpecFromMcpConfig).toHaveBeenCalledWith(merged);
   });
 
   it('does not register for a project-scope install', async () => {
@@ -687,10 +699,11 @@ describe('user-scope MCP registration', () => {
     expect(mockedClaudeUserMcp.registerClaudeUserMcp).toHaveBeenCalledWith(SPEC);
   });
 
-  it('skips registration when the merged config has no readable Preflight entry', async () => {
+  it('warns instead of registering when the merged config has no readable Preflight entry', async () => {
     mockedClaudeUserMcp.serverSpecFromMcpConfig.mockReturnValue(null);
     await runInstallCli(['install']);
     expect(mockedClaudeUserMcp.registerClaudeUserMcp).not.toHaveBeenCalled();
+    expect(output()).toContain('Could not read the MCP server entry');
   });
 
   it('warns with the manual command when the Claude Code CLI is not found, and still succeeds', async () => {
@@ -711,6 +724,8 @@ describe('user-scope MCP registration', () => {
     });
     await runInstallCli(['install']);
     expect(output()).toContain('Could not register the MCP server at user scope: claude exited 1');
+    expect(output()).toContain('To register it by hand, run:');
+    expect(output()).not.toContain('Once Claude Code is installed');
     expect(output()).toContain('claude mcp add --scope user newrelic-preflight');
   });
 
@@ -727,10 +742,23 @@ describe('user-scope MCP registration', () => {
     });
 
     it('removes the user-scope registration and says so', async () => {
-      mockedClaudeUserMcp.removeClaudeUserMcp.mockReturnValue(true);
+      mockedClaudeUserMcp.removeClaudeUserMcp.mockReturnValue('removed');
       await runInstallCli(['uninstall', '--yes']);
       expect(mockedClaudeUserMcp.removeClaudeUserMcp).toHaveBeenCalled();
       expect(output()).toContain('Removed the user-scope MCP server registration');
+    });
+
+    it('points at the manual command when the CLI is not found and Preflight was installed', async () => {
+      mockedClaudeUserMcp.removeClaudeUserMcp.mockReturnValue('cli-not-found');
+      const mockedFs = fsMod as unknown as { existsSync: jest.Mock };
+      mockedFs.existsSync.mockImplementation((p: unknown) => String(p).endsWith('.mcp.json'));
+      try {
+        await runInstallCli(['uninstall', '--yes']);
+      } finally {
+        mockedFs.existsSync.mockImplementation(() => false);
+      }
+      expect(output()).toContain('registration was not checked');
+      expect(output()).toContain('claude mcp remove --scope user newrelic-preflight');
     });
 
     it('stays silent when there was no user-scope registration', async () => {
@@ -741,6 +769,13 @@ describe('user-scope MCP registration', () => {
 
     it('leaves the user-scope registration alone for a project-scope uninstall', async () => {
       await runInstallCli(['uninstall', '--project', '--yes']);
+      expect(mockedClaudeUserMcp.removeClaudeUserMcp).not.toHaveBeenCalled();
+    });
+
+    it('leaves the user-scope registration alone for a Windows-app uninstall from WSL', async () => {
+      mockedPlatform.isWsl.mockReturnValue(true);
+      mockedPlatform.resolveWindowsHome.mockReturnValue('/mnt/c/Users/test');
+      await runInstallCli(['uninstall', '--windows-cc', '--yes']);
       expect(mockedClaudeUserMcp.removeClaudeUserMcp).not.toHaveBeenCalled();
     });
 
