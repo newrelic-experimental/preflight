@@ -149,6 +149,69 @@ Install `@newrelic/preflight` globally (`npm install -g`) before running this.
 The child runs as the user, so it cannot read a `preflight` that `npx` put under
 root's home, or a Node.js that lives there (for example one managed by `nvm`).
 
+### Node.js
+
+A root-run script needs Node.js 22 or later installed system-wide, for example in
+`/usr/local/bin` or `/opt/homebrew/bin`. A Node.js managed by `nvm`, `volta` or `fnm`
+lives in the user's home and root cannot see it, so it does not count. Install the
+official Node.js `.pkg` with a separate MDM policy before the Preflight script runs.
+Version 1.79.0 or later is required for `--tier-file` and a per-tier `collectorHost`.
+
+### Register the MCP server at user scope
+
+`preflight install` writes the MCP server entry to `~/.mcp.json`. Claude Code treats
+that file as project scope. It does not start the server until the user approves it
+in an interactive prompt, so for a new user the server shows as `Pending` or
+`Rejected`. The hooks still write events to a local buffer, but nothing drains the
+buffer and sends it to New Relic, and no error appears anywhere. A fleet user who
+never saw the prompt sends no data.
+
+After the install, register the server at user scope as the target user. A user-scope
+server starts in every folder with no prompt, and it still starts when the
+`~/.mcp.json` entry was rejected:
+
+```bash
+sudo -u "$LOGGED_IN_USER" -H claude mcp add --scope user newrelic-preflight \
+  -- /usr/local/bin/preflight --stdio
+```
+
+Run it only when `claude mcp list` does not already show `newrelic-preflight`, so a
+re-run adds no duplicate. This needs the Claude Code CLI, which may be in
+`~/.local/bin`, `/opt/homebrew/bin` or `/usr/local/bin`, outside root's `PATH`. If it
+is not installed yet, run the script again once it is.
+
+Users must quit Claude Code fully and start it again before the change takes effect.
+Running the install again on a machine with a rejected or half-finished install is
+safe and needs no uninstall first.
+
+### Check that a machine is wired up
+
+After a run, read back the result instead of trusting the exit code:
+
+- `~/.claude/settings.json` has the Preflight hooks.
+- `claude mcp list`, run as the user, shows `newrelic-preflight` connected.
+- `mode` in `~/.newrelic-preflight/config.json` is `cloud` or `both`.
+- `preflight doctor` shows no failures. Hold the rollout on any `✗`.
+
+In New Relic, the first event per developer is when the rollout reached them:
+
+```sql
+FROM AiToolCall SELECT min(timestamp), count(*) FACET developer SINCE 7 days ago
+```
+
+The tool name is the `tool` attribute on `AiToolCall`, not `tool_name`.
+
+### Keeping machines up to date
+
+`preflight schedule` and `preflight update` only work on a git clone and only on
+macOS, so they do nothing for a global npm install. Re-run your MDM script on a
+schedule instead. Each run upgrades the package only when `--version` changed, and
+leaves a config that already has your tier alone.
+
+Pin an exact version for production machines, and move the pin once a pilot group
+looks healthy. Following `latest` on every machine gives you no way to hold the fleet
+on a known-good build while a bad release is investigated.
+
 ## Adding an org-wide tier
 
 A tier sends a copy of each developer's events to an account or directory your organization owns, while the developer's own account keeps working. Managed settings `env` cannot express a `tiers` array, so add the tier with `preflight install --tier-file` in the same root-run script. It merges one tier into each user's `config.json` and leaves everything else in it alone.
@@ -203,8 +266,14 @@ Preflight reads one `config.json` per user, so a tier added this way is a defaul
   `/etc/claude-code/`, values in the managed `env` reach the plugin's MCP
   server. A license key with no mode failed the server, and the same key with
   `NR_AI_MODE=cloud` connected.
-- **Not yet tested.** Delivery as a macOS configuration profile through Jamf.
-  Whether the managed `env` reaches hook processes. Whether Claude Code installs
+- **Tested.** On one macOS machine, a Jamf policy ran the root script, installed
+  the npm package, merged an org-wide tier with `--tier-file`, and registered the
+  MCP server at user scope. A real Claude Code session then sent identical events
+  to the developer's account and the org account. Pilot users who skipped the
+  user-scope registration sent no data until it was added.
+- **Not yet tested.** Linux. A machine with no Node.js installed at all. Delivery
+  as a macOS configuration profile through Jamf (the script route above is the
+  tested one). Whether the managed `env` reaches hook processes. Whether Claude Code installs
   the plugin without a prompt on first launch, as opposed to an admin running
   `claude plugin install`. Whether changing `ref` moves a machine that already
   has the plugin to the new tag without `claude plugin marketplace update`.
