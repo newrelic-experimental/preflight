@@ -796,6 +796,20 @@ The `ai.cost.*` gauges below are cumulative per session: every 60 seconds the se
 
 The `ai.git.*` gauges in [Git Metrics](#mcp-server--git-metrics) are cumulative per session too, so read them the same way: `max()` per `session_id`, then add across sessions. Each counts only the git commands that session ran, so the sum no longer repeats a pull request once per later session, and the Cost per PR widgets on the Adoption and Cost dashboard no longer read low for that reason. A session's count can still read low in the cases [Git Metrics](#mcp-server--git-metrics) lists.
 
+`ai.cost.session_total_usd` counts more usage than `AiTurnCost` does, and it can overstate spend for a session that was resumed on an older Preflight:
+
+- **What each source counts.** The gauge counts the main agent's token reports, subagent turns, `nr_observe_report_tokens` self-reports, and byte-size estimates made before a session's first exact report. `AiTurnCost` counts only the main agent's token reports, and only for the session the process owns. Subagent spend is on `AiSubagentTurn.usd`, keyed on `parent_session_id`. For one session, `AiTurnCost` plus `AiSubagentTurn` should add up to the gauge minus the self-reports, the estimates, and the total saved before a restart, so a larger gap points to an inflated gauge. `AiSubagentTurn` can also read high, because a turn Preflight priced but did not count, such as a duplicate it read twice, still sends its `usd`; the check below takes one value per `message_id`.
+- **A `local-<timestamp>` `session_id` is not one session.** A `--local` process has no session of its own, so it sends one total for every session it drained, and no `AiTurnCost` rows carry that id. Leave these ids out when you compare the gauge with `AiTurnCost`.
+- **Sessions resumed before 1.69.0 can read high.** Before 1.69.0 (1.71.0 for subagent turns), a session resumed after Preflight had dropped its saved transcript read position read the whole transcript again and billed every old turn a second time. The inflated total was saved with the session, and the gauge starts from the saved total, so such a session's series starts high and stays high. A fixed Preflight does not lower it. The first resume after upgrading can also bill once more the turns that were billed before the record of billed turns existed, back as far as `retainSessionsDays` (90 by default; with `null` there is no limit). After that the totals are exact.
+
+To check a session, compare the gauge with the events:
+
+```
+FROM Metric SELECT max(ai.cost.session_total_usd) WHERE session_id = '<id>' SINCE 90 days ago
+FROM AiTurnCost SELECT sum(cost_usd) WHERE session_id = '<id>' SINCE 90 days ago
+FROM (FROM AiSubagentTurn SELECT latest(usd) AS usd WHERE parent_session_id = '<id>' FACET message_id LIMIT MAX) SELECT sum(usd) SINCE 90 days ago
+```
+
 | Metric Name                      | Value | How Computed                                                                                     | What it tells you                                                                                                                                 |
 | -------------------------------- | ----- | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ai.cost.session_total_usd`      | USD   | Cumulative session cost across all token reports                                                 | Total estimated spend for the session so far, in US dollars.                                                                                      |
