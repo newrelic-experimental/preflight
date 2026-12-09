@@ -861,6 +861,88 @@ describe('platform transition matrix', () => {
       expect(names).toEqual(['nr-it', 'default']);
     });
 
+    it.each([
+      ['no config', {}],
+      ['a local-mode config', { mode: 'local' }],
+      ['a cloud config with no key', { mode: 'cloud' }],
+    ])('refuses a tier that would become primary on %s', async (_label, config) => {
+      serveFiles(config, JSON.stringify(tier));
+      const stderrSpy = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
+
+      await expect(runInstallCli(['install', '--tier-file', '/tmp/tier.json'])).rejects.toThrow(
+        'would become the primary tier',
+      );
+
+      const stderr = stderrSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('');
+      stderrSpy.mockRestore();
+      expect(stderr).toContain('receives the audit log');
+      expect(stderr).toContain('--tier-position first');
+      expect(mFs.writeFileSync).not.toHaveBeenCalled();
+    });
+
+    it('says the existing tiers have no nr tier when only a local tier sits beside a top-level key', async () => {
+      serveFiles(
+        {
+          mode: 'both',
+          licenseKey: 'own-key',
+          tiers: [
+            { name: 'dir', destination: { type: 'local', path: '/tmp/x' }, eventTypes: ['*'] },
+          ],
+        },
+        JSON.stringify(tier),
+      );
+      const stderrSpy = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
+
+      await expect(runInstallCli(['install', '--tier-file', '/tmp/tier.json'])).rejects.toThrow(
+        'would become the primary tier',
+      );
+
+      const stderr = stderrSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('');
+      stderrSpy.mockRestore();
+      expect(stderr).toContain('its tiers have no New Relic tier');
+      expect(stderr).not.toContain('no New Relic account of its own');
+      expect(stderr).not.toContain('--license-key');
+      expect(stderr).toContain('--tier-position first');
+      expect(mFs.writeFileSync).not.toHaveBeenCalled();
+    });
+
+    it('makes the tier primary on a config with no key when asked with --tier-position first', async () => {
+      serveFiles({}, JSON.stringify(tier));
+
+      await runInstallCli(['install', '--tier-file', '/tmp/tier.json', '--tier-position', 'first']);
+
+      const written = findConfigWrite(mFs);
+      expect((written?.tiers as Array<{ name: string }>).map((t) => t.name)).toEqual(['nr-it']);
+      const output = stdoutSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('');
+      expect(output).toContain('"nr-it" is now the primary tier');
+    });
+
+    it('keeps a key given to the same run primary on a machine with no config', async () => {
+      serveFiles({}, JSON.stringify(tier));
+      mockedHelper.generateNrConfig.mockImplementation((licenseKey: unknown) => ({ licenseKey }));
+
+      await runInstallCli(['install', '--tier-file', '/tmp/tier.json', '--license-key', 'own-key']);
+      mockedHelper.generateNrConfig.mockImplementation(() => ({}));
+
+      const written = findConfigWrite(mFs);
+      expect((written?.tiers as Array<{ name: string }>).map((t) => t.name)).toEqual([
+        'default',
+        'nr-it',
+      ]);
+      expect(written?.licenseKey).toBe('own-key');
+    });
+
+    it('writes nothing for a tier key command that is not an absolute path', async () => {
+      const relative = { ...tier, destination: { type: 'nr', licenseKeyCommand: ['op', 'read'] } };
+      serveFiles({ licenseKey: 'own-key', mode: 'both' }, JSON.stringify(relative));
+
+      await expect(runInstallCli(['install', '--tier-file', '/tmp/tier.json'])).rejects.toThrow(
+        'must be an absolute path',
+      );
+
+      expect(mFs.writeFileSync).not.toHaveBeenCalled();
+    });
+
     it('writes nothing when the tier file is not valid JSON', async () => {
       serveFiles({}, '{not json');
 

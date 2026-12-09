@@ -300,6 +300,30 @@ Emitted for each anti-pattern detected within a completed task.
 
 Source: `src/transport/nr-ingest.ts` — `antiPatternToNrEvent()`
 
+##### Anti-pattern reference
+
+Each `type` fires when a count reaches 3 within one task. The threshold is the same for all five types and is not configurable. The `suggestion` field is one generic sentence per type (`stuck_loop` varies it by command category), so use the guidance below to decide what to change.
+
+| `type`            | What triggers it                                                                                                                                                                                                                    | Fields to inspect         | What to change                                                                                                                                           |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `thrashing`       | After the agent edits a file, 3 or more failed test runs count against it, until a different file is edited. A passing test run resets that file's count.                                                                           | `file`, `iterations`      | The agent is guessing instead of diagnosing. Have it read the full failure output first, or give it the failing test and the expected behavior up front. |
+| `re_reading`      | The same file is read 3 or more times. Nothing resets the count within the task.                                                                                                                                                    | `file`, `read_count`      | Context may have been compacted and the agent lost the file. Split the task into smaller pieces, or put the key facts in `CLAUDE.md`.                    |
+| `stuck_loop`      | The exact same Bash command runs 3 or more times in a row. Other tool calls in between do not break the streak. A different Bash command does.                                                                                      | `command`, `repeat_count` | Re-running rarely changes the result. Read the output, or change the code or the request, before retrying.                                               |
+| `blind_editing`   | A file is edited or written 3 or more times with no successful test, build or lint run in between. Reading that file resets its count. A successful test, build or lint run resets the count for every file. A failed run does not. | `file`, `edit_count`      | Have the agent verify between edits, or add a "run tests after each change" rule to `CLAUDE.md`.                                                         |
+| `over_delegation` | 3 or more sub-agent calls in the task failed or were interrupted. Successful spawns do not count. This is the only type with no `file` or `command`.                                                                                | `agent_count`             | Find out why the first sub-agent failed (bad prompt, missing tool access, permissions) before spawning another.                                          |
+
+For `stuck_loop`, the `suggestion` text names the command category: test runner, build, git or network. Any other command gets a generic "try a different approach" sentence.
+
+`re_reading`, `stuck_loop` and `blind_editing` are counted per agent, so parallel sub-agents that each do something once do not add up to one pattern. `thrashing` and `over_delegation` are counted across the whole task.
+
+To see where patterns come from, group by task and file:
+
+```sql
+FROM AiAntiPattern SELECT count(*) FACET type, file SINCE 1 week ago
+```
+
+Each event carries `task_id`, and `session_id` when one is available, so you can pivot from a pattern to the task or session that produced it.
+
 #### `AiBudgetWarning`
 
 **What it is:** A record written when spend crosses 50%, 80% or 100% of a budget you configured. Use it to alert before you overspend, and to see which periods or teams run hot.
@@ -632,15 +656,24 @@ Source: `src/metrics/skill-run-ledger.ts` and `src/transport/nr-ingest.ts`, `wor
 
 #### `AiSkillRunSummary`
 
-**What it is:** One record for each skill run once it ends, with how the run went: how many of its calls failed, how many retry alerts it raised and how many anti-patterns it hit. Use it to see which skills run clean and which fail or loop. It carries no cost, tokens or duration. Those are on the run's `AiWorkUnit` row, and `skill_run_id` joins the two.
+**What it is:** One record for each skill run once it ends, with how the run went: how many of its calls failed, how many retry alerts it raised and how many anti-patterns it hit, plus an inferred `outcome`. Use it to see which skills run clean and which fail or loop. It carries no cost, tokens or duration. Those are on the run's `AiWorkUnit` row, and `skill_run_id` joins the two.
 
-It is emitted at the same moment as the run's `AiWorkUnit` row, for the same runs, so it has the same timing and the same gaps as `AiWorkUnit`. A text-only `/<skill>` run has a row with zero counts. A run that an idle gap closes has one. A run is sent once. The row is not cost-bearing, so companion mode does not tag it.
+It is sent for the same runs as the run's `AiWorkUnit` row, with the same gaps, but it can come later. Preflight waits to see whether the same agent runs the same skill again, and sends the row when that agent opens a skill, makes a call outside one, or stops, when the session ends, or after 10 minutes. A main-agent run that is still open when the agent stops is sent at the next prompt, and running the same skill in a later prompt is not a rerun of it, so only a rerun inside the same turn, or after a turn that ended with no stop, counts. A text-only `/<skill>` run has a row with zero counts. A run that an idle gap closes has one. A run is sent once. The row is not cost-bearing, so companion mode does not tag it.
 
 The counts cover the run's own calls, which are the calls stamped with its `skill_run_id` that were recorded before the row was sent. A call recorded after that is on `AiToolCall` and `AiTurnCost` only, as for `AiWorkUnit`:
 
 - `error_count` counts the calls recorded as unsuccessful, including calls the user denied or interrupted, the same way the session's error count does. It follows a call whose outcome changes after it was recorded, such as an orphan whose late result shows it succeeded.
 - `retry_alert_count` counts the retry or thrash alerts raised by a call in the run. Each alert is also an `AiRetryAlert` row.
 - `anti_pattern_count` counts the anti-patterns found by running the anti-pattern detector over the run's calls alone, up to its first 500 calls. It can differ from the `AiAntiPattern` rows of the task the run sits in, since a task and a run close at different times and cover different calls. A run that a subagent opens counts only the subagent's calls.
+
+`outcome` is a heuristic over the counts above and over whether the same skill ran again straight after the run. It cannot see whether the work was right, so a run can be `succeeded` and still wrong, and a run that did its job after some failed calls reads as worse than it was. Rules, first match wins:
+
+- `unknown`: the run made no calls and the skill did not run again.
+- `failed`: half or more of its calls failed.
+- `partial`: a fifth or more of its calls failed, it raised a retry or thrash alert, it hit an anti-pattern, or the same agent opened the same skill as its next skill. A run with no calls that was rerun is also `partial`.
+- `succeeded`: none of the above, so one failed call among ten or more still counts as clean.
+
+A subagent's run is compared only with that subagent's next skill, and a main-agent run only with the main agent's.
 
 | Field                 | Type   | Description                                                                                             |
 | --------------------- | ------ | ------------------------------------------------------------------------------------------------------- |
@@ -656,6 +689,8 @@ The counts cover the run's own calls, which are the calls stamped with its `skil
 | `error_count`         | number | Of those, the calls that failed                                                                         |
 | `retry_alert_count`   | number | Retry or thrash alerts raised by a call in the run                                                      |
 | `anti_pattern_count`  | number | Anti-patterns found in the run's own calls                                                              |
+| `outcome`             | string | `succeeded`, `partial`, `failed` or `unknown`; see the rules below                                      |
+| `outcome_source`      | string | Always `inferred` today: Preflight's reading of the run, not a verdict from its author                  |
 | `session_id`          | string | Session the run belongs to; falls back to the engine's session when the run has none                    |
 | `agent_id`            | string | Subagent that opened the run; absent when the main agent did                                            |
 | `parent_session_id`   | string | Equals `session_id` when set, since a subagent shares its parent's session; absent for a main-agent run |
@@ -666,7 +701,7 @@ The counts cover the run's own calls, which are the calls stamped with its `skil
 | `project_id`          | string | Project identifier (if configured)                                                                      |
 | `org_id`              | string | Organization identifier (if configured)                                                                 |
 
-How each skill goes: `FROM AiSkillRunSummary SELECT count(*) AS runs, percentage(count(*), WHERE error_count > 0) AS 'runs with a failed call', percentage(count(*), WHERE retry_alert_count > 0 OR anti_pattern_count > 0) AS 'runs with retries or anti-patterns', average(tool_call_count) FACET skill_name SINCE 30 days ago`. What each skill costs: `FROM AiWorkUnit SELECT average(cost_usd), percentile(duration_ms, 50, 90) FACET skill_name SINCE 30 days ago`. Join the two on `skill_run_id` to put cost beside failures for the same run.
+How each skill goes: `FROM AiSkillRunSummary SELECT count(*) AS runs, percentage(count(*), WHERE error_count > 0) AS 'runs with a failed call', percentage(count(*), WHERE retry_alert_count > 0 OR anti_pattern_count > 0) AS 'runs with retries or anti-patterns', percentage(count(*), WHERE outcome = 'succeeded') AS 'inferred successes', average(tool_call_count) FACET skill_name SINCE 30 days ago`. What each skill costs: `FROM AiWorkUnit SELECT average(cost_usd), percentile(duration_ms, 50, 90) FACET skill_name SINCE 30 days ago`. Join the two on `skill_run_id` to put cost beside failures for the same run.
 
 Source: `src/metrics/skill-run-ledger.ts` and `src/transport/nr-ingest.ts`, `skillRunSummaryToNrEvent()` and `ingestSkillRunSummary()`
 
