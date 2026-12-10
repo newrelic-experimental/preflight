@@ -2,6 +2,7 @@ import { beforeAll, describe, it, expect } from '@jest/globals';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer as createHttpServer } from 'node:http';
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -159,9 +160,23 @@ describe('a stdio engine after counted calls are amended', () => {
     ['a session known at launch', true],
     ['a session adopted after launch', false],
   ])(
-    'reports the final outcomes in its MCP tools and local alerts (%s)',
+    'reports the final outcomes in its MCP tools, local alerts and homelab posts (%s)',
     async (_label, knownAtLaunch) => {
       const root = mkdtempSync(join(tmpdir(), 'nr-tool-amend-mcp-'));
+      const forwarded: Array<[string, boolean]> = [];
+      const homelab = createHttpServer((req, res) => {
+        let body = '';
+        req.on('data', (chunk: Buffer) => (body += chunk.toString()));
+        req.on('end', () => {
+          const { records } = JSON.parse(body) as {
+            records: Array<{ toolUseId: string; success: boolean }>;
+          };
+          for (const r of records) forwarded.push([r.toolUseId.split('_')[1]!, r.success]);
+          res.end('{}');
+        });
+      });
+      await new Promise<void>((r) => homelab.listen(0, '127.0.0.1', r));
+      const homelabPort = (homelab.address() as AddressInfo).port;
       const home = join(root, 'home');
       const store = join(root, 'store');
       const sid = randomUUID();
@@ -200,19 +215,27 @@ describe('a stdio engine after counted calls are amended', () => {
         NR_AI_MODE: 'local',
         NR_AI_DASHBOARD_PORT: String(port),
         NR_AI_ALERTS_INTERVAL_SECONDS: '5',
+        NEW_RELIC_AI_HOMELAB_URL: `http://127.0.0.1:${homelabPort}`,
+        NEW_RELIC_AI_HOMELAB_TOKEN: 'tool-amend-test',
         CLAUDECODE: '1',
         CLAUDE_CODE_ENTRYPOINT: 'cli',
       };
       if (knownAtLaunch) env.CLAUDE_JOB_DIR = join(root, 'job');
+      const other = randomUUID();
       const hook = (event: string, n: number, tool: string, input: object, extra: object) => {
-        const r = spawnSync(process.execPath, [join(dist, 'hooks', 'collector-script.js')], {
+        const session = n === 9 ? other : sid;
+        const collector = [process.execPath, join(dist, 'hooks', 'collector-script.js')];
+        // The other session's hook runs under a shell, so its parent is not the engine's.
+        const [cmd, ...args] =
+          n === 9 ? ['/bin/sh', '-c', '"$0" "$1"; :', ...collector] : collector;
+        const r = spawnSync(cmd!, args, {
           input: JSON.stringify({
             hook_event_name: event,
-            session_id: sid,
+            session_id: session,
             tool_name: tool,
             tool_input: input,
-            tool_use_id: `toolu_${n}_${sid}`,
-            cwd: '/tmp/tool-amend',
+            tool_use_id: `toolu_${n}_${session}`,
+            cwd: n === 9 ? '/tmp/tool-amend-other' : '/tmp/tool-amend',
             permission_mode: 'default',
             ...extra,
           }),
@@ -229,6 +252,8 @@ describe('a stdio engine after counted calls are amended', () => {
         stdio: ['pipe', 'pipe', 'ignore'],
       });
       const exited = new Promise((r) => child.once('exit', r));
+      let saved: ReturnType<SessionStore['loadSession']> = null;
+      let otherSaved: ReturnType<SessionStore['loadSession']> = null;
       let nextId = 1;
       let buffered = '';
       const waiting = new Map<number, (text: string) => void>();
@@ -272,14 +297,19 @@ describe('a stdio engine after counted calls are amended', () => {
         await sleep(4000);
         hook('PreToolUse', 1, 'Bash', { command: 'cargo build' }, {});
         hook('PostToolUseFailure', 1, 'Bash', { command: 'cargo build' }, failure);
-        hook('PreToolUse', 2, 'Bash', { command: 'make lint' }, {});
-        hook('PostToolUse', 2, 'Bash', { command: 'make lint' }, success);
-        hook('PostToolUseFailure', 2, 'Bash', { command: 'make lint' }, failure);
+        hook('PreToolUse', 2, 'Bash', { command: 'npm test' }, {});
+        hook('PostToolUse', 2, 'Bash', { command: 'npm test' }, success);
+        hook('PostToolUseFailure', 2, 'Bash', { command: 'npm test' }, failure);
         hook('PreToolUse', 3, 'Edit', edit, {});
         hook('PostToolUse', 3, 'Edit', edit, success);
         hook('PostToolUseFailure', 3, 'Edit', edit, failure);
         hook('PreToolUse', 4, 'Bash', { command: 'go vet' }, {});
         hook('PostToolUseFailure', 4, 'Bash', { command: 'go vet' }, failure);
+        if (!knownAtLaunch) {
+          hook('PreToolUse', 9, 'Bash', { command: 'make lint' }, {});
+          hook('PostToolUse', 9, 'Bash', { command: 'make lint' }, success);
+          hook('PostToolUseFailure', 9, 'Bash', { command: 'make lint' }, failure);
+        }
 
         const deadline = Date.now() + 20_000;
         let seen = await outcomes();
@@ -317,8 +347,28 @@ describe('a stdio engine after counted calls are amended', () => {
       } finally {
         child.kill('SIGTERM');
         await exited;
+        homelab.close();
+        saved = new SessionStore({ storagePath: store }).loadSession(sid);
+        otherSaved = new SessionStore({ storagePath: store }).loadSession(other);
         rmSync(root, { recursive: true, force: true });
       }
+      expect({
+        diffs: [saved?.qualityProxy?.diffApplyCleanCount, saved?.qualityProxy?.diffFailCount],
+        tests: [saved?.testRunCount, saved?.testPassCount],
+      }).toEqual({ diffs: [0, 1], tests: [1, 0] });
+      // A pending engine saves the other session it followed with its final outcome.
+      expect(otherSaved?.timeline?.map((e) => [e.toolName, e.success])).toEqual(
+        knownAtLaunch ? undefined : [['Bash', false]],
+      );
+      // Each amend reaches the forwarder once, after the call it amends.
+      expect(forwarded).toEqual([
+        ['1', false],
+        ['2', true],
+        ['2', false],
+        ['3', true],
+        ['3', false],
+        ['4', false],
+      ]);
     },
     60_000,
   );

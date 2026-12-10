@@ -2503,16 +2503,20 @@ async function main(): Promise<void> {
       }
       return rawRecord;
     };
-    const amendCountedCall = (record: ToolCallRecord): void => {
+    // An amend reaches each consumer the way its call did. recordForEverySession's
+    // consumers take it now, and onRecord's take it through runOrHold.
+    const amendForEverySession = (record: ToolCallRecord): void => {
       sessionTracker?.amendToolCall(record);
       localSessionAggregator.amendToolCall(record);
+      subagentAttribution.recordAgentToolCall(record);
+    };
+    const amendAdmittedCall = (record: ToolCallRecord): void => {
       taskDetector?.amendToolCall(record);
       qualityProxyTracker.amendToolCall(record);
       retryDetector.amendToolCall(record);
       turnTracker.amendToolCall(record);
       decisionTracker.amendToolCall(record);
       capturedAlertSnapshotCollector?.amendToolCall(record);
-      subagentAttribution.recordAgentToolCall(record);
       const index = toolCallBuffer.findIndex((r) => r.id === record.id);
       if (index >= 0) {
         const amended = amendRecord(toolCallBuffer[index]!, record);
@@ -2535,9 +2539,8 @@ async function main(): Promise<void> {
           skillActivationTracker.recordToolStart(event.sessionId, event.toolUseId, event.timestamp);
       },
       onRecordAmend: (record) => {
-        amendCountedCall(record);
-        // A held record replays its first outcome on adoption, so its amend replays after it.
-        holdForAdoption(record.sessionId, () => amendCountedCall(record));
+        amendForEverySession(record);
+        runOrHold(record.sessionId, () => amendAdmittedCall(record));
       },
       admitRecord: (incomingRecord) => {
         const rawRecord = recordForEverySession(incomingRecord);
