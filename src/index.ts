@@ -112,6 +112,7 @@ import { RecommendationEngine } from './metrics/recommendation-engine.js';
 import { RetryDetector } from './metrics/retry-detector.js';
 import { SessionTracker } from './metrics/session-tracker.js';
 import { SkillActivationTracker } from './metrics/skill-activation-tracker.js';
+import { createSkillIdentityResolver, skillIdentityBlocked } from './metrics/skill-identity.js';
 import {
   createSkillRunEmitter,
   createSkillRunSummaryEmitter,
@@ -1449,6 +1450,9 @@ async function main(): Promise<void> {
       getOwnSessionId: () => sessionTraceId,
       getSink: () => capturedNrIngest,
     };
+    const resolveSkillIdentity = createSkillIdentityResolver({
+      isHighSecurity: () => skillIdentityBlocked(config),
+    });
     const skillRunLedger = new SkillRunLedger(
       createWorkUnitEmitter(skillRunEmitterOptions),
       createSkillRunSummaryEmitter(skillRunEmitterOptions),
@@ -1458,7 +1462,7 @@ async function main(): Promise<void> {
     const skillActivationTracker = new SkillActivationTracker({
       onRunOpened: (stamp, ctx) => {
         emitSkillRunOpened(stamp, ctx);
-        skillRunLedger.recordRunOpened(stamp, ctx);
+        skillRunLedger.recordRunOpened(stamp, ctx, resolveSkillIdentity(stamp.name, ctx.cwd));
       },
       onRunIdleClosed: (stamp, timestamp) => skillRunLedger.recordRunClosed(stamp.runId, timestamp),
     });
@@ -2935,6 +2939,7 @@ async function main(): Promise<void> {
           frame.sessionId,
           frame.slashCommand ?? null,
           frame.timestamp,
+          frame.cwd,
         );
         runOrHold(frame.sessionId, () => {
           if (slashRun) turnCostAttributor.recordSkillRun(frame.sessionId, slashRun);
