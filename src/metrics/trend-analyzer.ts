@@ -270,17 +270,15 @@ function groupByWeek(
   for (const s of sessions) {
     // Cost can be booked to a day outside the recorded span, so its days count too.
     const times = Object.keys(s.costByDayUsd ?? {}).map(dayStartOfKey);
-    for (let t = Math.max(s.startTime, sinceMs - DAY_MS); t < lastActivityMs(s); t += DAY_MS) {
+    for (let t = Math.max(s.startTime, sinceMs - DAY_MS); t <= lastActivityMs(s); t += DAY_MS) {
       times.push(t);
     }
-    times.push(lastActivityMs(s));
     // A local day can fall in two UTC weeks, so look a day either side.
     const weeks = new Set(
       times.flatMap((t) => [t - DAY_MS, t, t + DAY_MS].map((x) => getIsoWeekId(new Date(x)))),
     );
     for (const week of weeks) {
       const w = weekWindow(week);
-      if (w.endMs <= sinceMs) continue;
       for (const windowed of windowedSessions([s], {
         ...w,
         startMs: Math.max(w.startMs, sinceMs),

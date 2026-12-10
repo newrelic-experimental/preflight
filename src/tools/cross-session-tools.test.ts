@@ -239,6 +239,8 @@ describe('Cross-session tool handlers', () => {
     const parsed = JSON.parse(handleGetSessionHistory(store, { since }).content[0]!.text);
 
     expect(parsed.sessions.map((s: { session_id: string }) => s.session_id)).toEqual(['resumed']);
+    const bobs = handleGetSessionHistory(store, { since, developer: 'bob' });
+    expect(JSON.parse(bobs.content[0]!.text).count).toBe(0);
   });
 
   it('handleGetSessionHistory returns error for invalid since date', () => {

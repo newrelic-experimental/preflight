@@ -589,6 +589,8 @@ describe('rankModelsByOutcome', () => {
     expect(report.recommendedModel).toBe('sonnet');
     expect(report.ranked[0]?.model).toBe('sonnet');
     expect(report.ranked[0]?.avgEfficiencyScore).toBeCloseTo(0.9, 1);
+    // Every fixture session passed 2 of 2 test runs.
+    expect(report.ranked[0]?.avgTaskSuccessRate).toBe(1);
     expect(report.ranked[1]?.model).toBe('opus');
     expect(report.ranked[1]?.avgEfficiencyScore).toBeCloseTo(0.6, 1);
   });
@@ -924,10 +926,13 @@ describe('TrendAnalyzer and resumed sessions', () => {
   const DAY_MS = 86_400_000;
   // Wednesday noon UTC, the same local date in almost every zone.
   const midweek = (week: string) => getWeekDateRange(week).start.getTime() + 2.5 * DAY_MS;
+  const calls = (...at: number[]) =>
+    at.map((timestamp) => ({ timestamp, toolName: 'Grep', durationMs: null, success: true }));
   const started = midweek('2026-W15');
   const resumed = midweek('2026-W16');
 
-  // Started in W15 with $3 and 3 calls, resumed in W16 with $1 and 1 call.
+  // Alice's session: started in W15 with $3 and 3 calls, resumed in W16 with
+  // $1 and 1 call, so its W16 counts scale by 0.25. Bob's session is all in W16.
   beforeEach(() => {
     saveAsWriter(
       store,
@@ -938,15 +943,30 @@ describe('TrendAnalyzer and resumed sessions', () => {
         estimatedCostUsd: 4,
         costByDayUsd: { [localDateKey(started)]: 3, [localDateKey(resumed)]: 1 },
         toolCallCount: 4,
-        timeline: [3, 1].flatMap((n, i) =>
-          Array.from({ length: n }, (_, j) => ({
-            timestamp: (i === 0 ? started : resumed) + j * 60_000,
-            toolName: 'Grep',
-            durationMs: null,
-            success: true,
-          })),
-        ),
+        timeline: calls(started, started + 1, started + 2, resumed),
         taskCount: 4,
+        testRunCount: 4,
+        testPassCount: 4,
+        tokensInput: 400,
+        tokensCacheRead: 400,
+        tokensCacheCreation: 400,
+      }),
+    );
+    saveAsWriter(
+      store,
+      makeSummary({
+        sessionId: 'fresh',
+        developer: 'bob',
+        startTime: resumed,
+        estimatedCostUsd: 1,
+        costByDayUsd: { [localDateKey(resumed)]: 1 },
+        toolCallCount: 1,
+        timeline: calls(resumed),
+        taskCount: 1,
+        testRunCount: 1,
+        testPassCount: 0,
+        tokensInput: 100,
+        tokensCacheRead: 0,
       }),
     );
   });
@@ -954,18 +974,94 @@ describe('TrendAnalyzer and resumed sessions', () => {
   it('splits its cost and calls across the weeks it was active in', () => {
     const analyzer = new TrendAnalyzer({ sessionStore: store });
 
-    expect(analyzer.computeTrends().weeklyCostTrend).toEqual([
+    const trends = analyzer.computeTrends();
+    expect(trends.weeklyCostTrend).toEqual([
       { week: '2026-W15', value: 3, sessionCount: 1 },
-      { week: '2026-W16', value: 1, sessionCount: 1 },
+      { week: '2026-W16', value: 2, sessionCount: 2 },
     ]);
-    expect(analyzer.compareWeeks('2026-W15', '2026-W16').costDelta).toBe(-2);
-    expect(analyzer.compareDeveloperToTeam('alice', '2026-W16').developerCost).toBe(1);
+    const w16 = (points: readonly { week: string; value: number }[]) =>
+      points.find((p) => p.week === '2026-W16')?.value;
+    // 1 + 1 calls over 4 × 0.25 + 1 tasks.
+    expect(w16(trends.weeklyToolCallTrend)).toBe(1);
+    // 4 × 0.25 + 0 passed of 4 × 0.25 + 1 runs.
+    expect(w16(trends.weeklyTaskSuccessTrend)).toBe(0.5);
+    // 400 × 0.25 cache reads over those, 400 × 0.25 cache writes and 400 × 0.25 + 100 input.
+    expect(w16(trends.weeklyCacheHitRateTrend)).toBe(0.25);
+    expect(analyzer.compareWeeks('2026-W15', '2026-W16').costDelta).toBe(-1);
+    const comparison = analyzer.compareDeveloperToTeam('alice', '2026-W16');
+    expect([comparison.developerCost, comparison.teamCost]).toEqual([1, 2]);
   });
 
   it('counts a week that began before `since` only from `since`', () => {
     const analyzer = new TrendAnalyzer({ sessionStore: store });
+    const since = new Date(started + DAY_MS);
 
-    const trends = analyzer.computeTrends({ since: new Date(started + DAY_MS) });
-    expect(trends.weeklyCostTrend).toEqual([{ week: '2026-W16', value: 1, sessionCount: 1 }]);
+    expect(analyzer.computeTrends({ since }).weeklyCostTrend).toEqual([
+      { week: '2026-W16', value: 2, sessionCount: 2 },
+    ]);
+    expect(analyzer.computeTrends({ since, developer: 'alice' }).weeklyCostTrend).toEqual([
+      { week: '2026-W16', value: 1, sessionCount: 1 },
+    ]);
+  });
+});
+
+describe('TrendAnalyzer weeks a session touched', () => {
+  const DAY_MS = 86_400_000;
+  const midweek = (week: string) => getWeekDateRange(week).start.getTime() + 2.5 * DAY_MS;
+  const weeksOf = () =>
+    new TrendAnalyzer({ sessionStore: store }).computeTrends().weeklyCostTrend.map((p) => p.week);
+
+  it('includes a session that ended the instant it started', () => {
+    const at = midweek('2026-W14');
+    saveAsWriter(store, makeSummary({ startTime: at, endTime: at, durationMs: 0 }));
+
+    expect(weeksOf()).toEqual(['2026-W14']);
+  });
+
+  it('puts a session an hour either side of a week boundary in its UTC week, in any zone', () => {
+    const boundary = getWeekDateRange('2026-W16').start.getTime();
+    for (const at of [boundary - 3_600_000, boundary + 3_600_000]) {
+      saveAsWriter(store, makeSummary({ startTime: at }));
+    }
+
+    expect(weeksOf()).toEqual(['2026-W15', '2026-W16']);
+  });
+
+  it('includes a week where the session made calls but booked no cost', () => {
+    const [w13, w14] = [midweek('2026-W13'), midweek('2026-W14')];
+    saveAsWriter(
+      store,
+      makeSummary({
+        startTime: w13,
+        endTime: w14 + 60_000,
+        costByDayUsd: { [localDateKey(w13)]: 0.05 },
+        toolCallCount: 2,
+        timeline: [w13, w14].map((timestamp) => ({
+          timestamp,
+          toolName: 'Read',
+          durationMs: null,
+          success: true,
+        })),
+      }),
+    );
+
+    expect(weeksOf()).toEqual(['2026-W13', '2026-W14']);
+  });
+
+  it('includes a week where cost was booked before the session started', () => {
+    const [w15, w16] = [midweek('2026-W15'), midweek('2026-W16')];
+    saveAsWriter(
+      store,
+      makeSummary({
+        startTime: w16,
+        estimatedCostUsd: 2,
+        costByDayUsd: { [localDateKey(w15)]: 1, [localDateKey(w16)]: 1 },
+      }),
+    );
+
+    expect(new TrendAnalyzer({ sessionStore: store }).computeTrends().weeklyCostTrend).toEqual([
+      { week: '2026-W15', value: 1, sessionCount: 1 },
+      { week: '2026-W16', value: 1, sessionCount: 1 },
+    ]);
   });
 });

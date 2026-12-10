@@ -578,6 +578,55 @@ describe('WeeklySummaryGenerator and resumed sessions', () => {
     expect(w15.totalTasksCompleted).toBe(3);
   });
 
+  it('scales counts kept without a day split by the cost share, and rounds them once', () => {
+    const store = new SessionStore({ storagePath: tmpDir });
+    const [w15, w16] = [midweek('2026-W15'), midweek('2026-W16')];
+    // $1 of $4 in W16, so its other counts scale by 0.25. Its timeline kept 2 of 6 calls.
+    saveAsWriter(
+      store,
+      makeSummary({
+        sessionId: 'resumed',
+        startTime: w15,
+        endTime: w16 + HOUR_MS,
+        estimatedCostUsd: 4,
+        costByDayUsd: { [localDateKey(w15)]: 3, [localDateKey(w16)]: 1 },
+        toolCallCount: 6,
+        toolBreakdown: { Grep: 5, Read: 1 },
+        timeline: [...calls(w15, 1), ...calls(w16, 1)],
+        taskCount: 2,
+        testRunCount: 4,
+        testPassCount: 4,
+      }),
+    );
+    saveAsWriter(
+      store,
+      makeSummary({
+        sessionId: 'fresh',
+        startTime: w16,
+        estimatedCostUsd: 1,
+        costByDayUsd: { [localDateKey(w16)]: 1 },
+        toolCallCount: 1,
+        toolBreakdown: { Read: 1 },
+        timeline: calls(w16, 1),
+        taskCount: 1,
+        testRunCount: 1,
+        testPassCount: 0,
+      }),
+    );
+
+    const summary = new WeeklySummaryGenerator({
+      storagePath: tmpDir,
+      sessionStore: store,
+    }).generate('2026-W16');
+    expect(summary.totalCostUsd).toBe(2);
+    // 6 × 0.25 + 1 = 2.5 calls, 2 × 0.25 + 1 = 1.5 tasks.
+    expect(summary.totalToolCalls).toBe(3);
+    expect(summary.toolBreakdown).toEqual({ Grep: 1, Read: 1 });
+    expect(summary.totalTasksCompleted).toBe(2);
+    // 4 × 0.25 + 1 = 2 test runs, 4 × 0.25 + 0 = 1 passed.
+    expect(summary.taskSuccessRate).toBe(0.5);
+  });
+
   it('splits an older record without a per-day cost map by its tool calls', () => {
     const generator = saveResumed(['2026-W15', '2026-W16'], [3, 1], false);
 
