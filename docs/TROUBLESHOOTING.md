@@ -58,7 +58,12 @@ nvm which <version>                          # -> the node binary path
 npm root -g                                  # -> the global node_modules path (for the args entry)
 ```
 
-Restart your AI tool after editing the config.
+`preflight install` also registers the server at user scope with the Claude Code CLI. That entry starts in folders where `~/.mcp.json` does not apply, so give it the same command and restart your AI tool after editing the config:
+
+```bash
+claude mcp remove --scope user newrelic-preflight
+claude mcp add --scope user newrelic-preflight -- /absolute/path/to/node /absolute/path/to/dist/index.js --stdio
+```
 
 ---
 

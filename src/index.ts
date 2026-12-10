@@ -2528,6 +2528,7 @@ async function main(): Promise<void> {
           skillRunLedger.recordAmend(toolCallBuffer[index]!, amended);
           toolCallBuffer[index] = amended;
         }
+        homelabForwarder?.enqueue(record);
       },
       admitRecord: (incomingRecord) => {
         const rawRecord = recordForEverySession(incomingRecord);
