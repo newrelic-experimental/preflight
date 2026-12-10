@@ -10,6 +10,18 @@ entry here; see [Changesets](CONTRIBUTING.md#changesets) in CONTRIBUTING.md. Rel
 (Added, Fixed, and so on). Later releases group them by semver bump: Major, Minor, or Patch
 Changes.
 
+## 1.81.0 - 2026-12-10
+
+### Minor Changes
+
+- Each skill run summary now says which version of the skill ran. On Claude Code, `AiSkillRunSummary` carries `skill_hash` (a short digest of the skill's `SKILL.md` as Preflight saw it when the run started), `skill_origin` (`plugin`, `repo` or `user`) and, for plugin skills, `skill_owner` (the plugin's author). Compare a skill's success rate before and after you edit it. The attributes are left off when the skill file can't be found, and nothing is read when `highSecurity` is on.
+
+### Patch Changes
+
+- A Copilot CLI tool call that another hook rewrites to failure now counts once, as a failed call with its error. The Copilot CLI reports that call with `PostToolUse` and then `PostToolUseFailure`, and neither carries a tool id, so the failure used to add a second record. The failure now takes the id of the call it follows when its input matches and no new call has started.
+- The homelab server now keeps the outcome of a tool call that two processes each drained half of. A `--stdio` engine and a `--local` dashboard on one store can each drain one half of a call, and both forward it. The server kept whichever copy arrived last, so a call that succeeded could show as a timeout. It now keeps the copy that saw the call end, as the saved session file already does, and it gets the late post that amends a timed-out call.
+- `preflight install` now registers the MCP server at user scope with the Claude Code CLI, as well as writing it to `~/.mcp.json`. Claude Code does not start a server that only lives in `~/.mcp.json` until you approve it in a prompt, so a user who never saw the prompt had working hooks and no data in New Relic, with no error. The user-scope entry starts in every folder with no prompt. When the `claude` CLI is not found, or refuses the registration, the install still succeeds, warns, and prints the one command to run once Claude Code is installed. Running the install again replaces the entry. `preflight uninstall` removes it along with Preflight's hooks and `~/.mcp.json` entry. A `--project` install does not register at user scope.
+
 ## 1.80.0 - 2026-12-09
 
 ### Minor Changes
