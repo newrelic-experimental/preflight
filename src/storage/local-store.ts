@@ -159,16 +159,21 @@ export function breadcrumbWriters(storagePath: string): string[] {
  * a live owner.
  */
 export function hasLiveOwningEngine(storagePath: string, sessionId: string): boolean {
-  if (!SESSION_ID_RE.test(sessionId)) return false;
+  return liveOwningEnginePid(storagePath, sessionId) !== null;
+}
+
+/** The pid hasLiveOwningEngine() found alive, or null when it would return false. */
+export function liveOwningEnginePid(storagePath: string, sessionId: string): number | null {
+  if (!SESSION_ID_RE.test(sessionId)) return null;
   const heartbeatPath = resolve(storagePath, `active-${sessionId}.pid`);
-  if (!existsSync(heartbeatPath)) return false;
+  if (!existsSync(heartbeatPath)) return null;
   try {
     const pid = Number.parseInt(readFileSync(heartbeatPath, 'utf-8').trim(), 10);
-    return isPidAlive(pid);
+    return isPidAlive(pid) ? pid : null;
   } catch {
     // Unreadable heartbeat — treat as not-live; gcOrphanBuffers() cleans up
     // a genuinely dead/corrupt heartbeat file separately.
-    return false;
+    return null;
   }
 }
 
