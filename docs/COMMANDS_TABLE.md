@@ -506,6 +506,57 @@ Source: `src/tools/workflow-tools.ts`
 
 ---
 
+### `nr_observe_report_skill_outcome`
+
+Report how the skill run you are in went, as the skill's author defines success. The outcome goes on that run's `AiSkillRunSummary` row with `outcome_source: reported`; Preflight's own reading stays on the same row as `inferred_outcome`. A run that never calls it keeps its inferred outcome.
+
+**Parameters:**
+
+| Parameter      | Type   | Required | Description                                                                                                                                                                   |
+| -------------- | ------ | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `skill`        | string | Yes      | Name of the skill you are running. Must match the main agent's open run (`/review`, `review` and `plugin:review` match alike) unless `skill_run_id` is given                  |
+| `outcome`      | string | Yes      | `"succeeded"`, `"partial"`, or `"failed"`                                                                                                                                     |
+| `reason`       | string | No       | Short reason code: lowercase words joined by underscores, at most 48 characters and 6 words, no digits, such as `tests_failed`. Free text and secret-like values are rejected |
+| `notes`        | string | No       | Free-text notes, cut to 1024 characters and redacted. Sent as `AiSkillRunNote` only when content recording is on                                                              |
+| `skill_run_id` | string | No       | Run to report on, in place of the main agent's open run                                                                                                                       |
+
+**Returns:**
+
+```json
+{
+  "recorded": true,
+  "skill_run_id": "01JABC...",
+  "outcome": "succeeded",
+  "reason": "all_green",
+  "notes_recorded": false
+}
+```
+
+`notes_recorded` is `false` when no notes were given or content recording is off (`recordContent`, always off under `highSecurity`).
+
+**Errors:** with no open run and no `skill_run_id`, with a `skill` that is not the open run, with an unknown `skill_run_id`, or when the run's `AiSkillRunSummary` was already sent, the tool returns an error and records nothing. Report while the skill is still active. A report made after the run closed still counts while its summary is waiting to be sent (see `AiSkillRunSummary`). A second report for the same run replaces the first. Without `skill_run_id` the tool reports on the main agent's open run only: when that run is another skill than `skill`, it errors and records nothing, so a subagent's report cannot land on its parent's run. A subagent's own run is not reachable that way.
+
+**Data source:** `SkillRunLedger`, `SkillActivationTracker`
+
+**Requires:** a running engine that holds the skill run ledger (the `--stdio` server)
+
+To have a skill report, add this to its `SKILL.md`:
+
+```markdown
+## Report the outcome
+
+When the work above is finished, call the `nr_observe_report_skill_outcome` tool once with `skill` set to this skill's name. Set `outcome` to
+`succeeded` if every step completed and its checks passed, `partial` if some did not, or `failed` if the
+goal was not met. Add a short `reason` such as `tests_failed`, letters and underscores only, when it is not `succeeded`.
+Call it before you give your final answer.
+```
+
+Reported outcomes skew optimistic, so compare `outcome` where `outcome_source = 'reported'` with `inferred_outcome` before trusting it.
+
+Source: `src/tools/skill-outcome-tool.ts`, `src/metrics/skill-run-ledger.ts`
+
+---
+
 ### `nr_observe_mark_task_boundary`
 
 Explicitly mark the end of the current task. This is the universal task-boundary signal — call it on any platform, but it's the only boundary signal on platforms other than Claude Code, which also infers boundaries from its own `AskUserQuestion`/`TaskUpdate` tool calls.

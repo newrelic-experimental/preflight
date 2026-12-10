@@ -780,6 +780,7 @@ describe('registerWorkflowTools()', () => {
       'nr_observe_get_workflow_trace',
       'nr_observe_mark_task_boundary',
       'nr_observe_report_feedback',
+      'nr_observe_report_skill_outcome',
     ]);
     const result = await handlers.nr_observe_get_workflow_trace!(undefined);
     expect(result.isError).toBe(true);

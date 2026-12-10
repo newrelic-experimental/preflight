@@ -410,6 +410,20 @@ export function isAwaitingLatePost(record: Pick<ToolCallRecord, 'errorType'>): b
   return record.errorType !== undefined && AMENDABLE_ERROR_TYPES.has(record.errorType);
 }
 
+/**
+ * Copies of one call, given oldest first, in the order every view keeps them:
+ * a copy that saw the call end (its post or its failure) before one still
+ * awaiting a late post, and otherwise the newer first.
+ */
+export function preferredCopiesFirst<T>(
+  oldestFirst: readonly T[],
+  copyOf: (item: T) => Pick<ToolCallRecord, 'errorType'>,
+): T[] {
+  return [...oldestFirst]
+    .reverse()
+    .sort((a, b) => Number(isAwaitingLatePost(copyOf(a))) - Number(isAwaitingLatePost(copyOf(b))));
+}
+
 export function amendRecord(previous: ToolCallRecord, amend: ToolCallRecord): ToolCallRecord {
   const { errorType: _replaced, ...intake } = previous;
   return { ...intake, ...amend };

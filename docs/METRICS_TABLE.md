@@ -675,35 +675,59 @@ The counts cover the run's own calls, which are the calls stamped with its `skil
 
 A subagent's run is compared only with that subagent's next skill, and a main-agent run only with the main agent's.
 
-| Field                 | Type   | Description                                                                                             |
-| --------------------- | ------ | ------------------------------------------------------------------------------------------------------- |
-| `eventType`           | string | Always `"AiSkillRunSummary"`                                                                            |
-| `event_version`       | number | Always `1`                                                                                              |
-| `timestamp`           | number | Unix epoch milliseconds when the run ended                                                              |
-| `skill_name`          | string | Skill whose run this is (redacted, as on `AiToolCall`)                                                  |
-| `skill_source`        | string | `tool` or `slash`                                                                                       |
-| `skill_run_id`        | string | Matches `skill_run_id` on the run's `AiSkillRun`, `AiWorkUnit`, `AiToolCall` and `AiTurnCost` rows      |
-| `skill_parent_run_id` | string | The run that was open when this one started; absent when none was                                       |
-| `started_at`          | number | Unix epoch milliseconds when the run opened, the same as its `AiSkillRun` `timestamp`                   |
-| `tool_call_count`     | number | Tool calls made inside the run, the denominator for the counts below                                    |
-| `error_count`         | number | Of those, the calls that failed                                                                         |
-| `retry_alert_count`   | number | Retry or thrash alerts raised by a call in the run                                                      |
-| `anti_pattern_count`  | number | Anti-patterns found in the run's own calls                                                              |
-| `outcome`             | string | `succeeded`, `partial`, `failed` or `unknown`; see the rules below                                      |
-| `outcome_source`      | string | Always `inferred` today: Preflight's reading of the run, not a verdict from its author                  |
-| `session_id`          | string | Session the run belongs to; falls back to the engine's session when the run has none                    |
-| `agent_id`            | string | Subagent that opened the run; absent when the main agent did                                            |
-| `parent_session_id`   | string | Equals `session_id` when set, since a subagent shares its parent's session; absent for a main-agent run |
-| `developer`           | string | Developer identifier                                                                                    |
-| `app_name`            | string | Application name                                                                                        |
-| `platform`            | string | Same as `AiWorkUnit`; `"claude-code"` when neither the opening call nor the first priced turn has one   |
-| `team_id`             | string | User-defined team label (if configured)                                                                 |
-| `project_id`          | string | Project identifier (if configured)                                                                      |
-| `org_id`              | string | Organization identifier (if configured)                                                                 |
+A skill can report its own outcome with `nr_observe_report_skill_outcome`. The row then carries that outcome as `outcome` with `outcome_source: reported`, and `inferred_outcome` keeps what the rules above gave. A model that grades its own work leans optimistic, so filter on `outcome_source` and compare the two before trusting a reported success. The report is accepted while the run is open, closed and waiting on pricing, or held for the next skill; once the row is sent it is too late and the tool returns an error. The row is not rewritten.
 
-How each skill goes: `FROM AiSkillRunSummary SELECT count(*) AS runs, percentage(count(*), WHERE error_count > 0) AS 'runs with a failed call', percentage(count(*), WHERE retry_alert_count > 0 OR anti_pattern_count > 0) AS 'runs with retries or anti-patterns', percentage(count(*), WHERE outcome = 'succeeded') AS 'inferred successes', average(tool_call_count) FACET skill_name SINCE 30 days ago`. What each skill costs: `FROM AiWorkUnit SELECT average(cost_usd), percentile(duration_ms, 50, 90) FACET skill_name SINCE 30 days ago`. Join the two on `skill_run_id` to put cost beside failures for the same run.
+| Field                 | Type   | Description                                                                                                           |
+| --------------------- | ------ | --------------------------------------------------------------------------------------------------------------------- |
+| `eventType`           | string | Always `"AiSkillRunSummary"`                                                                                          |
+| `event_version`       | number | Always `1`                                                                                                            |
+| `timestamp`           | number | Unix epoch milliseconds when the run ended                                                                            |
+| `skill_name`          | string | Skill whose run this is (redacted, as on `AiToolCall`)                                                                |
+| `skill_source`        | string | `tool` or `slash`                                                                                                     |
+| `skill_run_id`        | string | Matches `skill_run_id` on the run's `AiSkillRun`, `AiWorkUnit`, `AiToolCall` and `AiTurnCost` rows                    |
+| `skill_parent_run_id` | string | The run that was open when this one started; absent when none was                                                     |
+| `started_at`          | number | Unix epoch milliseconds when the run opened, the same as its `AiSkillRun` `timestamp`                                 |
+| `tool_call_count`     | number | Tool calls made inside the run, the denominator for the counts below                                                  |
+| `error_count`         | number | Of those, the calls that failed                                                                                       |
+| `retry_alert_count`   | number | Retry or thrash alerts raised by a call in the run                                                                    |
+| `anti_pattern_count`  | number | Anti-patterns found in the run's own calls                                                                            |
+| `outcome`             | string | `succeeded`, `partial`, `failed` or `unknown`. The reported outcome when `outcome_source` is `reported`               |
+| `outcome_source`      | string | `inferred`: Preflight's reading of the run. `reported`: the run's model said so via `nr_observe_report_skill_outcome` |
+| `inferred_outcome`    | string | Preflight's own reading of the run, present on every row, so a reported outcome can be compared with it               |
+| `outcome_reason`      | string | The reason code the run reported; present only when `outcome_source` is `reported` and a reason was given             |
+| `session_id`          | string | Session the run belongs to; falls back to the engine's session when the run has none                                  |
+| `agent_id`            | string | Subagent that opened the run; absent when the main agent did                                                          |
+| `parent_session_id`   | string | Equals `session_id` when set, since a subagent shares its parent's session; absent for a main-agent run               |
+| `developer`           | string | Developer identifier                                                                                                  |
+| `app_name`            | string | Application name                                                                                                      |
+| `platform`            | string | Same as `AiWorkUnit`; `"claude-code"` when neither the opening call nor the first priced turn has one                 |
+| `team_id`             | string | User-defined team label (if configured)                                                                               |
+| `project_id`          | string | Project identifier (if configured)                                                                                    |
+| `org_id`              | string | Organization identifier (if configured)                                                                               |
+
+How each skill goes: `FROM AiSkillRunSummary SELECT count(*) AS runs, percentage(count(*), WHERE error_count > 0) AS 'runs with a failed call', percentage(count(*), WHERE retry_alert_count > 0 OR anti_pattern_count > 0) AS 'runs with retries or anti-patterns', percentage(count(*), WHERE inferred_outcome = 'succeeded') AS 'inferred successes', average(tool_call_count) FACET skill_name SINCE 30 days ago`. What each skill costs: `FROM AiWorkUnit SELECT average(cost_usd), percentile(duration_ms, 50, 90) FACET skill_name SINCE 30 days ago`. Join the two on `skill_run_id` to put cost beside failures for the same run.
 
 Source: `src/metrics/skill-run-ledger.ts` and `src/transport/nr-ingest.ts`, `skillRunSummaryToNrEvent()` and `ingestSkillRunSummary()`
+
+#### `AiSkillRunNote`
+
+**What it is:** The free-text notes a run's model attached to its reported outcome, one row per report that carried notes. It is separate from `AiSkillRunSummary` because notes are user-authored text: the type is `personal-only`, so a tier other than `default` logs a warning when it is routed there. Notes are cut to 1024 characters and redacted. Nothing is sent unless `recordContent` is on, and `highSecurity` keeps it off.
+
+| Field           | Type   | Description                                                 |
+| --------------- | ------ | ----------------------------------------------------------- |
+| `eventType`     | string | Always `"AiSkillRunNote"`                                   |
+| `event_version` | number | Always `1`                                                  |
+| `timestamp`     | number | Unix epoch milliseconds when the report was made            |
+| `skill_run_id`  | string | Matches `skill_run_id` on the run's `AiSkillRunSummary` row |
+| `notes`         | string | The redacted notes                                          |
+| `session_id`    | string | Session the engine reports for                              |
+| `developer`     | string | Developer identifier                                        |
+| `app_name`      | string | Application name                                            |
+| `team_id`       | string | User-defined team label (if configured)                     |
+| `project_id`    | string | Project identifier (if configured)                          |
+| `org_id`        | string | Organization identifier (if configured)                     |
+
+Source: `src/tools/skill-outcome-tool.ts` and `src/transport/nr-ingest.ts`, `skillRunNoteToNrEvent()` and `ingestSkillRunNote()`
 
 ### Setup Validation
 
@@ -771,6 +795,20 @@ Emitted every 60 seconds alongside session gauges (only when a `CostTracker` is 
 The `ai.cost.*` gauges below are cumulative per session: every 60 seconds the session's running total is sent again as a new data point. Do not `sum()` them across a time window, because that adds the same session's total once per minute. Take the session's value with `max()` (not `latest()`, which returns null on these summary metrics), then add across sessions: `FROM (FROM Metric SELECT max(ai.cost.session_total_usd) AS cost FACET session_id LIMIT MAX) SELECT sum(cost)`. A ratio of two summed gauges, such as cache hit rate, stays close to the right value because the repetition mostly cancels.
 
 The `ai.git.*` gauges in [Git Metrics](#mcp-server--git-metrics) are cumulative per session too, so read them the same way: `max()` per `session_id`, then add across sessions. Each counts only the git commands that session ran, so the sum no longer repeats a pull request once per later session, and the Cost per PR widgets on the Adoption and Cost dashboard no longer read low for that reason. A session's count can still read low in the cases [Git Metrics](#mcp-server--git-metrics) lists.
+
+`ai.cost.session_total_usd` counts more usage than `AiTurnCost` does, and it can overstate spend for a session that was resumed on an older Preflight:
+
+- **What each source counts.** The gauge counts the main agent's token reports, subagent turns, `nr_observe_report_tokens` self-reports, and byte-size estimates made before a session's first exact report. `AiTurnCost` counts only the main agent's token reports, and only for the session the process owns. Subagent spend is on `AiSubagentTurn.usd`, keyed on `parent_session_id`. For one session, `AiTurnCost` plus `AiSubagentTurn` should add up to the gauge minus the self-reports, the estimates, and the total saved before a restart, so a larger gap points to an inflated gauge. `AiSubagentTurn` can also read high, because a turn Preflight priced but did not count, such as a duplicate it read twice, still sends its `usd`; the check below takes one value per `message_id`.
+- **A `local-<timestamp>` `session_id` is not one session.** A `--local` process has no session of its own, so it sends one total for every session it drained, and no `AiTurnCost` rows carry that id. Leave these ids out when you compare the gauge with `AiTurnCost`.
+- **Sessions resumed before 1.69.0 can read high.** Before 1.69.0 (1.71.0 for subagent turns), a session resumed after Preflight had dropped its saved transcript read position read the whole transcript again and billed every old turn a second time. The inflated total was saved with the session, and the gauge starts from the saved total, so such a session's series starts high and stays high. A fixed Preflight does not lower it. The first resume after upgrading can also bill once more the turns that were billed before the record of billed turns existed, back as far as `retainSessionsDays` (90 by default; with `null` there is no limit). After that the totals are exact.
+
+To check a session, compare the gauge with the events:
+
+```
+FROM Metric SELECT max(ai.cost.session_total_usd) WHERE session_id = '<id>' SINCE 90 days ago
+FROM AiTurnCost SELECT sum(cost_usd) WHERE session_id = '<id>' SINCE 90 days ago
+FROM (FROM AiSubagentTurn SELECT latest(usd) AS usd WHERE parent_session_id = '<id>' FACET message_id LIMIT MAX) SELECT sum(usd) SINCE 90 days ago
+```
 
 | Metric Name                      | Value | How Computed                                                                                     | What it tells you                                                                                                                                 |
 | -------------------------------- | ----- | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
