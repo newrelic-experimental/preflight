@@ -329,10 +329,8 @@ function aggregateDeveloperSessions(sessions: readonly WindowedSession[]): Devel
       efficiencyCount++;
     }
 
-    const callShare =
-      session.toolCallCount > 0 ? share.toolCalls / session.toolCallCount : share.weight;
-    for (const [tool, count] of Object.entries(session.toolBreakdown)) {
-      toolBreakdown[tool] = (toolBreakdown[tool] ?? 0) + count * callShare;
+    for (const [tool, count] of Object.entries(share.toolBreakdown)) {
+      toolBreakdown[tool] = (toolBreakdown[tool] ?? 0) + count;
     }
 
     for (const ap of session.antiPatterns) {

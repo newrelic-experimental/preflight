@@ -627,6 +627,39 @@ describe('WeeklySummaryGenerator and resumed sessions', () => {
     expect(summary.taskSuccessRate).toBe(0.5);
   });
 
+  it("counts each tool's calls inside the week from the session's timeline", () => {
+    const store = new SessionStore({ storagePath: tmpDir });
+    const [w15, w16] = [midweek('2026-W15'), midweek('2026-W16')];
+    const call = (timestamp: number, toolName: string) => ({
+      timestamp,
+      toolName,
+      durationMs: null,
+      success: true,
+    });
+    saveAsWriter(
+      store,
+      makeSummary({
+        sessionId: 'resumed',
+        startTime: w15,
+        endTime: w16 + HOUR_MS,
+        estimatedCostUsd: 2,
+        costByDayUsd: { [localDateKey(w15)]: 1, [localDateKey(w16)]: 1 },
+        toolCallCount: 4,
+        toolBreakdown: { Read: 2, Edit: 1, Bash: 1 },
+        timeline: [
+          call(w15, 'Read'),
+          call(w15 + 1, 'Read'),
+          call(w16, 'Edit'),
+          call(w16 + 1, 'Bash'),
+        ],
+      }),
+    );
+
+    const generator = new WeeklySummaryGenerator({ storagePath: tmpDir, sessionStore: store });
+    expect(generator.generate('2026-W16').toolBreakdown).toEqual({ Edit: 1, Bash: 1 });
+    expect(generator.generate('2026-W15').toolBreakdown).toEqual({ Read: 2 });
+  });
+
   it('splits an older record without a per-day cost map by its tool calls', () => {
     const generator = saveResumed(['2026-W15', '2026-W16'], [3, 1], false);
 

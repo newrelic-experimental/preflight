@@ -625,7 +625,7 @@ Paginated list of past sessions with summary metrics.
 
 **Data source:** `SessionStore`
 
-**How it works:** Loads all session summary JSON files from `~/.newrelic-preflight/sessions/`, applies optional date and developer filters, returns the last N sessions ordered by start time.
+**How it works:** Loads all session summary JSON files from `~/.newrelic-preflight/sessions/`, applies optional date and developer filters, returns the last N sessions ordered by start time. With `since`, a session is listed when it had activity on or after that time, so a session resumed after `since` is listed even though it started earlier.
 
 **Requires:** `SessionStore`
 
@@ -650,7 +650,7 @@ Weekly aggregate report with per-developer breakdown.
 **How it works:**
 
 1. Resolves the target week (current ISO week if not specified or `"latest"`)
-2. Loads or generates the weekly summary by aggregating all sessions in that week
+2. Loads or generates the weekly summary by aggregating every session active in that week (Monday 00:00 UTC to the next Monday), counting only the part of each session inside the week: cost from its per-day cost, tool calls from its timeline, and other counts scaled by its share of cost. Efficiency and anti-patterns count whole for each active session
 3. Groups metrics by developer
 4. Computes: average efficiency, total cost, test pass rates, tool call counts, anti-pattern counts
 
@@ -824,7 +824,7 @@ Cost attribution by outcome type with waste ratio and ROI estimate.
 }
 ```
 
-**Data source:** `CostPerOutcomeAnalyzer`, `TaskDetector`
+**Data source:** `CostPerOutcomeAnalyzer`, `TaskDetector`, and persisted sessions when a `SessionStore` is available. With `since`, each session active since then counts with only its cost after `since`.
 
 **Outcome classification (priority order — first match wins):**
 

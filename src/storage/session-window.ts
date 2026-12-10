@@ -24,6 +24,7 @@ type WindowSource = Pick<
   | 'costByDayUsd'
   | 'timeline'
 > &
+  Partial<Pick<FullSessionSummary, 'toolBreakdown'>> &
   AttributableActivity;
 
 /** The part of one session's activity that falls inside a window. */
@@ -35,6 +36,8 @@ export interface WindowShare {
   readonly costByDayUsd: Readonly<Record<string, number>>;
   /** Timeline calls in the window, or `toolCallCount * weight` when the timeline dropped calls. */
   readonly toolCalls: number;
+  /** `toolCalls` by tool name, counted the same way. */
+  readonly toolBreakdown: Readonly<Record<string, number>>;
 }
 
 /** The last `days` local calendar days, today included, as History counts them. */
@@ -75,7 +78,7 @@ export function dayStartOfKey(key: string): number {
  */
 export function windowShare(s: WindowSource, w: ActivityWindow): WindowShare {
   if (s.costByDayUsd === undefined && !hasAttributableActivity(s)) {
-    return { weight: 0, costUsd: 0, costByDayUsd: {}, toolCalls: 0 };
+    return { weight: 0, costUsd: 0, costByDayUsd: {}, toolCalls: 0, toolBreakdown: {} };
   }
   const start = s.startTime;
   const last = lastActivityMs(s);
@@ -92,6 +95,7 @@ export function windowShare(s: WindowSource, w: ActivityWindow): WindowShare {
       costUsd: lifetimeUsd,
       costByDayUsd: s.costByDayUsd ?? {},
       toolCalls: s.toolCallCount,
+      toolBreakdown: s.toolBreakdown ?? {},
     };
   }
 
@@ -127,11 +131,20 @@ export function windowShare(s: WindowSource, w: ActivityWindow): WindowShare {
       : Object.values(costByDayUsd).reduce((sum, usd) => sum + usd, 0);
   const weight =
     lifetimeUsd > 0 ? Math.min(1, costUsd / lifetimeUsd) : shareIn(-Infinity, Infinity);
+  // null-proto: tool names come from disk.
+  const toolBreakdown = Object.create(null) as Record<string, number>;
+  if (timeline.length >= s.toolCallCount) {
+    for (const t of timeline) {
+      if (inWindow(t.timestamp)) toolBreakdown[t.toolName] = (toolBreakdown[t.toolName] ?? 0) + 1;
+    }
+  } else {
+    for (const [tool, n] of Object.entries(s.toolBreakdown ?? {})) toolBreakdown[tool] = n * weight;
+  }
   const toolCalls =
     timeline.length >= s.toolCallCount
       ? timeline.filter((t) => inWindow(t.timestamp)).length
       : s.toolCallCount * weight;
-  return { weight, costUsd, costByDayUsd, toolCalls };
+  return { weight, costUsd, costByDayUsd, toolCalls, toolBreakdown };
 }
 
 /** The session with its cost cut to the window's part. */
@@ -148,6 +161,7 @@ export function wholeSession(session: FullSessionSummary): WindowedSession {
       costUsd: session.estimatedCostUsd ?? 0,
       costByDayUsd: session.costByDayUsd ?? {},
       toolCalls: session.toolCallCount,
+      toolBreakdown: session.toolBreakdown,
     },
   };
 }

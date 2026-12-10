@@ -44,6 +44,7 @@ describe('windowShare', () => {
       costUsd: 6,
       costByDayUsd: { [localDateKey(DAY)]: 6 },
       toolCalls: 3,
+      toolBreakdown: { Read: 3 },
     });
   });
 
@@ -92,7 +93,13 @@ describe('windowShare', () => {
 
   it('splits by elapsed time when there are no calls to go by', () => {
     const share = windowShare(source({}), fromNoon);
-    expect(share).toEqual({ weight: 0.5, costUsd: 4, costByDayUsd: {}, toolCalls: 2 });
+    expect(share).toEqual({
+      weight: 0.5,
+      costUsd: 4,
+      costByDayUsd: {},
+      toolCalls: 2,
+      toolBreakdown: {},
+    });
   });
 
   it('counts a session inside the window whole, including calls its timeline dropped', () => {
@@ -100,7 +107,13 @@ describe('windowShare', () => {
       startMs: at(0),
       endMs: Infinity,
     });
-    expect(share).toEqual({ weight: 1, costUsd: 8, costByDayUsd: {}, toolCalls: 7 });
+    expect(share).toEqual({
+      weight: 1,
+      costUsd: 8,
+      costByDayUsd: {},
+      toolCalls: 7,
+      toolBreakdown: {},
+    });
   });
 
   it('keeps cost booked to a day the session’s recorded span does not reach', () => {
@@ -132,6 +145,7 @@ describe('windowShare', () => {
       costUsd: 1,
       costByDayUsd: { [localDateKey(DAY)]: 1 },
       toolCalls: 50,
+      toolBreakdown: {},
     });
   });
 
@@ -146,6 +160,7 @@ describe('windowShare', () => {
         costUsd: 0,
         costByDayUsd: {},
         toolCalls: 0,
+        toolBreakdown: {},
       });
       expect(todayCostOfSummary(s, localDateKey(DAY), at(12)).costUsd).toBe(0);
     }
@@ -154,7 +169,7 @@ describe('windowShare', () => {
   });
 
   it('counts nothing for a session that ended before the window or started after it', () => {
-    const none = { weight: 0, costUsd: 0, costByDayUsd: {}, toolCalls: 0 };
+    const none = { weight: 0, costUsd: 0, costByDayUsd: {}, toolCalls: 0, toolBreakdown: {} };
     expect(windowShare(source({}), { startMs: at(17), endMs: Infinity })).toEqual(none);
     expect(windowShare(source({}), { startMs: at(0), endMs: at(8) })).toEqual(none);
     const instant = source({ endTime: at(8), durationMs: 0 });
@@ -206,6 +221,7 @@ describe('windowedSessions', () => {
       costUsd: 3,
       costByDayUsd: { [localDateKey(DAY)]: 3 },
       toolCalls: 0,
+      toolBreakdown: {},
     });
   });
 
