@@ -2519,6 +2519,7 @@ async function main(): Promise<void> {
         skillRunLedger.recordAmend(toolCallBuffer[index]!, amended);
         toolCallBuffer[index] = amended;
       }
+      homelabForwarder?.enqueue(record);
     };
     eventProcessor = new HookEventProcessor({
       store: localStore,
