@@ -6,6 +6,7 @@ import { createServer as createHttpServer } from 'node:http';
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { appendToHookBuffer } from './storage/hook-buffer.js';
 import { SessionStore } from './storage/session-store.js';
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -221,21 +222,15 @@ describe('a stdio engine after counted calls are amended', () => {
         CLAUDE_CODE_ENTRYPOINT: 'cli',
       };
       if (knownAtLaunch) env.CLAUDE_JOB_DIR = join(root, 'job');
-      const other = randomUUID();
       const hook = (event: string, n: number, tool: string, input: object, extra: object) => {
-        const session = n === 9 ? other : sid;
-        const collector = [process.execPath, join(dist, 'hooks', 'collector-script.js')];
-        // The other session's hook runs under a shell, so its parent is not the engine's.
-        const [cmd, ...args] =
-          n === 9 ? ['/bin/sh', '-c', '"$0" "$1"; :', ...collector] : collector;
-        const r = spawnSync(cmd!, args, {
+        const r = spawnSync(process.execPath, [join(dist, 'hooks', 'collector-script.js')], {
           input: JSON.stringify({
             hook_event_name: event,
-            session_id: session,
+            session_id: sid,
             tool_name: tool,
             tool_input: input,
-            tool_use_id: `toolu_${n}_${session}`,
-            cwd: n === 9 ? '/tmp/tool-amend-other' : '/tmp/tool-amend',
+            tool_use_id: `toolu_${n}_${sid}`,
+            cwd: '/tmp/tool-amend',
             permission_mode: 'default',
             ...extra,
           }),
@@ -243,6 +238,20 @@ describe('a stdio engine after counted calls are amended', () => {
         });
         expect(r.status).toBe(0);
       };
+      // The collector's breadcrumbs could make the engine adopt the other session,
+      // so its events go straight into its buffer.
+      const other = randomUUID();
+      const otherEvent = (event: object) =>
+        appendToHookBuffer(
+          join(store, `buffer-${other}.jsonl`),
+          JSON.stringify({
+            tool: 'Bash',
+            sessionId: other,
+            toolUseId: `toolu_9_${other}`,
+            timestamp: Date.now(),
+            ...event,
+          }) + '\n',
+        );
       const failure = { error: 'Command exited with non-zero status code 1', is_interrupt: false };
       const success = { tool_response: { success: true, stdout: '', exit_code: 0 } };
       const edit = { file_path: '/tmp/tool-amend/a.ts', old_string: 'a', new_string: 'b' };
@@ -306,9 +315,9 @@ describe('a stdio engine after counted calls are amended', () => {
         hook('PreToolUse', 4, 'Bash', { command: 'go vet' }, {});
         hook('PostToolUseFailure', 4, 'Bash', { command: 'go vet' }, failure);
         if (!knownAtLaunch) {
-          hook('PreToolUse', 9, 'Bash', { command: 'make lint' }, {});
-          hook('PostToolUse', 9, 'Bash', { command: 'make lint' }, success);
-          hook('PostToolUseFailure', 9, 'Bash', { command: 'make lint' }, failure);
+          otherEvent({ mode: 'pre', toolInput: { command: 'make lint' } });
+          otherEvent({ mode: 'post', success: true });
+          otherEvent({ mode: 'post', success: false, error: 'exit 1', isInterrupt: false });
         }
 
         const deadline = Date.now() + 20_000;
