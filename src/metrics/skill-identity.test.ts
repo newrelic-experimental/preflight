@@ -278,7 +278,7 @@ describe('resolveSkillIdentity', () => {
       },
     );
 
-    it('keeps no angle brackets or parentheses in the owner, even unclosed', () => {
+    it('drops an unclosed bracket and what follows it from the owner', () => {
       installPlugin({
         key: 'p@m',
         installPath: join(home, 'p'),
@@ -286,7 +286,7 @@ describe('resolveSkillIdentity', () => {
         author: 'Ada <script (x',
       });
 
-      expect(resolveSkillIdentity('p:s', { homeDir: home }).owner).toBe('Ada script x');
+      expect(resolveSkillIdentity('p:s', { homeDir: home }).owner).toBe('Ada');
     });
 
     it('keeps the owner free of secrets', () => {

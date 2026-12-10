@@ -93,10 +93,22 @@ function pickInstall(
   return null;
 }
 
+/** Drops `<...>` and `(...)` groups; an unclosed group drops the rest of the text. */
+function withoutBracketed(text: string): string {
+  let depth = 0;
+  let out = '';
+  for (const ch of text) {
+    if (ch === '<' || ch === '(') depth++;
+    else if ((ch === '>' || ch === ')') && depth > 0) depth--;
+    else if (depth === 0) out += ch;
+  }
+  return out;
+}
+
 function cleanOwner(author: unknown): string | undefined {
   const raw = typeof author === 'string' ? author : isRecord(author) ? author.name : undefined;
   if (typeof raw !== 'string') return undefined;
-  const bare = raw.replace(/<[^>]*>|\([^)]*\)/g, '');
+  const bare = withoutBracketed(raw);
   // An address or link left in the name is contact detail, and redaction has no pattern for either.
   if (bare.includes('@') || bare.includes('://')) return undefined;
   const name = redactSecrets([...bare].filter((ch) => OWNER_CHARS.test(ch)).join(''))
