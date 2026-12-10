@@ -228,7 +228,7 @@ on a known-good build while a bad release is investigated.
 
 ## Example rollout kit
 
-[`examples/it-rollout/`](../examples/it-rollout) holds a tested starting point for the root-run script described above: `install-preflight.sh` checks the machine, installs a pinned `@newrelic/preflight`, merges an org tier, registers the MCP server at user scope and reads the result back. Its README covers the arguments, the Node.js options, and how to deploy the dashboards to the org account with a user API key. Read it before the first run and run `--check` first. It changes nothing and reports every problem at once.
+[`examples/it-rollout/`](../examples/it-rollout) holds a tested starting point for the root-run script described above: `install-preflight.sh` checks the machine, installs a pinned `@newrelic/preflight`, merges an org tier, lets `preflight install` register the MCP server at user scope and reads the result back. Its README covers the arguments, the Node.js options, and how to deploy the dashboards to the org account with a user API key. Read it before the first run and run `--check` first. It changes nothing and reports every problem at once.
 
 ## Adding an org-wide tier
 

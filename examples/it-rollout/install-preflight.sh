@@ -10,8 +10,8 @@
 #   4. backs up the user's config, then runs `preflight install --tier-file` for that
 #      user, which merges the IT tier into their config (their own account stays as
 #      the "default" tier)
-#   5. registers the Preflight MCP server at user scope, proves the helper works as
-#      that user, then validates the config
+#   5. proves the helper works as that user, reads back that the MCP server is
+#      registered at user scope, then validates the config
 #
 # By default the IT tier is placed first (--tier-position first), which makes it the
 # primary tier. The primary tier alone receives the audit log entries (tool names, file
@@ -29,8 +29,8 @@
 # parameters can be the options below.
 #
 # Exit codes: 0 success, 1 a check or step failed, 2 bad arguments, 3 installed but the
-# machine will not send data yet (for example the Claude Code CLI is missing, so the MCP
-# server could not be registered). Treat 3 as a failure to retry after fixing the cause.
+# machine will not send data yet (for example the Claude Code CLI is missing, so install
+# could not register the MCP server at user scope). Treat 3 as a failure to retry after fixing the cause.
 
 set -euo pipefail
 
@@ -52,7 +52,7 @@ readonly HELPER_SOURCE="$SCRIPT_DIR/nr-preflight-key"
 
 VERSION=""
 REQUESTED_VERSION=""
-readonly MIN_VERSION="1.79.0"
+readonly MIN_VERSION="1.81.0"
 ACCOUNT_ID=""
 KEY_SOURCE=""
 TARGET_USER=""
@@ -63,7 +63,6 @@ LOG_FILE="/var/log/nr-preflight-rollout.log"
 CHECK_ONLY=0
 INSTALL_NODE=0
 NODE_PENDING=0
-CLAUDE_BIN=""
 TIER_POSITION="first"
 BACKUP_PATH=""
 # Set to 1 when the install ran but the machine will not send data yet.
@@ -85,8 +84,9 @@ Required:
   --version X.Y.Z     Exact @newrelic/preflight version to install (no ranges), or the
                       word "latest". "latest" is looked up once at the start of the run and
                       then treated as that exact version, so the log shows what it meant.
-                      Minimum 1.79.0, the first release with `preflight install --tier-file`
-                      and the per-tier collectorHost. A lower version is refused before
+                      Minimum 1.81.0, the first release where `preflight install` registers the
+                      MCP server at user scope as well as `--tier-file` and the per-tier
+                      collectorHost. A lower version is refused before
                       anything is installed.
   --account-id N      The IT New Relic account ID (1 to 12 digits).
   --key-file PATH     File holding the IT ingest license key (one line). It is copied to
@@ -380,14 +380,14 @@ check_registry_version() {
       VERSION="$found"
       log "OK    'latest' is $PACKAGE@$VERSION on the npm registry"
       version_at_least "$VERSION" "$MIN_VERSION" ||
-        problem "'latest' is $VERSION, which is older than the minimum $MIN_VERSION (the first release with 'install --tier-file')."
+        problem "'latest' is $VERSION, which is older than the minimum $MIN_VERSION (the first release that registers the MCP server at user scope during install)."
       return 0
     fi
     problem "Could not look up $PACKAGE@latest on the npm registry (or the registry is unreachable). If this machine needs a mirror, pass --registry URL."
     return 0
   fi
   if ! version_at_least "$VERSION" "$MIN_VERSION"; then
-    problem "--version $VERSION is older than the minimum $MIN_VERSION (the first release with 'install --tier-file' and the per-tier collectorHost)."
+    problem "--version $VERSION is older than the minimum $MIN_VERSION (the first release that registers the MCP server at user scope during install)."
     return 0
   fi
   if found="$(npm_cmd view "$PACKAGE@$VERSION" version --fetch-retries=1 --fetch-timeout=20000 2>/dev/null)" &&
@@ -474,8 +474,7 @@ print_plan() {
   log "PLAN  install $PACKAGE@$VERSION globally${REGISTRY:+ from $REGISTRY}"
   log "PLAN  install helper to $LIBEXEC_DIR/nr-preflight-key and the key to $KEY_DIR/it-license-key"
   log "PLAN  back up, run 'preflight install --tier-file' for '$TARGET_USER' to add the nr-it tier for account $ACCOUNT_ID"
-  log "PLAN  register the Preflight MCP server at user scope for '$TARGET_USER' (claude mcp add --scope user), so it starts without an approval prompt"
-  log "PLAN  verify the helper as '$TARGET_USER', then run 'preflight validate' and 'preflight doctor'"
+    log "PLAN  verify the helper as '$TARGET_USER', read back the user-scope MCP registration, then run 'preflight validate' and 'preflight doctor'"
 }
 
 # ---------------------------------------------------------------------------
@@ -687,65 +686,6 @@ verify() {
     while IFS= read -r line; do log "WARN  doctor: $line"; done || true
 }
 
-# Claude Code does not start a server that only lives in ~/.mcp.json until the user
-# approves it in an interactive prompt, and it does not find that file at all when it is
-# opened in a folder outside the user's home. So `preflight install` alone leaves a new
-# user with hooks that write events and no server to send them. Registering the server
-# at user scope with Claude Code's own CLI makes it start everywhere, with no prompt.
-find_claude() {
-  CLAUDE_BIN=""
-  local dir
-  for dir in "$USER_HOME/.local/bin" "$USER_HOME/.claude/local" "/opt/homebrew/bin" "/usr/local/bin" "$USER_HOME/.npm-global/bin"; do
-    if [ -x "$dir/claude" ]; then
-      CLAUDE_BIN="$dir/claude"
-      return 0
-    fi
-  done
-  CLAUDE_BIN="$(command -v claude 2>/dev/null || true)"
-  [ -n "$CLAUDE_BIN" ]
-}
-
-check_claude() {
-  [ -n "$USER_HOME" ] || return 0
-  if find_claude; then
-    log "OK    Claude Code CLI at $CLAUDE_BIN"
-  else
-    warn "The Claude Code CLI was not found for $TARGET_USER. The Preflight server is written to ~/.mcp.json, but Claude Code will not start it until the user approves it. Install Claude Code, then re-run this script (it is safe to re-run) to register the server at user scope."
-  fi
-}
-
-register_user_mcp() {
-  local mcp="$USER_HOME/.mcp.json" claude_json="$USER_HOME/.claude.json"
-  # `preflight install` writes the server under this key. Reading it by name keeps an
-  # unrelated server that also takes --stdio from being registered in its place.
-  local name="$MCP_SERVER_KEY" cmd
-  # shellcheck disable=SC2016  # $n is a jq variable
-  cmd="$("$JQ_BIN" -r --arg n "$name" '.mcpServers[$n].command // empty' "$mcp" 2>/dev/null || true)"
-  if [ -z "$cmd" ]; then
-    warn "Could not read the '$name' server entry from $mcp, so it was not registered at user scope."
-    INCOMPLETE=1
-    return 0
-  fi
-  if ! find_claude; then
-    warn "The Claude Code CLI was not found for $TARGET_USER, so '$name' is only in $mcp. Claude Code will ask the user to approve it on first use, and sends nothing until then. Re-run this script after Claude Code is installed."
-    INCOMPLETE=1
-    return 0
-  fi
-  # `claude mcp add` fails when the name exists, so look first. Only the one key is read.
-  if [ -r "$claude_json" ] && "$JQ_BIN" -e --arg n "$name" '.mcpServers[$n] != null' "$claude_json" >/dev/null 2>&1; then
-    log "OK    '$name' is already registered at user scope for $TARGET_USER"
-    return 0
-  fi
-  log "STEP  registering '$name' at user scope for $TARGET_USER with $CLAUDE_BIN"
-  if as_user "$CLAUDE_BIN" mcp add --scope user "$name" -- "$cmd" --stdio >>"$LOG_FILE" 2>&1 &&
-    "$JQ_BIN" -e --arg n "$name" --arg c "$cmd" '.mcpServers[$n].command == $c' "$claude_json" >/dev/null 2>&1; then
-    log "OK    '$name' is registered at user scope in $claude_json, so Claude Code starts it in every folder without an approval prompt"
-  else
-    warn "Registering '$name' at user scope failed for $TARGET_USER. See $LOG_FILE. The server is still in $mcp, but Claude Code will not start it until the user approves it."
-    INCOMPLETE=1
-  fi
-}
-
 # The install exits 0 when it wrote its files, but the script's job is a machine that
 # sends data. Read back what the install should have left behind, as the files stand
 # on disk, and fail loudly when something is missing. Hooks without the MCP server (or
@@ -778,6 +718,19 @@ verify_wiring() {
     bad=1
   fi
 
+  # Claude Code does not start a server that only lives in ~/.mcp.json until the user
+  # approves it in a prompt. `preflight install` registers it at user scope with Claude
+  # Code's own CLI, and skips that with a warning when the CLI is missing. This script
+  # does not repeat the registration or look for the CLI itself, it only reads the result.
+  local claude_json="$USER_HOME/.claude.json"
+  # shellcheck disable=SC2016  # $n is a jq variable
+  if "$JQ_BIN" -e --arg n "$MCP_SERVER_KEY" '.mcpServers[$n].args // [] | index("--stdio") != null' "$claude_json" >/dev/null 2>&1; then
+    log "OK    '$MCP_SERVER_KEY' is registered at user scope in $claude_json, so Claude Code starts it in every folder without an approval prompt"
+  else
+    warn "No '$MCP_SERVER_KEY' entry at user scope in $claude_json. Claude Code will not start the server until $TARGET_USER approves the one in $mcp, and nothing is sent until then. The usual cause is that the Claude Code CLI is missing for $TARGET_USER: install it and re-run this script (safe to re-run). The install's own message is in $LOG_FILE."
+    INCOMPLETE=1
+  fi
+
   [ "$bad" -eq 0 ] || die "The install finished but $TARGET_USER's Preflight wiring is incomplete (see the FAIL lines above).${BACKUP_PATH:+ The config backup is at $BACKUP_PATH if you need to roll back.}"
 }
 
@@ -803,7 +756,6 @@ main() {
   check_user
   check_privilege
   check_tools
-  check_claude
   check_registry_version
   check_payload_files
   check_key_file
@@ -831,7 +783,6 @@ main() {
   backup_config
   run_preflight_install
   verify_wiring
-  register_user_mcp
   verify
   warn_if_claude_running
 
