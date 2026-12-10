@@ -1,5 +1,6 @@
 import { createLogger } from '../core/index.js';
 import { ZERO_QUALITY_PROXY_COUNTS } from '../metrics/quality-proxy-tracker.js';
+import { preferredCopiesFirst } from '../storage/types.js';
 import type { ReplayTimelineEntry, ToolCallRecord } from '../storage/types.js';
 import { SessionStore } from '../storage/session-store.js';
 import type { FullSessionSummary } from '../storage/session-store.js';
@@ -67,7 +68,11 @@ export class HomelabAccumulator {
       };
       this.sessions.set(key, session);
     }
-    for (const r of records) session.recordsByToolUseId.set(r.toolUseId, r);
+    for (const r of records) {
+      const held = session.recordsByToolUseId.get(r.toolUseId);
+      const [kept] = held ? preferredCopiesFirst([held, r], (c) => c) : [r];
+      session.recordsByToolUseId.set(r.toolUseId, kept);
+    }
     session.lastSeen = Date.now();
     return 'ok';
   }
@@ -121,6 +126,7 @@ function toTimelineEntry(r: ToolCallRecord): ReplayTimelineEntry {
     toolName: r.toolName,
     durationMs: r.durationMs,
     success: r.success,
+    errorType: r.errorType,
   };
 }
 

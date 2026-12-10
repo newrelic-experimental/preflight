@@ -4428,7 +4428,7 @@ describe('a tool call without tool_use_id', () => {
     const [, second, post] = bufferIds();
     expect(second).toEqual(expect.any(String));
     expect(post).toBe(second);
-    expect(mintedEntries()).toEqual([]);
+    expect(mintedEntries()).toEqual([expect.stringContaining(`.${String(second)}.`)]);
   });
 
   it.each([
@@ -4590,5 +4590,163 @@ describe('a tool call without tool_use_id', () => {
 
     expect(records).toEqual([{ at: 1_000, success: false, durationMs: null }]);
     expect(amends).toEqual([]);
+  });
+});
+
+describe('a Copilot CLI call reported without a tool id', () => {
+  // The Copilot CLI sends no tool_use_id. Another postToolUse hook can rewrite
+  // a result to failure, and then postToolUseFailure fires for the same call.
+  const SESSION = 'sess-copilot-noid';
+  const LS = { command: 'ls', description: 'List' };
+  const PWD = { command: 'pwd', description: 'Print directory' };
+
+  beforeEach(() => {
+    delete process.env.NEW_RELIC_AI_MCP_BUFFER_PATH;
+  });
+
+  const copilot = (hook_event_name: string, tool_name: string, tool_input: unknown) => {
+    const fields: Record<string, unknown> = { hook_event_name, session_id: SESSION, tool_name };
+    fields.tool_input = tool_input;
+    if (hook_event_name === 'PostToolUse') {
+      fields.tool_result = { result_type: 'success', text_result_for_llm: 'ok' };
+    }
+    if (hook_event_name === 'PostToolUseFailure') fields.error = `${tool_name} was rewritten`;
+    processHook(JSON.stringify(fields));
+  };
+  const pre = (tool: string, input: unknown = LS) => copilot('PreToolUse', tool, input);
+  const post = (tool: string, input: unknown = LS) => copilot('PostToolUse', tool, input);
+  const failure = (tool: string, input: unknown = LS) => copilot('PostToolUseFailure', tool, input);
+
+  interface Stored {
+    readonly tool: string;
+    readonly success: boolean;
+    readonly error: string | undefined;
+  }
+
+  /** What a store sees: each record, with its latest amend applied. */
+  function stored(): Stored[] {
+    const store = new LocalStore(tmpDir, SESSION);
+    const events = store.drainBuffer();
+    const byId = new Map<string, ToolCallRecord>();
+    const processor = new HookEventProcessor({
+      store,
+      onRecord: (r) => byId.set(r.id, r),
+      onRecordAmend: (r) => byId.set(r.id, r),
+    });
+    processor.processEvents(events);
+    return [...byId.values()].map((r) => ({
+      tool: r.toolName,
+      success: r.success,
+      error: r.error,
+    }));
+  }
+
+  it('stores a success post then a failure for one call as one failed call', () => {
+    pre('Bash');
+    post('Bash');
+    failure('Bash');
+
+    expect(stored()).toEqual([{ tool: 'Bash', success: false, error: 'Bash was rewritten' }]);
+  });
+
+  it('stores the pair once when its failure is reported again', () => {
+    pre('Bash');
+    post('Bash');
+    failure('Bash');
+    failure('Bash');
+
+    expect(stored()).toEqual([{ tool: 'Bash', success: false, error: 'Bash was rewritten' }]);
+  });
+
+  it('keeps two calls of one tool with the same input apart when the second fails', () => {
+    pre('Bash');
+    post('Bash');
+    pre('Bash');
+    failure('Bash');
+
+    expect(stored()).toEqual([
+      { tool: 'Bash', success: true, error: undefined },
+      { tool: 'Bash', success: false, error: 'Bash was rewritten' },
+    ]);
+  });
+
+  it.each([1, 2])('stores a single failure reported %i times as one failed call', (reports) => {
+    pre('Bash');
+    for (let i = 0; i < reports; i++) failure('Bash');
+
+    expect(stored()).toEqual([{ tool: 'Bash', success: false, error: 'Bash was rewritten' }]);
+  });
+
+  it('pairs the failure with its own call when two calls of its tool run at once', () => {
+    pre('Bash', LS);
+    pre('Bash', PWD);
+    post('Bash', LS);
+    failure('Bash', LS);
+    post('Bash', PWD);
+
+    expect(stored()).toEqual([
+      { tool: 'Bash', success: false, error: 'Bash was rewritten' },
+      { tool: 'Bash', success: true, error: undefined },
+    ]);
+  });
+
+  it('fails both calls when two parallel calls with one input are both rewritten', () => {
+    pre('Bash');
+    pre('Bash');
+    post('Bash');
+    failure('Bash');
+    post('Bash');
+    failure('Bash');
+
+    expect(stored()).toEqual([
+      { tool: 'Bash', success: false, error: 'Bash was rewritten' },
+      { tool: 'Bash', success: false, error: 'Bash was rewritten' },
+    ]);
+  });
+
+  it('gives each of two parallel calls with one input its own failure', () => {
+    pre('Bash');
+    pre('Bash');
+    failure('Bash');
+    failure('Bash');
+
+    expect(stored()).toEqual([
+      { tool: 'Bash', success: false, error: 'Bash was rewritten' },
+      { tool: 'Bash', success: false, error: 'Bash was rewritten' },
+    ]);
+  });
+
+  it('gives a genuine failure of a parallel call its own record', () => {
+    pre('Bash', LS);
+    pre('Bash', PWD);
+    post('Bash', LS);
+    failure('Bash', PWD);
+
+    expect(stored()).toEqual([
+      { tool: 'Bash', success: true, error: undefined },
+      { tool: 'Bash', success: false, error: 'Bash was rewritten' },
+    ]);
+  });
+
+  it('does not pair a failure whose input differs from the call it follows', () => {
+    pre('Bash', LS);
+    post('Bash', LS);
+    failure('Bash', PWD);
+
+    expect(stored()).toHaveLength(2);
+  });
+
+  it('does not pair a failure with a call that another call started after', () => {
+    pre('Bash');
+    post('Bash');
+    pre('Read', { path: '/projects/a.ts' });
+    post('Read', { path: '/projects/a.ts' });
+    failure('Bash');
+
+    expect(stored()).toEqual([
+      { tool: 'Bash', success: true, error: undefined },
+      { tool: 'Read', success: true, error: undefined },
+      { tool: 'Bash', success: false, error: 'Bash was rewritten' },
+    ]);
   });
 });

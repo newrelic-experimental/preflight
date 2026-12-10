@@ -195,6 +195,54 @@ describe('HomelabAccumulator', () => {
     acc.stop();
   });
 
+  describe('a call two drainers forwarded', () => {
+    const ended = makeRecord(0);
+    const timedOut: ToolCallRecord = {
+      ...ended,
+      id: 'id-other',
+      durationMs: null,
+      success: false,
+      errorType: 'timeout',
+    };
+    const failed: ToolCallRecord = { ...ended, success: false, errorType: 'tool_error' };
+    const savedCall = () => ({
+      toolCallCount: saved()?.toolCallCount,
+      success: saved()?.timeline?.map((e) => e.success),
+    });
+    const freshStore = () => {
+      rmSync(tmpDir, { recursive: true, force: true });
+      tmpDir = mkdtempSync(resolve(tmpdir(), 'homelab-acc-test-'));
+    };
+
+    it.each([
+      ['the end first', [[ended], [timedOut]]],
+      ['the end last', [[timedOut], [ended]]],
+      ['the end in the same batch', [[timedOut, ended, timedOut]]],
+      ['a copy resent', [[ended], [timedOut], [timedOut], [ended], [timedOut]]],
+    ])('keeps the copy that saw it end, with %s', (_, batches) => {
+      runServer(...batches);
+      expect(savedCall()).toEqual({ toolCallCount: 1, success: [true] });
+      freshStore();
+    });
+
+    it.each([
+      ['the end first', [ended], [timedOut]],
+      ['the end last', [timedOut], [ended]],
+    ])('keeps the copy that saw it end across a restart, with %s', (_, before, after) => {
+      runServer(before);
+      runServer(after);
+      expect(savedCall()).toEqual({ toolCallCount: 1, success: [true] });
+    });
+
+    it('keeps the later of two copies that both saw it end', () => {
+      runServer([ended], [failed]);
+      expect(savedCall()).toEqual({ toolCallCount: 1, success: [false] });
+      freshStore();
+      runServer([failed], [ended]);
+      expect(savedCall()).toEqual({ toolCallCount: 1, success: [true] });
+    });
+  });
+
   it('counts a resent batch once, before and after the session is saved', () => {
     const batch = records(0, 3);
     runServer(batch, batch);

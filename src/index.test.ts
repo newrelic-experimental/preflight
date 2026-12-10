@@ -1927,15 +1927,17 @@ describe('stdio integration', () => {
       });
       const startHomelab = async () => {
         const forwarded: Record<string, number> = {};
+        const outcomes: Record<string, boolean[]> = {};
         const server = createServer((req, res) => {
           let body = '';
           req.on('data', (chunk) => (body += chunk));
           req.on('end', () => {
             const { sessionId, records } = JSON.parse(body) as {
               sessionId: string;
-              records: unknown[];
+              records: { toolUseId: string; success: boolean }[];
             };
             forwarded[sessionId] = (forwarded[sessionId] ?? 0) + records.length;
+            for (const r of records) (outcomes[r.toolUseId] ??= []).push(r.success);
             res.writeHead(204).end();
           });
         });
@@ -1946,7 +1948,7 @@ describe('stdio integration', () => {
           NEW_RELIC_AI_HOMELAB_URL: `http://127.0.0.1:${port}`,
           NEW_RELIC_AI_HOMELAB_TOKEN: 'homelab-token',
         };
-        return { env, forwarded };
+        return { env, forwarded, outcomes };
       };
 
       const writeSessionlessCall = (storage: string) => {
@@ -1982,6 +1984,27 @@ describe('stdio integration', () => {
         await client.close();
 
         expect(homelab.forwarded).toEqual({ 'guessed-session': 2, 'corrected-session': 1 });
+      }, 30000);
+
+      it('forwards the late post that amends a timed-out call', async () => {
+        const storage = makeStorage();
+        const homelab = await startHomelab();
+        const client = await startEngine(storage, undefined, homelab.env);
+        await adopt(storage, 'own-real-session');
+        const buffer = resolve(storage, 'buffer-own-real-session.jsonl');
+        const call = { tool: 'Read', sessionId: 'own-real-session', toolUseId: 'toolu_late' };
+        const twoHoursAgo = Date.now() - 2 * 60 * 60 * 1000;
+        appendToHookBuffer(
+          buffer,
+          JSON.stringify({ ...call, mode: 'pre', timestamp: twoHoursAgo }) + '\n',
+        );
+        await waitFor(() => !existsSync(buffer));
+        const post = { ...call, mode: 'post', timestamp: Date.now(), success: true };
+        appendToHookBuffer(buffer, JSON.stringify(post) + '\n');
+        await waitFor(() => !existsSync(buffer));
+        await client.close();
+
+        expect(homelab.outcomes.toolu_late).toEqual([false, true]);
       }, 30000);
     });
 
