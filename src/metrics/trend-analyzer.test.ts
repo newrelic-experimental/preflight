@@ -13,6 +13,7 @@ import {
   significantChange,
 } from './trend-analyzer.js';
 import { ZERO_QUALITY_PROXY_COUNTS } from './quality-proxy-tracker.js';
+import { localDateKey } from '../lib/date.js';
 import { saveAsWriter } from '../__test-utils__/save-as-writer.js';
 
 let stderrSpy: ReturnType<typeof jest.spyOn>;
@@ -35,14 +36,16 @@ afterEach(() => {
 
 function makeSummary(overrides?: Partial<FullSessionSummary>): FullSessionSummary {
   const now = Date.now();
+  // A session ends a minute after it starts unless the test says otherwise.
+  const startTime = overrides?.startTime ?? now - 60_000;
   return {
     sessionId: `sess-${now}-${Math.random().toString(36).slice(2)}`,
     sessionName: null,
     sessionNameSource: null,
     sessionIntent: null,
     repoName: null,
-    startTime: now - 60_000,
-    endTime: now,
+    startTime,
+    endTime: startTime + 60_000,
     durationMs: 60_000,
     toolCallCount: 10,
     developer: 'alice',
@@ -914,5 +917,55 @@ describe('movingAverage', () => {
 
   it('returns empty array for empty input', () => {
     expect(movingAverage([], 3)).toEqual([]);
+  });
+});
+
+describe('TrendAnalyzer and resumed sessions', () => {
+  const DAY_MS = 86_400_000;
+  // Wednesday noon UTC, the same local date in almost every zone.
+  const midweek = (week: string) => getWeekDateRange(week).start.getTime() + 2.5 * DAY_MS;
+  const started = midweek('2026-W15');
+  const resumed = midweek('2026-W16');
+
+  // Started in W15 with $3 and 3 calls, resumed in W16 with $1 and 1 call.
+  beforeEach(() => {
+    saveAsWriter(
+      store,
+      makeSummary({
+        sessionId: 'resumed',
+        startTime: started,
+        endTime: resumed + 3_600_000,
+        estimatedCostUsd: 4,
+        costByDayUsd: { [localDateKey(started)]: 3, [localDateKey(resumed)]: 1 },
+        toolCallCount: 4,
+        timeline: [3, 1].flatMap((n, i) =>
+          Array.from({ length: n }, (_, j) => ({
+            timestamp: (i === 0 ? started : resumed) + j * 60_000,
+            toolName: 'Grep',
+            durationMs: null,
+            success: true,
+          })),
+        ),
+        taskCount: 4,
+      }),
+    );
+  });
+
+  it('splits its cost and calls across the weeks it was active in', () => {
+    const analyzer = new TrendAnalyzer({ sessionStore: store });
+
+    expect(analyzer.computeTrends().weeklyCostTrend).toEqual([
+      { week: '2026-W15', value: 3, sessionCount: 1 },
+      { week: '2026-W16', value: 1, sessionCount: 1 },
+    ]);
+    expect(analyzer.compareWeeks('2026-W15', '2026-W16').costDelta).toBe(-2);
+    expect(analyzer.compareDeveloperToTeam('alice', '2026-W16').developerCost).toBe(1);
+  });
+
+  it('counts a week that began before `since` only from `since`', () => {
+    const analyzer = new TrendAnalyzer({ sessionStore: store });
+
+    const trends = analyzer.computeTrends({ since: new Date(started + DAY_MS) });
+    expect(trends.weeklyCostTrend).toEqual([{ week: '2026-W16', value: 1, sessionCount: 1 }]);
   });
 });

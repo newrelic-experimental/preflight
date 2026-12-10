@@ -211,6 +211,36 @@ describe('Cross-session tool handlers', () => {
     expect(parsed.sessions[0]).toHaveProperty('estimated_cost_usd');
   });
 
+  it('handleGetSessionHistory lists a session resumed after `since`, and not one that ended before it', () => {
+    const now = Date.now();
+    const started = now - 10 * 86_400_000;
+    for (const [sessionId, end] of [
+      ['resumed', now - 2 * 86_400_000],
+      ['ended', started + 60_000],
+    ] as const) {
+      saveAsWriter(
+        store,
+        makeSummary({
+          sessionId,
+          startTime: started,
+          endTime: end,
+          toolCallCount: 2,
+          timeline: [started, end].map((timestamp) => ({
+            timestamp,
+            toolName: 'Read',
+            durationMs: null,
+            success: true,
+          })),
+        }),
+      );
+    }
+
+    const since = new Date(now - 7 * 86_400_000).toISOString();
+    const parsed = JSON.parse(handleGetSessionHistory(store, { since }).content[0]!.text);
+
+    expect(parsed.sessions.map((s: { session_id: string }) => s.session_id)).toEqual(['resumed']);
+  });
+
   it('handleGetSessionHistory returns error for invalid since date', () => {
     const result = handleGetSessionHistory(store, { since: 'not-a-date' });
     const parsed = JSON.parse(result.content[0]!.text);
@@ -513,6 +543,39 @@ describe('Cross-session tool handlers', () => {
     expect(parsed.total_cost).toBe(3);
     expect(parsed.outcome_distribution.feature.count).toBe(1);
     expect(parsed.outcome_distribution.configuration.count).toBe(1);
+  });
+
+  it('handleGetCostPerOutcome counts only the part of a resumed session since `since`', () => {
+    const now = Date.now();
+    const started = now - 10 * 86_400_000;
+    const resumed = now - 2 * 86_400_000;
+    saveAsWriter(
+      store,
+      makeSummary({
+        sessionId: 'resumed',
+        startTime: started,
+        endTime: resumed + 60_000,
+        toolCallCount: 4,
+        estimatedCostUsd: 4,
+        timeline: [started, started + 1, started + 2, resumed].map((timestamp) => ({
+          timestamp,
+          toolName: 'Edit',
+          durationMs: null,
+          success: true,
+        })),
+      }),
+    );
+
+    const result = handleGetCostPerOutcome(
+      new CostPerOutcomeAnalyzer(),
+      new TaskDetector(),
+      { since: new Date(now - 7 * 86_400_000).toISOString() },
+      store,
+    );
+    const parsed = JSON.parse(result.content[0]!.text);
+
+    expect(parsed.total_tasks).toBe(1);
+    expect(parsed.total_cost).toBe(1);
   });
 
   it('handleGetCostPerOutcome filters tasks by since parameter', () => {

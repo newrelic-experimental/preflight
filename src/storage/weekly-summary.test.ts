@@ -14,6 +14,7 @@ import { SessionStore } from './session-store.js';
 import type { FullSessionSummary } from './session-store.js';
 import { WeeklySummaryGenerator, getIsoWeekId, getWeekDateRange } from './weekly-summary.js';
 import { ZERO_QUALITY_PROXY_COUNTS } from '../metrics/quality-proxy-tracker.js';
+import { localDateKey } from '../lib/date.js';
 import { saveAsWriter } from '../__test-utils__/save-as-writer.js';
 
 let stderrSpy: ReturnType<typeof jest.spyOn>;
@@ -35,14 +36,16 @@ afterEach(() => {
 
 function makeSummary(overrides?: Partial<FullSessionSummary>): FullSessionSummary {
   const now = Date.now();
+  // A session ends a minute after it starts unless the test says otherwise.
+  const startTime = overrides?.startTime ?? now - 60_000;
   return {
     sessionId: `sess-${now}-${Math.random().toString(36).slice(2)}`,
     sessionName: null,
     sessionNameSource: null,
     sessionIntent: null,
     repoName: null,
-    startTime: now - 60_000,
-    endTime: now,
+    startTime,
+    endTime: startTime + 60_000,
     durationMs: 60_000,
     toolCallCount: 10,
     developer: 'alice',
@@ -517,5 +520,77 @@ describe('WeeklySummaryGenerator', () => {
     } finally {
       chmodSync(summariesDir, 0o700);
     }
+  });
+});
+
+describe('WeeklySummaryGenerator and resumed sessions', () => {
+  const HOUR_MS = 3_600_000;
+  // Wednesday noon UTC, the same local date in almost every zone.
+  const midweek = (week: string) => getWeekDateRange(week).start.getTime() + 2.5 * 86_400_000;
+  const calls = (at: number, n: number) =>
+    Array.from({ length: n }, (_, i) => ({
+      timestamp: at + i * 60_000,
+      toolName: 'Grep',
+      durationMs: null,
+      success: true,
+    }));
+
+  // One session active in each listed week, with `parts[i]` dollars and calls there.
+  function saveResumed(weeks: string[], parts: number[], withDayMap = true) {
+    const store = new SessionStore({ storagePath: tmpDir });
+    const times = weeks.map(midweek);
+    const total = parts.reduce((a, b) => a + b, 0);
+    saveAsWriter(
+      store,
+      makeSummary({
+        sessionId: 'resumed',
+        startTime: times[0]!,
+        endTime: times[times.length - 1]! + HOUR_MS,
+        durationMs: times[times.length - 1]! + HOUR_MS - times[0]!,
+        estimatedCostUsd: total,
+        ...(withDayMap
+          ? { costByDayUsd: Object.fromEntries(times.map((t, i) => [localDateKey(t), parts[i]!])) }
+          : {}),
+        toolCallCount: total,
+        toolBreakdown: { Grep: total },
+        timeline: times.flatMap((t, i) => calls(t, parts[i]!)),
+        taskCount: total,
+        efficiencyScore: 0.5,
+      }),
+    );
+    return new WeeklySummaryGenerator({ storagePath: tmpDir, sessionStore: store });
+  }
+
+  it('counts only the part of a resumed session inside each week', () => {
+    const generator = saveResumed(['2026-W15', '2026-W16'], [3, 1]);
+
+    const w16 = generator.generate('2026-W16');
+    expect(w16.sessionCount).toBe(1);
+    expect(w16.totalCostUsd).toBe(1);
+    expect(w16.totalToolCalls).toBe(1);
+    expect(w16.toolBreakdown).toEqual({ Grep: 1 });
+    expect(w16.totalTasksCompleted).toBe(1);
+    expect(w16.perDeveloper['alice']!.totalCostUsd).toBe(1);
+
+    const w15 = generator.generate('2026-W15');
+    expect(w15.totalCostUsd).toBe(3);
+    expect(w15.totalToolCalls).toBe(3);
+    expect(w15.totalTasksCompleted).toBe(3);
+  });
+
+  it('splits an older record without a per-day cost map by its tool calls', () => {
+    const generator = saveResumed(['2026-W15', '2026-W16'], [3, 1], false);
+
+    expect(generator.generate('2026-W16').totalCostUsd).toBe(1);
+    expect(generator.generate('2026-W15').totalCostUsd).toBe(3);
+  });
+
+  it('gives a session resumed twice each week only its own part', () => {
+    const generator = saveResumed(['2026-W14', '2026-W15', '2026-W16'], [1, 2, 3]);
+
+    expect(
+      ['2026-W14', '2026-W15', '2026-W16'].map((w) => generator.generate(w).totalCostUsd),
+    ).toEqual([1, 2, 3]);
+    expect(generator.generate('2026-W17').sessionCount).toBe(0);
   });
 });
