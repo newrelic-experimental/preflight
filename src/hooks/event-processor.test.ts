@@ -3372,6 +3372,43 @@ describe('HookEventProcessor', () => {
       expect(stamped).toEqual(['review']);
     });
 
+    // Payload captured from GitHub Copilot CLI 1.0.124 under PascalCase hooks:
+    // tool_name "skill", tool_input {"skill": "hello-probe"}.
+    it.each(['copilot', 'copilot-sdk', 'copilot-app'])(
+      'opens a skill run from a Copilot CLI skill call stamped %s',
+      (platform) => {
+        const tracker = new SkillActivationTracker();
+        const opened: Array<{ tool: string; skillName: string | undefined; run?: string }> = [];
+        const processor = new HookEventProcessor({
+          store,
+          onRecord: (record) =>
+            opened.push({
+              tool: record.toolName,
+              skillName: record.skillName,
+              run: tracker.recordToolCall(record)?.name,
+            }),
+        });
+
+        processor.processEvents([
+          makePreEvent({
+            tool: 'skill',
+            toolUseId: 'toolu_01S1YvYCVTrUhbK1amhsMTWb',
+            sessionId: 's1',
+            platform,
+            toolInput: { skill: 'hello-probe' },
+          }),
+          makePostEvent({
+            tool: 'skill',
+            toolUseId: 'toolu_01S1YvYCVTrUhbK1amhsMTWb',
+            sessionId: 's1',
+            platform,
+          }),
+        ]);
+
+        expect(opened).toEqual([{ tool: 'Skill', skillName: 'hello-probe', run: 'hello-probe' }]);
+      },
+    );
+
     it('omits slashCommand from onUserPromptSubmit frame when absent', () => {
       const frames: import('./event-processor.js').BoundaryFrame[] = [];
       const processor = new HookEventProcessor({
