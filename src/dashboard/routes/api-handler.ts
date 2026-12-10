@@ -100,6 +100,7 @@ import type {
   SessionFileInfo,
 } from '../../storage/session-store.js';
 import {
+  inWindowCost,
   lastDaysWindow,
   loadSessionsActiveIn,
   type WindowedSession,
@@ -2874,22 +2875,14 @@ export function createApiHandler(
     if (!Number.isNaN(parsedDays)) {
       days = Math.min(Math.max(parsedDays, 1), 365);
     }
-    // Anchor the window to local midnight `days` ago — matching
-    // aggregateDailyCost's local-day grouping for the sibling "Daily Spend"
-    // chart (History.tsx) — instead of a raw rolling instant, which doesn't
-    // align with any calendar boundary and would draw a different
-    // "last N days" line than that chart. loadAllSessions()'s own
-    // pre-filter still compares against session-store.ts's UTC-derived
-    // filename date, so `since` is widened by one extra day to guarantee it
-    // never excludes a session that actually falls inside the local window;
-    // the startTime check below applies the real, local-day-aligned cutoff.
-    const windowStartMs = localStartOfDay() - (days - 1) * 86_400_000;
-    const since = new Date(windowStartMs - 86_400_000);
-    const sessions = deps.sessionStore.loadAllSessions({ since }).filter((s) => {
-      const startTime = (s as { startTime?: number }).startTime;
-      return startTime === undefined || startTime >= windowStartMs;
-    });
-    jsonOk(res, attributeSessionCosts(sessions));
+    // The same local-day window as History's "Daily Spend" chart, with each
+    // session counted by its in-window cost.
+    const store = deps.sessionStore;
+    const sessions = loadSessionsActiveIn(
+      (o) => store.loadAllSessions?.(o) ?? [],
+      lastDaysWindow(Date.now(), days),
+    );
+    jsonOk(res, attributeSessionCosts(sessions.map(inWindowCost)));
   });
 
   routes.set('GET /api/personal-coach', (_req, res) => {

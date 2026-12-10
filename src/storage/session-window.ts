@@ -60,7 +60,7 @@ function overlapMs(a0: number, a1: number, b0: number, b1: number): number {
   return Math.max(0, Math.min(a1, b1) - Math.max(a0, b0));
 }
 
-function dayStartOfKey(key: string): number {
+export function dayStartOfKey(key: string): number {
   const [y, m, d] = key.split('-').map(Number);
   return new Date(y, m - 1, d).getTime();
 }
@@ -134,6 +134,24 @@ export function windowShare(s: WindowSource, w: ActivityWindow): WindowShare {
   return { weight, costUsd, costByDayUsd, toolCalls };
 }
 
+/** The session with its cost cut to the window's part. */
+export function inWindowCost({ session, share }: WindowedSession): FullSessionSummary {
+  return { ...session, estimatedCostUsd: share.costUsd };
+}
+
+/** A session counted whole, for a view with no window. */
+export function wholeSession(session: FullSessionSummary): WindowedSession {
+  return {
+    session,
+    share: {
+      weight: 1,
+      costUsd: session.estimatedCostUsd ?? 0,
+      costByDayUsd: session.costByDayUsd ?? {},
+      toolCalls: session.toolCallCount,
+    },
+  };
+}
+
 /**
  * The sessions with activity in the window, each with its in-window share. A
  * session counts when it started in the window or has cost or calls inside it.
@@ -164,4 +182,14 @@ export function loadSessionsActiveIn(
     includeModifiedSince: new Date(w.startMs),
   });
   return windowedSessions(sessions, w);
+}
+
+/** The sessions with activity at or after `since`, or every session, whole, without it. */
+export function loadSessionsActiveSince(
+  loadAllSessions: (options: LoadSessionsOptions) => readonly FullSessionSummary[],
+  since: Date | undefined,
+): WindowedSession[] {
+  return since
+    ? loadSessionsActiveIn(loadAllSessions, { startMs: since.getTime(), endMs: Infinity })
+    : loadAllSessions({}).map(wholeSession);
 }

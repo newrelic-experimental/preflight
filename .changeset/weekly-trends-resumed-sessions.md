@@ -1,0 +1,5 @@
+---
+'@newrelic/preflight': patch
+---
+
+**Weekly summaries, trends, cost per outcome and session history now count resumed sessions.** These views picked sessions by the date in their file name, which is the day the session started. A session resumed after that day lost its later activity: the week it was resumed in missed it, and the week it started in got all of it. Each view now picks every session with activity in its window and counts only the part inside it. Cost comes from the session's per-day cost, and tool calls from its timeline. Tasks, tests and cache tokens scale by the session's share of its cost in the window. An older session file without per-day cost is split by its tool calls, or by time when it has none. Efficiency and anti-patterns describe the whole session, so a session counts whole for them in every week it was active. This covers `/api/weekly` and the weekly MCP tool and Slack digest, the trend and week-comparison tools, the cache hit rate trend, `/api/cost-per-outcome` and its MCP tool, and the session history tool's `since` filter.
