@@ -95,9 +95,6 @@ function unitLength(text, i, context) {
 }
 var OUTLASTED = -1;
 var UNCLOSED = -2;
-function readValue(text, from, context, inside = "none") {
-  return wordEnd(text, from, context, readParts(text, from, context, inside));
-}
 function wordEnd(text, from, context, parts) {
   return parts < 0 ? bareWord(text, from, context) : parts;
 }
@@ -140,23 +137,50 @@ function afterEscaped(text, from, context) {
   const i = from + unitLength(text, from, context);
   return escaped === CR && unitAt(text, i, context) === LF ? i + unitLength(text, i, context) : i;
 }
-function bareWord(text, from, context) {
+var endsCommand = (c) => isOperator(c) || c === LF || c === CR;
+function bareWord(text, from, context, ends = isBlankOrOperator) {
   let i = from;
   for (; ; ) {
     i = skipPlain(text, i);
     const c = unitAt(text, i, context);
-    if (c === EOF || c === CLOSE || isBlankOrOperator(c)) return i;
+    if (c === EOF || c === CLOSE || ends(c)) return i;
     i += unitLength(text, i, context);
     if (c === BACKSLASH) i = afterEscaped(text, i, context);
   }
 }
 function valueEnd(text, from, quote) {
-  let end = readValue(text, from, quote);
-  for (let close = reopenedClose(text, end, quote); close >= 0; ) {
-    end = readValue(text, close + quoteWidth(text, end), quote);
-    close = reopenedClose(text, end, quote);
+  for (let at = from; ; ) {
+    const parts = readParts(text, at, quote, "none");
+    const end = parts === OUTLASTED ? outlastedEnd(text, at, quote) : wordEnd(text, at, quote, parts);
+    const close = reopenedClose(text, end, quote);
+    if (close < 0) return end;
+    at = close + quoteWidth(text, end);
   }
-  return end;
+}
+function outlastedEnd(text, from, quote) {
+  const end = bareWord(text, from, quote, endsCommand);
+  return unitAt(text, end, quote) === CLOSE && !mayEndCommand(text, from, end) && !(quote === "double" && substitutes(text, from)) ? end : bareWord(text, from, quote);
+}
+function mayEndCommand(text, from, end) {
+  if (text.slice(from, end).includes(REDACTED)) return true;
+  for (let i = from; i < end; i++) {
+    if (text.charCodeAt(i) !== BACKSLASH) continue;
+    const after = text.charCodeAt(i + 1);
+    if (isOperator(after) || after === LF || after === CR || after === 110 || after === 114)
+      return true;
+  }
+  return false;
+}
+function substitutes(text, from) {
+  for (let i = from - 1; i >= 0; i--) {
+    const c = text.charCodeAt(i);
+    if (c === 96 || c === 40 && text.charCodeAt(i - 1) === DOLLAR) return true;
+    if (c !== DOUBLE_QUOTE) continue;
+    let k = i;
+    while (k > 0 && text.charCodeAt(k - 1) === BACKSLASH) k--;
+    if ((i - k) % 2 === 0) return false;
+  }
+  return true;
 }
 function reopenedClose(text, at, quote) {
   if (quote === "comment" || unitAt(text, at, quote) !== CLOSE) return -1;
@@ -275,12 +299,7 @@ function hideValue(text, quote, spans, start, word, end) {
   if (nested && end - from <= MAX_QUOTED_PART && !pairsAlike(text, from, end) && !breaksWord(text, from, end) && !text.slice(from, end).includes(REDACTED))
     return hideBetween(text, spans, start, end, from);
   if (!outlastsQuote(text, word, end, quote)) return pushValue(spans, start, word, end);
-  for (; i < end; i++) {
-    if (QUOTING[text.charCodeAt(i)] !== 1) continue;
-    pushValue(spans, start, start, i);
-    start = i + 1;
-  }
-  return pushValue(spans, start, start, end);
+  return hideBetween(text, spans, start, end, from);
 }
 function hideToWordBreak(text, spans, from, end) {
   let i = from;

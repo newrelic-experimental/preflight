@@ -10,9 +10,10 @@ import type { SkillStamp, ToolCallRecord, TokenEvent } from '../storage/types.js
 import { NrIngestManager } from '../transport/nr-ingest.js';
 import { SessionTracker } from './session-tracker.js';
 import { SkillActivationTracker } from './skill-activation-tracker.js';
-import { createWorkUnitEmitter } from './skill-run-emitter.js';
+import { createSkillRunSummaryEmitter, createWorkUnitEmitter } from './skill-run-emitter.js';
 import { type ClosedSkillRun, SkillRunLedger } from './skill-run-ledger.js';
-import { TurnCostAttributor } from './turn-cost-attributor.js';
+import type { SkillRunOutcome } from './skill-run-outcome.js';
+import { type ClosedTurn, TurnCostAttributor } from './turn-cost-attributor.js';
 
 const SESSION = 'sess-unit';
 const MODEL = 'claude-sonnet-4-5-20250929';
@@ -304,12 +305,14 @@ describe('AiWorkUnit through the hook buffer', () => {
       companionMode: true,
     });
     const attributor = new TurnCostAttributor();
+    const emitterOptions = {
+      stdio: true,
+      getOwnSessionId: () => SESSION,
+      getSink: () => manager,
+    };
     const ledger = new SkillRunLedger(
-      createWorkUnitEmitter({
-        stdio: true,
-        getOwnSessionId: () => SESSION,
-        getSink: () => manager,
-      }),
+      createWorkUnitEmitter(emitterOptions),
+      createSkillRunSummaryEmitter(emitterOptions),
     );
     const skills = new SkillActivationTracker({
       onRunOpened: (stamp, ctx) => ledger.recordRunOpened(stamp, ctx),
@@ -340,6 +343,7 @@ describe('AiWorkUnit through the hook buffer', () => {
     const buffer = join(dir, `buffer-${SESSION}.jsonl`);
     for (const frame of frames) appendToHookBuffer(buffer, JSON.stringify(frame) + '\n');
     processor.stop();
+    ledger.flush();
     await manager.stop();
     return sent;
   }
@@ -414,6 +418,8 @@ describe('AiWorkUnit through the hook buffer', () => {
       error_count: 0,
       retry_alert_count: 0,
       anti_pattern_count: 0,
+      outcome: 'succeeded',
+      outcome_source: 'inferred',
     });
     for (const key of ['cost_usd', 'duration_ms', 'input_tokens', 'cost_authority', 'unit_kind']) {
       expect(summaries[0]).not.toHaveProperty(key);
@@ -478,5 +484,308 @@ describe('AiWorkUnit through the hook buffer', () => {
         priced_call_count: 2,
       },
     ]);
+  });
+});
+
+describe('SkillRunLedger inferred outcome', () => {
+  const NEXT = makeStamp('run-2');
+
+  function makeSummaryLedger() {
+    const summaries: Array<{ run: ClosedSkillRun; outcome: SkillRunOutcome }> = [];
+    const ledger = new SkillRunLedger(
+      () => undefined,
+      (run, outcome) => summaries.push({ run, outcome }),
+    );
+    const outcomeOf = (runId: string) =>
+      summaries.find((s) => s.run.stamp.runId === runId)?.outcome.outcome;
+    return { ledger, summaries, outcomeOf };
+  }
+
+  function cleanRun(ledger: SkillRunLedger, stamp: SkillStamp, calls = 2): void {
+    ledger.recordRunOpened(stamp, { sessionId: SESSION, timestamp: 0 });
+    for (let i = 0; i < calls; i++) {
+      ledger.recordToolCall(
+        makeCall({ toolName: 'Read', toolUseId: `${stamp.runId}-${i}`, activeSkill: stamp }),
+      );
+    }
+  }
+
+  it('labels a clean run succeeded once the session moves on without the skill', () => {
+    const { ledger, summaries, outcomeOf } = makeSummaryLedger();
+    const stamp = makeStamp('run-1');
+    cleanRun(ledger, stamp);
+    ledger.recordPrompt(SESSION, 5_000);
+    ledger.recordClosedTurn({
+      attribution: { endTime: 5_000, costPerToolCall: 0 },
+      calls: [{ skill: stamp }, { skill: stamp }],
+    } as unknown as ClosedTurn);
+    expect(summaries).toHaveLength(0);
+
+    ledger.recordToolCall(makeCall({ toolUseId: 'unrelated' }));
+    expect(outcomeOf('run-1')).toBe('succeeded');
+    expect(summaries[0]!.outcome.outcomeSource).toBe('inferred');
+  });
+
+  it('does not label a run succeeded when it raised a thrash alert', () => {
+    const { ledger, outcomeOf } = makeSummaryLedger();
+    const stamp = makeStamp('run-1');
+    cleanRun(ledger, stamp, 1);
+    ledger.recordToolCall(makeCall({ toolUseId: 'thrash', activeSkill: stamp }), true);
+    ledger.flush();
+    expect(outcomeOf('run-1')).toBe('partial');
+  });
+
+  it('does not label a run succeeded when the same skill runs next, even when it was already sent', () => {
+    const { ledger, outcomeOf } = makeSummaryLedger();
+    const first = makeStamp('run-1');
+    cleanRun(ledger, first, 0);
+    ledger.recordToolCall(makeCall({ toolUseId: 'c1', activeSkill: first }));
+    ledger.recordPrompt(SESSION, 5_000);
+    ledger.recordClosedTurn({
+      attribution: { endTime: 5_000, costPerToolCall: 0 },
+      calls: [{ skill: first }],
+    } as unknown as ClosedTurn);
+    expect(outcomeOf('run-1')).toBeUndefined();
+
+    ledger.recordRunOpened(NEXT, { sessionId: SESSION, timestamp: 6_000 });
+    expect(outcomeOf('run-1')).toBe('partial');
+  });
+
+  it('keeps a clean run succeeded when a different skill runs next', () => {
+    const { ledger, outcomeOf } = makeSummaryLedger();
+    const first = makeStamp('run-1');
+    cleanRun(ledger, first);
+    ledger.recordPrompt(SESSION, 5_000);
+    ledger.recordRunOpened(makeStamp('run-2', 'other'), { sessionId: SESSION, timestamp: 6_000 });
+    ledger.flush();
+    expect(outcomeOf('run-1')).toBe('succeeded');
+  });
+
+  it('reads a skill opened inside the run as a rerun only for the same agent', () => {
+    const { ledger, outcomeOf } = makeSummaryLedger();
+    const first = makeStamp('run-1');
+    cleanRun(ledger, first);
+    ledger.recordPrompt(SESSION, 5_000);
+    ledger.recordRunOpened(NEXT, { sessionId: SESSION, agentId: 'sub-1', timestamp: 6_000 });
+    ledger.flush();
+    expect(outcomeOf('run-1')).toBe('succeeded');
+  });
+
+  it('keeps a held run waiting when a late call stamped with it arrives', () => {
+    const { ledger, outcomeOf } = makeSummaryLedger();
+    const first = makeStamp('run-1');
+    cleanRun(ledger, first);
+    ledger.recordPrompt(SESSION, 5_000);
+    ledger.recordClosedTurn({
+      attribution: { endTime: 5_000, costPerToolCall: 0 },
+      calls: [{ skill: first }, { skill: first }],
+    } as unknown as ClosedTurn);
+    ledger.recordToolCall(makeCall({ toolUseId: 'late', activeSkill: first }));
+    expect(outcomeOf('run-1')).toBeUndefined();
+    ledger.recordRunOpened(NEXT, { sessionId: SESSION, timestamp: 6_000 });
+    expect(outcomeOf('run-1')).toBe('partial');
+  });
+
+  it('ends the rerun window at the next call outside a skill, even for a run awaiting pricing', () => {
+    const { ledger, outcomeOf } = makeSummaryLedger();
+    const first = makeStamp('run-1');
+    cleanRun(ledger, first);
+    ledger.recordPrompt(SESSION, 5_000);
+    ledger.recordToolCall(makeCall({ toolUseId: 'elsewhere', timestamp: 5_500 }));
+    ledger.recordRunOpened(NEXT, { sessionId: SESSION, timestamp: 6_000 });
+    ledger.flush();
+    expect(outcomeOf('run-1')).toBe('succeeded');
+  });
+
+  it('ends the rerun window at a stop, even for a run awaiting pricing', () => {
+    const { ledger, outcomeOf } = makeSummaryLedger();
+    const first = makeStamp('run-1');
+    cleanRun(ledger, first);
+    ledger.recordPrompt(SESSION, 5_000);
+    ledger.recordStop(SESSION, 5_500);
+    ledger.recordRunOpened(NEXT, { sessionId: SESSION, timestamp: 6_000 });
+    ledger.flush();
+    expect(outcomeOf('run-1')).toBe('succeeded');
+  });
+
+  it('does not read the same skill in a later prompt as a rerun once the agent stopped', () => {
+    const { ledger, outcomeOf } = makeSummaryLedger();
+    const first = makeStamp('run-1');
+    cleanRun(ledger, first);
+    ledger.recordStop(SESSION, 4_000);
+    ledger.recordPrompt(SESSION, 5_000);
+    ledger.recordRunOpened(NEXT, { sessionId: SESSION, timestamp: 5_000 });
+    ledger.flush();
+    expect(outcomeOf('run-1')).toBe('succeeded');
+  });
+
+  it('labels a run failed when half its calls failed', () => {
+    const { ledger, outcomeOf } = makeSummaryLedger();
+    const stamp = makeStamp('run-1');
+    cleanRun(ledger, stamp, 1);
+    ledger.recordToolCall(makeCall({ toolUseId: 'bad', activeSkill: stamp, success: false }));
+    ledger.flush();
+    expect(outcomeOf('run-1')).toBe('failed');
+  });
+
+  it('labels a run with no calls unknown', () => {
+    const { ledger, outcomeOf } = makeSummaryLedger();
+    cleanRun(ledger, makeStamp('run-1'), 0);
+    ledger.flush();
+    expect(outcomeOf('run-1')).toBe('unknown');
+  });
+
+  it('sends each summary once', () => {
+    const { ledger, summaries } = makeSummaryLedger();
+    cleanRun(ledger, makeStamp('run-1'));
+    ledger.recordPrompt(SESSION, 5_000);
+    ledger.recordStop(SESSION, 6_000);
+    ledger.flush();
+    expect(summaries).toHaveLength(1);
+  });
+});
+
+describe('SkillRunLedger reported outcome', () => {
+  const NEXT = makeStamp('run-2');
+
+  function makeSummaryLedger() {
+    const summaries: Array<{ run: ClosedSkillRun; outcome: SkillRunOutcome }> = [];
+    const ledger = new SkillRunLedger(
+      () => undefined,
+      (run, outcome) => summaries.push({ run, outcome }),
+    );
+    return { ledger, summaries, last: () => summaries[summaries.length - 1]!.outcome };
+  }
+
+  function openWithCalls(ledger: SkillRunLedger, stamp: SkillStamp, failed = 0, calls = 2): void {
+    ledger.recordRunOpened(stamp, { sessionId: SESSION, timestamp: 0 });
+    for (let i = 0; i < calls; i++) {
+      ledger.recordToolCall(
+        makeCall({
+          toolUseId: `${stamp.runId}-${i}`,
+          activeSkill: stamp,
+          success: i >= failed,
+        }),
+      );
+    }
+  }
+
+  it('sets the reported outcome of an open run and keeps the inferred one beside it', () => {
+    const { ledger, last } = makeSummaryLedger();
+    const stamp = makeStamp('run-1');
+    openWithCalls(ledger, stamp, 2);
+    expect(
+      ledger.recordReportedOutcome('run-1', { outcome: 'succeeded', reason: 'all_green' }),
+    ).toBe('recorded');
+    ledger.flush();
+    expect(last()).toEqual({
+      outcome: 'succeeded',
+      outcomeSource: 'reported',
+      inferredOutcome: 'failed',
+      reason: 'all_green',
+    });
+  });
+
+  it('keeps the inferred outcome for a run that reported nothing', () => {
+    const { ledger, last } = makeSummaryLedger();
+    openWithCalls(ledger, makeStamp('run-1'));
+    ledger.flush();
+    expect(last()).toEqual({
+      outcome: 'succeeded',
+      outcomeSource: 'inferred',
+      inferredOutcome: 'succeeded',
+    });
+  });
+
+  it('applies a report made while the closed run waits on its pricing', () => {
+    const { ledger, summaries, last } = makeSummaryLedger();
+    const stamp = makeStamp('run-1');
+    openWithCalls(ledger, stamp);
+    ledger.recordPrompt(SESSION, 5_000);
+    expect(ledger.recordReportedOutcome('run-1', { outcome: 'failed' })).toBe('recorded');
+    ledger.recordClosedTurn({
+      attribution: { endTime: 5_000, costPerToolCall: 0 },
+      calls: [{ skill: stamp }, { skill: stamp }],
+    } as unknown as ClosedTurn);
+    ledger.recordToolCall(makeCall({ toolUseId: 'elsewhere', timestamp: 5_500 }));
+    expect(summaries).toHaveLength(1);
+    expect(last()).toMatchObject({ outcome: 'failed', outcomeSource: 'reported' });
+  });
+
+  it('applies a report made while the closed run is held for its successor', () => {
+    const { ledger, summaries, last } = makeSummaryLedger();
+    const stamp = makeStamp('run-1');
+    openWithCalls(ledger, stamp);
+    ledger.recordPrompt(SESSION, 5_000);
+    ledger.recordClosedTurn({
+      attribution: { endTime: 5_000, costPerToolCall: 0 },
+      calls: [{ skill: stamp }, { skill: stamp }],
+    } as unknown as ClosedTurn);
+    expect(summaries).toHaveLength(0);
+
+    expect(ledger.recordReportedOutcome('run-1', { outcome: 'partial' })).toBe('recorded');
+    ledger.recordRunOpened(NEXT, { sessionId: SESSION, timestamp: 6_000 });
+    expect(last()).toMatchObject({
+      outcome: 'partial',
+      outcomeSource: 'reported',
+      inferredOutcome: 'partial',
+    });
+  });
+
+  it('applies a report to a run held until a stop', () => {
+    const { ledger, summaries, last } = makeSummaryLedger();
+    const stamp = makeStamp('run-1');
+    openWithCalls(ledger, stamp);
+    ledger.recordClosedTurn({
+      attribution: { endTime: 1_000, costPerToolCall: 0 },
+      calls: [{ skill: stamp }, { skill: stamp }],
+    } as unknown as ClosedTurn);
+    ledger.recordPrompt(SESSION, 5_000);
+    expect(summaries).toHaveLength(0);
+    ledger.recordReportedOutcome('run-1', { outcome: 'failed', reason: 'gave_up' });
+    ledger.recordStop(SESSION, 5_500);
+    expect(last()).toMatchObject({
+      outcome: 'failed',
+      outcomeSource: 'reported',
+      reason: 'gave_up',
+    });
+  });
+
+  it('refuses a report once the summary was sent, and records nothing', () => {
+    const { ledger, summaries } = makeSummaryLedger();
+    openWithCalls(ledger, makeStamp('run-1'));
+    ledger.flush();
+    expect(ledger.recordReportedOutcome('run-1', { outcome: 'failed' })).toBe('already-sent');
+    ledger.flush();
+    expect(summaries).toHaveLength(1);
+    expect(summaries[0]!.outcome.outcomeSource).toBe('inferred');
+  });
+
+  it('treats a run of another session as unknown when the caller names its session', () => {
+    const { ledger, summaries } = makeSummaryLedger();
+    openWithCalls(ledger, makeStamp('run-1'));
+    expect(ledger.recordReportedOutcome('run-1', { outcome: 'failed' }, 'other-session')).toBe(
+      'unknown-run',
+    );
+    expect(ledger.recordReportedOutcome('run-1', { outcome: 'failed' }, SESSION)).toBe('recorded');
+    ledger.flush();
+    expect(summaries[0]!.outcome.outcomeSource).toBe('reported');
+  });
+
+  it('refuses a report for a run it never saw', () => {
+    const { ledger } = makeSummaryLedger();
+    expect(ledger.recordReportedOutcome('nope', { outcome: 'failed' })).toBe('unknown-run');
+  });
+
+  it('lets the last report for a run win and does not carry it to the next run', () => {
+    const { ledger, summaries } = makeSummaryLedger();
+    openWithCalls(ledger, makeStamp('run-1'));
+    ledger.recordReportedOutcome('run-1', { outcome: 'failed' });
+    ledger.recordReportedOutcome('run-1', { outcome: 'succeeded' });
+    openWithCalls(ledger, makeStamp('run-2', 'other'));
+    ledger.flush();
+    const byRun = (id: string) => summaries.find((s) => s.run.stamp.runId === id)!.outcome;
+    expect(byRun('run-1')).toMatchObject({ outcome: 'succeeded', outcomeSource: 'reported' });
+    expect(byRun('run-2').outcomeSource).toBe('inferred');
   });
 });

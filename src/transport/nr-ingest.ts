@@ -26,6 +26,7 @@ import { isSyntheticSessionId, isUnscopedAggregatorSessionId } from '../hooks/se
 import { VERSION } from '../version.js';
 import type { SkillStamp, ToolCallRecord, SubagentTokenEvent } from '../storage/types.js';
 import type { ClosedSkillRun } from '../metrics/skill-run-ledger.js';
+import type { SkillRunOutcome } from '../metrics/skill-run-outcome.js';
 import type { ProxyToolCallRecord, ProxyRequestRecord } from '../proxy/types.js';
 import type { AiCodingTask } from '../metrics/task-detector.js';
 import type { OutcomeType } from '../metrics/cost-per-outcome.js';
@@ -1087,6 +1088,7 @@ export function workUnitToNrEvent(
  */
 export function skillRunSummaryToNrEvent(
   run: ClosedSkillRun,
+  outcome: SkillRunOutcome,
   attrs: {
     developer: string;
     appName: string;
@@ -1106,11 +1108,15 @@ export function skillRunSummaryToNrEvent(
     error_count: run.errorCount,
     retry_alert_count: run.retryAlertCount,
     anti_pattern_count: run.antiPatternCount,
+    outcome: outcome.outcome,
+    outcome_source: outcome.outcomeSource,
+    inferred_outcome: outcome.inferredOutcome,
     developer: attrs.developer,
     app_name: attrs.appName,
     platform: run.platform ?? 'claude-code',
   };
 
+  if (outcome.reason !== undefined) event.outcome_reason = outcome.reason;
   attachTeamAttribution(event, attrs);
   if (attrs.sessionId != null) event.session_id = attrs.sessionId;
   if (run.agentId !== undefined) {
@@ -1118,6 +1124,36 @@ export function skillRunSummaryToNrEvent(
     if (attrs.sessionId != null) event.parent_session_id = attrs.sessionId;
   }
 
+  return event;
+}
+
+/**
+ * The free-text notes a run's model attached to its reported outcome. They sit
+ * on their own event, not on `AiSkillRunSummary`, because they are
+ * `personal-only` and the summary is `safe-shared`.
+ */
+export function skillRunNoteToNrEvent(
+  note: { skillRunId: string; notes: string; timestamp: number },
+  attrs: {
+    developer: string;
+    appName: string;
+    sessionId?: string | null;
+    teamId?: string | null;
+    projectId?: string | null;
+    orgId?: string | null;
+  },
+): NrEventData {
+  const event: NrEventData = {
+    eventType: 'AiSkillRunNote',
+    event_version: 1,
+    timestamp: note.timestamp,
+    skill_run_id: note.skillRunId,
+    notes: redactSensitive(note.notes),
+    developer: attrs.developer,
+    app_name: attrs.appName,
+  };
+  attachTeamAttribution(event, attrs);
+  if (attrs.sessionId != null) event.session_id = attrs.sessionId;
   return event;
 }
 
@@ -1832,8 +1868,8 @@ export class NrIngestManager {
     this.routeEvent(event);
   }
 
-  ingestSkillRunSummary(run: ClosedSkillRun): void {
-    const event = skillRunSummaryToNrEvent(run, {
+  ingestSkillRunSummary(run: ClosedSkillRun, outcome: SkillRunOutcome): void {
+    const event = skillRunSummaryToNrEvent(run, outcome, {
       developer: this.developer,
       appName: this.appName,
       sessionId: run.sessionId ?? this.sessionTraceId,
@@ -1842,6 +1878,19 @@ export class NrIngestManager {
       orgId: this.orgId,
     });
     this.routeEvent(event);
+  }
+
+  ingestSkillRunNote(note: { skillRunId: string; notes: string; timestamp: number }): void {
+    this.routeEvent(
+      skillRunNoteToNrEvent(note, {
+        developer: this.developer,
+        appName: this.appName,
+        sessionId: this.sessionTraceId,
+        teamId: this.teamId,
+        projectId: this.projectId,
+        orgId: this.orgId,
+      }),
+    );
   }
 
   ingestContextSnapshot(
