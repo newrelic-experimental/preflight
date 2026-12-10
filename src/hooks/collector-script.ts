@@ -1646,7 +1646,10 @@ function processHook(raw: string, cliEvent?: string): void {
       const id =
         event.mode === 'pre'
           ? mintToolUseId(bufferPath, String(event.tool), timestamp)
-          : takeMintedToolUseId(bufferPath, String(event.tool), timestamp);
+          : takeMintedToolUseId(bufferPath, String(event.tool), timestamp, {
+              failure: eventName === 'posttoolusefailure',
+              input: data.tool_input,
+            });
       if (id !== undefined) event.toolUseId = id;
     }
 
