@@ -153,8 +153,8 @@ function projectDirs(cwd: string, home: string): string[] {
 
 /**
  * Finds the `SKILL.md` a skill run loaded and hashes it. A bare name is looked
- * for in the project's `.claude/skills` (from `cwd` up to the repository root),
- * then `~/.claude/skills`; `plugin:skill` is looked for in that plugin's install
+ * for in `~/.claude/skills`, then the project's `.claude/skills` from the
+ * repository root down to `cwd`, the order Claude Code resolves a shared name; `plugin:skill` is looked for in that plugin's install
  * directory from `~/.claude/plugins/installed_plugins.json`. Nothing found gives
  * an empty identity. Reads only the file and the two JSON manifests, and never
  * returns or logs any of the file's text.
@@ -169,11 +169,15 @@ export function resolveSkillIdentity(
   if (parsed.plugin !== undefined) {
     return resolvePluginSkill(parsed.plugin, parsed.skill, home, options.cwd);
   }
+  // Claude Code runs the personal skill over a project one, and the repository
+  // root's over a nested one, when they share a name.
   const roots: { origin: SkillOrigin; dir: string }[] = [
-    ...(options.cwd !== undefined && isAbsolute(options.cwd)
-      ? projectDirs(options.cwd, home).map((dir) => ({ origin: 'repo' as const, dir }))
-      : []),
     { origin: 'user', dir: home },
+    ...(options.cwd !== undefined && isAbsolute(options.cwd)
+      ? projectDirs(options.cwd, home)
+          .reverse()
+          .map((dir) => ({ origin: 'repo' as const, dir }))
+      : []),
   ];
   for (const { origin, dir } of roots) {
     const hash = hashFile(join(dir, '.claude', 'skills', parsed.skill, 'SKILL.md'));

@@ -106,16 +106,41 @@ describe('resolveSkillIdentity', () => {
     );
   });
 
-  it('finds a project skill from a subdirectory and prefers it over the user skill', () => {
+  it('finds a project skill from a subdirectory', () => {
     const repo = join(home, 'work', 'app');
     mkdirSync(join(repo, '.git'), { recursive: true });
     mkdirSync(join(repo, 'src', 'deep'), { recursive: true });
     writeSkill(repo, 'polish', 'hello');
-    writeSkill(home, 'polish', 'user copy');
 
     expect(
       resolveSkillIdentity('polish', { homeDir: home, cwd: join(repo, 'src', 'deep') }),
     ).toStrictEqual({ origin: 'repo', hash: HELLO_HASH });
+  });
+
+  it('prefers the personal skill over a project skill of the same name', () => {
+    const repo = join(home, 'work', 'app');
+    mkdirSync(join(repo, '.git'), { recursive: true });
+    writeSkill(repo, 'polish', 'project copy');
+    writeSkill(home, 'polish', 'hello');
+
+    expect(resolveSkillIdentity('polish', { homeDir: home, cwd: repo })).toStrictEqual({
+      origin: 'user',
+      hash: HELLO_HASH,
+    });
+  });
+
+  it('prefers the repository root skill over a nested one of the same name', () => {
+    const repo = join(home, 'work', 'app');
+    const nested = join(repo, 'apps', 'web');
+    mkdirSync(join(repo, '.git'), { recursive: true });
+    mkdirSync(nested, { recursive: true });
+    writeSkill(repo, 'polish', 'hello');
+    writeSkill(nested, 'polish', 'nested copy');
+
+    expect(resolveSkillIdentity('polish', { homeDir: home, cwd: nested })).toStrictEqual({
+      origin: 'repo',
+      hash: HELLO_HASH,
+    });
   });
 
   it('does not look above the repository root', () => {
