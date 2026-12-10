@@ -114,6 +114,23 @@ describe('sanitizeCaptures', () => {
     ).toThrow(/user home path/);
   });
 
+  it('throws when the capturing home survives in a Windows spelling', () => {
+    expect(() =>
+      sanitizeCaptures([makeKiroPre({ tool_input: { path: 'C:\\Users\\someone\\a.txt' } })], {
+        platform: 'kiro-cli',
+        homeDir: HOME,
+      }),
+    ).toThrow(/home dir/);
+  });
+
+  it('redacts a secret used as an object key', () => {
+    const { events } = sanitizeCaptures(
+      [makeKiroPre({ tool_input: { ghp_abcdefghijklmnopqrstuvwxyz0123456789: 'x' } })],
+      { platform: 'kiro-cli', homeDir: HOME },
+    );
+    expect(JSON.stringify(events[0]!.payload)).not.toContain('ghp_abcdefghijklmnop');
+  });
+
   it('throws when an email address survives', () => {
     expect(() =>
       sanitizeCaptures(

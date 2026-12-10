@@ -2,6 +2,7 @@ import { homedir } from 'node:os';
 
 import { redactSecrets } from '../../../src/redaction-patterns.js';
 
+import { findLeaks } from './leak-checks.js';
 import {
   eventsFor,
   hookStdin,
@@ -9,6 +10,12 @@ import {
   loadPlatformFixture,
   parsePlatformFixture,
 } from './platform-fixture.js';
+import {
+  CALL_PLACEHOLDER_PATTERN,
+  FIXTURE_EPOCH_MS,
+  FIXTURE_TIMESTAMP_STEP_MS,
+  SESSION_PLACEHOLDER_PATTERN,
+} from './sanitize-capture.js';
 
 describe('loadPlatformFixture', () => {
   it('loads a recorded scenario', () => {
@@ -49,9 +56,7 @@ describe.each(listPlatformFixtures())('corpus fixture %s/%s', (platform, scenari
   });
 
   it('has no machine-specific paths or addresses', () => {
-    expect(text).not.toContain(homedir());
-    expect(text).not.toMatch(/\/Users\/(?!user\b)|\/home\/(?!user\b)/);
-    expect(text).not.toMatch(/[\w.+-]+@[\w-]+\.[\w.-]+/);
+    expect(findLeaks(text, homedir())).toEqual([]);
   });
 
   it('has nothing redactSecrets() would still change', () => {
@@ -65,6 +70,21 @@ describe.each(listPlatformFixtures())('corpus fixture %s/%s', (platform, scenari
       fixture.events.map((e) => (e.payload.session_id ?? e.payload.sessionId) as string),
     );
     expect(ids.size).toBe(1);
+  });
+
+  // The capture script writes these placeholders. A fixture edited by hand, or
+  // written without the script, would otherwise commit a real id or time.
+  it('holds only the placeholder ids and timestamps the capture script writes', () => {
+    fixture.events.forEach((event, index) => {
+      const { payload } = event;
+      expect(String(payload.session_id ?? payload.sessionId)).toMatch(SESSION_PLACEHOLDER_PATTERN);
+      for (const key of ['tool_use_id', 'toolCallId']) {
+        if (key in payload) expect(String(payload[key])).toMatch(CALL_PLACEHOLDER_PATTERN);
+      }
+      if ('timestamp' in payload) {
+        expect(payload.timestamp).toBe(FIXTURE_EPOCH_MS + index * FIXTURE_TIMESTAMP_STEP_MS);
+      }
+    });
   });
 
   it('records only env names a platform detector could key on', () => {

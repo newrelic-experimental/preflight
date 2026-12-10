@@ -9,6 +9,7 @@
  */
 import { redactSecrets } from '../../../src/redaction-patterns.js';
 
+import { findLeaks } from './leak-checks.js';
 import type { FixtureEvent, PlatformFixture } from './platform-fixture-schema.js';
 
 /** One recorder output file: the hook command's argv, selected env var names, and its raw stdin. */
@@ -31,15 +32,17 @@ export interface SanitizedCapture {
 
 export const FIXTURE_PROJECT_DIR = '/work/project';
 export const FIXTURE_HOME_DIR = '/home/user';
-const FIXTURE_EPOCH_MS = 1_800_000_000_000;
-const FIXTURE_TIMESTAMP_STEP_MS = 100;
+export const FIXTURE_EPOCH_MS = 1_800_000_000_000;
+export const FIXTURE_TIMESTAMP_STEP_MS = 100;
+
+/** The shapes this module writes for ids, so the corpus test can require them. */
+export const SESSION_PLACEHOLDER_PATTERN = /^(?:[a-z]+_)?00000000-0000-4000-8000-\d{12}$/;
+export const CALL_PLACEHOLDER_PATTERN = /^(?:[a-z]+_)?fixture-call-\d{4}$/;
 
 const SESSION_ID_KEYS = ['session_id', 'sessionId'] as const;
 const CALL_ID_KEYS = ['tool_use_id', 'toolCallId'] as const;
 /** Only env names a platform detector could key on survive; the capturing shell's own variables do not. */
 const HOOK_ENV_NAME_PATTERN = /^(KIRO|COPILOT|MCP_CLIENT|NEW_RELIC_AI)/;
-const EMAIL_PATTERN = /[\w.+-]+@[\w-]+\.[\w.-]+/;
-const OTHER_HOME_PATTERN = /\/Users\/(?!user\b)[^/\s"]+|\/home\/(?!user\b)[^/\s"]+/;
 
 type Payload = Record<string, unknown>;
 
@@ -103,7 +106,7 @@ function mapStrings(value: unknown, fn: (s: string) => string): unknown {
   if (Array.isArray(value)) return value.map((v) => mapStrings(v, fn));
   if (value !== null && typeof value === 'object') {
     return Object.fromEntries(
-      Object.entries(value as Payload).map(([k, v]) => [k, mapStrings(v, fn)]),
+      Object.entries(value as Payload).map(([k, v]) => [fn(k), mapStrings(v, fn)]),
     );
   }
   return value;
@@ -111,10 +114,7 @@ function mapStrings(value: unknown, fn: (s: string) => string): unknown {
 
 function assertNoLeak(payload: Payload, originals: readonly string[], homeDir: string): void {
   const text = JSON.stringify(payload);
-  const problems: string[] = [];
-  if (homeDir.length > 1 && text.includes(homeDir)) problems.push(`home dir ${homeDir}`);
-  if (OTHER_HOME_PATTERN.test(text)) problems.push('a user home path');
-  if (EMAIL_PATTERN.test(text)) problems.push('an email address');
+  const problems = findLeaks(text, homeDir);
   for (const original of originals) if (text.includes(original)) problems.push(`id ${original}`);
   if (problems.length > 0) {
     throw new Error(`Capture still contains ${problems.join(', ')} after sanitizing`);
