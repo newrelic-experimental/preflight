@@ -23,6 +23,8 @@ export interface SkillIdentity {
 export const SKILL_HASH_LENGTH = 12;
 const MAX_SKILL_FILE_BYTES = 1024 * 1024;
 const MAX_OWNER_LENGTH = 100;
+/** Letters, digits, spaces and the punctuation a personal or organization name uses. */
+const OWNER_CHARS = /^[\p{L}\p{N} .,'_-]$/u;
 const SKILL_SEGMENT = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
 
 export interface SkillIdentityOptions {
@@ -94,11 +96,13 @@ function pickInstall(
 function cleanOwner(author: unknown): string | undefined {
   const raw = typeof author === 'string' ? author : isRecord(author) ? author.name : undefined;
   if (typeof raw !== 'string') return undefined;
-  const printable = [...raw.replace(/<[^>]*>|\([^)]*\)/g, '')]
-    .map((ch) => (ch.charCodeAt(0) < 0x20 || ch.charCodeAt(0) === 0x7f ? ' ' : ch))
-    .join('')
-    .trim();
-  const name = redactSecrets(printable).slice(0, MAX_OWNER_LENGTH);
+  const bare = raw.replace(/<[^>]*>|\([^)]*\)/g, '');
+  // An address or link left in the name is contact detail, and redaction has no pattern for either.
+  if (bare.includes('@') || bare.includes('://')) return undefined;
+  const name = redactSecrets([...bare].filter((ch) => OWNER_CHARS.test(ch)).join(''))
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_OWNER_LENGTH);
   return name.length > 0 ? name : undefined;
 }
 
@@ -126,19 +130,25 @@ function resolvePluginSkill(
   };
 }
 
-/** Directories from `cwd` up to the repository root (the first with a `.git`), never past `home`. */
+/**
+ * Directories from `cwd` up to the repository root (the first with a `.git`).
+ * Outside any repository, or when the walk would reach `home` or the filesystem
+ * root first, only `cwd` itself counts, so an unrelated ancestor's skill is
+ * never labelled `repo`.
+ */
 function projectDirs(cwd: string, home: string): string[] {
+  const start = resolve(cwd);
   const dirs: string[] = [];
-  let dir = resolve(cwd);
+  let dir = start;
   for (;;) {
     if (dir === home) break;
     dirs.push(dir);
-    if (existsSync(join(dir, '.git'))) break;
+    if (existsSync(join(dir, '.git'))) return dirs;
     const parent = dirname(dir);
     if (parent === dir) break;
     dir = parent;
   }
-  return dirs;
+  return start === home ? [] : [start];
 }
 
 /**
@@ -189,4 +199,14 @@ export function createSkillIdentityResolver(options: {
     });
     return identity.hash === undefined && identity.origin === undefined ? undefined : identity;
   };
+}
+
+/**
+ * Whether the skill file must stay unread: high security is on, or config has
+ * not loaded yet so it is not known to be off.
+ */
+export function skillIdentityBlocked(
+  config: { readonly highSecurity: boolean } | undefined,
+): boolean {
+  return config?.highSecurity !== false;
 }

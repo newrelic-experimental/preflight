@@ -112,7 +112,7 @@ import { RecommendationEngine } from './metrics/recommendation-engine.js';
 import { RetryDetector } from './metrics/retry-detector.js';
 import { SessionTracker } from './metrics/session-tracker.js';
 import { SkillActivationTracker } from './metrics/skill-activation-tracker.js';
-import { createSkillIdentityResolver } from './metrics/skill-identity.js';
+import { createSkillIdentityResolver, skillIdentityBlocked } from './metrics/skill-identity.js';
 import {
   createSkillRunEmitter,
   createSkillRunSummaryEmitter,
@@ -1451,7 +1451,7 @@ async function main(): Promise<void> {
       getSink: () => capturedNrIngest,
     };
     const resolveSkillIdentity = createSkillIdentityResolver({
-      isHighSecurity: () => config?.highSecurity !== false,
+      isHighSecurity: () => skillIdentityBlocked(config),
     });
     const skillRunLedger = new SkillRunLedger(
       createWorkUnitEmitter(skillRunEmitterOptions),

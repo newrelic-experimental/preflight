@@ -7,6 +7,7 @@ import {
   createSkillIdentityResolver,
   resolveSkillIdentity,
   SKILL_HASH_LENGTH,
+  skillIdentityBlocked,
 } from './skill-identity.js';
 
 // sha256('hello'), first 12 hex characters
@@ -126,6 +127,30 @@ describe('resolveSkillIdentity', () => {
     expect(resolveSkillIdentity('polish', { homeDir: home, cwd: repo })).toStrictEqual({});
   });
 
+  it('hashes a file of exactly 1 MB and skips one byte more', () => {
+    writeSkill(home, 'edge', 'a'.repeat(1024 * 1024));
+    writeSkill(home, 'big', 'a'.repeat(1024 * 1024 + 1));
+
+    expect(resolveSkillIdentity('edge', { homeDir: home }).hash).toHaveLength(SKILL_HASH_LENGTH);
+    expect(resolveSkillIdentity('big', { homeDir: home })).toStrictEqual({});
+  });
+
+  it('only checks the working directory itself when it is outside any repository', () => {
+    const outer = join(home, 'work');
+    const cwd = join(outer, 'loose');
+    mkdirSync(cwd, { recursive: true });
+    writeSkill(outer, 'polish', 'hello');
+
+    expect(resolveSkillIdentity('polish', { homeDir: home, cwd })).toStrictEqual({});
+
+    writeSkill(cwd, 'polish', 'hello');
+
+    expect(resolveSkillIdentity('polish', { homeDir: home, cwd })).toStrictEqual({
+      origin: 'repo',
+      hash: HELLO_HASH,
+    });
+  });
+
   it('rejects names that could leave the skills directory', () => {
     writeSkill(home, 'polish', 'hello');
 
@@ -211,6 +236,34 @@ describe('resolveSkillIdentity', () => {
       expect(resolveSkillIdentity('p:s', { homeDir: home, cwd: project }).hash).toBe(HELLO_HASH);
     });
 
+    it.each(['ada.lovelace@example.com', 'Ada Lovelace ada@example.com', 'https://github.com/ada'])(
+      'leaves the owner off when the author is %s',
+      (author) => {
+        installPlugin({
+          key: 'p@m',
+          installPath: join(home, 'p'),
+          skill: { name: 's', content: 'hello' },
+          author,
+        });
+
+        expect(resolveSkillIdentity('p:s', { homeDir: home })).toStrictEqual({
+          origin: 'plugin',
+          hash: HELLO_HASH,
+        });
+      },
+    );
+
+    it('keeps no angle brackets or parentheses in the owner, even unclosed', () => {
+      installPlugin({
+        key: 'p@m',
+        installPath: join(home, 'p'),
+        skill: { name: 's', content: 'hello' },
+        author: 'Ada <script (x',
+      });
+
+      expect(resolveSkillIdentity('p:s', { homeDir: home }).owner).toBe('Ada script x');
+    });
+
     it('keeps the owner free of secrets', () => {
       installPlugin({
         key: 'p@m',
@@ -243,5 +296,13 @@ describe('createSkillIdentityResolver', () => {
     const resolve = createSkillIdentityResolver({ isHighSecurity: () => false, homeDir: home });
 
     expect(resolve('missing', undefined)).toBeUndefined();
+  });
+});
+
+describe('skillIdentityBlocked', () => {
+  it('blocks before config has loaded and under high security, and allows once it is off', () => {
+    expect(skillIdentityBlocked(undefined)).toBe(true);
+    expect(skillIdentityBlocked({ highSecurity: true })).toBe(true);
+    expect(skillIdentityBlocked({ highSecurity: false })).toBe(false);
   });
 });
