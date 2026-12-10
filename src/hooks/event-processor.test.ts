@@ -3205,6 +3205,28 @@ describe('HookEventProcessor', () => {
       expect(frames[0].slashCommand).toBe('simplify');
     });
 
+    it('carries the hook cwd on the onUserPromptSubmit frame', () => {
+      const frames: import('./event-processor.js').BoundaryFrame[] = [];
+      const processor = new HookEventProcessor({
+        store,
+        onRecord: () => undefined,
+        onUserPromptSubmit: (f) => frames.push(f),
+      });
+
+      processor.processEvents([
+        {
+          mode: 'user_prompt_submit',
+          tool: 'user_prompt_submit',
+          timestamp: 1700000000000,
+          sessionId: 's1',
+          slashCommand: 'polish',
+          cwd: '/work/app',
+        } as UserPromptSubmitHookEvent,
+      ]);
+
+      expect(frames[0].cwd).toBe('/work/app');
+    });
+
     it('delivers prompt frames and tool records in buffer order so a skill tracker stamps them correctly', () => {
       const tracker = new SkillActivationTracker();
       const stamped: Array<{ tool: string; skill: string | undefined }> = [];

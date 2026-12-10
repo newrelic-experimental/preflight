@@ -4920,6 +4920,34 @@ describe('AiSkillRunSummary', () => {
     });
   });
 
+  it('carries the skill file identity when the run has one', () => {
+    const event = skillRunSummaryToNrEvent(
+      { ...run, identity: { hash: 'abc123def456', origin: 'plugin', owner: 'Jesse Vincent' } },
+      outcome,
+      { developer: 'dev1', appName: 'my-app' },
+    );
+
+    expect(event).toMatchObject({
+      skill_hash: 'abc123def456',
+      skill_origin: 'plugin',
+      skill_owner: 'Jesse Vincent',
+    });
+  });
+
+  it('leaves identity attributes off when the skill file was not found', () => {
+    const event = skillRunSummaryToNrEvent({ ...run, identity: { origin: 'plugin' } }, outcome, {
+      developer: 'dev1',
+      appName: 'my-app',
+    });
+
+    expect(event.skill_origin).toBe('plugin');
+    expect(event).not.toHaveProperty('skill_hash');
+    expect(event).not.toHaveProperty('skill_owner');
+    expect(
+      skillRunSummaryToNrEvent(run, outcome, { developer: 'd', appName: 'a' }),
+    ).not.toHaveProperty('skill_origin');
+  });
+
   it('carries a reported outcome and its reason beside the inferred one', () => {
     const event = skillRunSummaryToNrEvent(
       run,

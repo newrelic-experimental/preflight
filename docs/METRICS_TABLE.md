@@ -675,35 +675,42 @@ The counts cover the run's own calls, which are the calls stamped with its `skil
 
 A subagent's run is compared only with that subagent's next skill, and a main-agent run only with the main agent's.
 
+Skill identity tells two versions of a skill apart. On Claude Code, when a run opens, Preflight finds the skill's `SKILL.md` and hashes its bytes. A bare name (`polish`, or `/polish`) is looked for in `.claude/skills/<name>/SKILL.md` from the hook's working directory up to the repository root (origin `repo`), then in `~/.claude/skills/<name>/SKILL.md` (origin `user`). A `plugin:skill` name is looked for in that plugin's install directory, taken from `~/.claude/plugins/installed_plugins.json` (origin `plugin`), and its `.claude-plugin/plugin.json` `author` is the owner. The hash is taken once, when Preflight processes the call that opens the run (within a poll or two of the call), so a later edit during the run does not change it. Preflight reads the file as it is then, so runs replayed after a restart carry the file's current hash. It identifies a version and cannot reveal the file's text.
+
+Nothing is guessed. When the file cannot be found, is over 1 MB, or the name is ambiguous (two marketplaces ship the same plugin), `skill_hash` is absent; `skill_origin` is still `plugin` when the plugin is installed. A bare name that matches no file has none of the three. A subagent's run is resolved the same way, from the subagent's own working directory. Runs from other platforms have none. With `highSecurity` on, no file is read and none of the three is sent. Setting `recordContent` to false does not stop the hash, because the file is the skill author's instructions, not session content, and only its digest leaves the machine.
+
 A skill can report its own outcome with `nr_observe_report_skill_outcome`. The row then carries that outcome as `outcome` with `outcome_source: reported`, and `inferred_outcome` keeps what the rules above gave. A model that grades its own work leans optimistic, so filter on `outcome_source` and compare the two before trusting a reported success. The report is accepted while the run is open, closed and waiting on pricing, or held for the next skill; once the row is sent it is too late and the tool returns an error. The row is not rewritten.
 
-| Field                 | Type   | Description                                                                                                           |
-| --------------------- | ------ | --------------------------------------------------------------------------------------------------------------------- |
-| `eventType`           | string | Always `"AiSkillRunSummary"`                                                                                          |
-| `event_version`       | number | Always `1`                                                                                                            |
-| `timestamp`           | number | Unix epoch milliseconds when the run ended                                                                            |
-| `skill_name`          | string | Skill whose run this is (redacted, as on `AiToolCall`)                                                                |
-| `skill_source`        | string | `tool` or `slash`                                                                                                     |
-| `skill_run_id`        | string | Matches `skill_run_id` on the run's `AiSkillRun`, `AiWorkUnit`, `AiToolCall` and `AiTurnCost` rows                    |
-| `skill_parent_run_id` | string | The run that was open when this one started; absent when none was                                                     |
-| `started_at`          | number | Unix epoch milliseconds when the run opened, the same as its `AiSkillRun` `timestamp`                                 |
-| `tool_call_count`     | number | Tool calls made inside the run, the denominator for the counts below                                                  |
-| `error_count`         | number | Of those, the calls that failed                                                                                       |
-| `retry_alert_count`   | number | Retry or thrash alerts raised by a call in the run                                                                    |
-| `anti_pattern_count`  | number | Anti-patterns found in the run's own calls                                                                            |
-| `outcome`             | string | `succeeded`, `partial`, `failed` or `unknown`. The reported outcome when `outcome_source` is `reported`               |
-| `outcome_source`      | string | `inferred`: Preflight's reading of the run. `reported`: the run's model said so via `nr_observe_report_skill_outcome` |
-| `inferred_outcome`    | string | Preflight's own reading of the run, present on every row, so a reported outcome can be compared with it               |
-| `outcome_reason`      | string | The reason code the run reported; present only when `outcome_source` is `reported` and a reason was given             |
-| `session_id`          | string | Session the run belongs to; falls back to the engine's session when the run has none                                  |
-| `agent_id`            | string | Subagent that opened the run; absent when the main agent did                                                          |
-| `parent_session_id`   | string | Equals `session_id` when set, since a subagent shares its parent's session; absent for a main-agent run               |
-| `developer`           | string | Developer identifier                                                                                                  |
-| `app_name`            | string | Application name                                                                                                      |
-| `platform`            | string | Same as `AiWorkUnit`; `"claude-code"` when neither the opening call nor the first priced turn has one                 |
-| `team_id`             | string | User-defined team label (if configured)                                                                               |
-| `project_id`          | string | Project identifier (if configured)                                                                                    |
-| `org_id`              | string | Organization identifier (if configured)                                                                               |
+| Field                 | Type   | Description                                                                                                                                  |
+| --------------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `eventType`           | string | Always `"AiSkillRunSummary"`                                                                                                                 |
+| `event_version`       | number | Always `1`                                                                                                                                   |
+| `timestamp`           | number | Unix epoch milliseconds when the run ended                                                                                                   |
+| `skill_name`          | string | Skill whose run this is (redacted, as on `AiToolCall`)                                                                                       |
+| `skill_source`        | string | `tool` or `slash`                                                                                                                            |
+| `skill_run_id`        | string | Matches `skill_run_id` on the run's `AiSkillRun`, `AiWorkUnit`, `AiToolCall` and `AiTurnCost` rows                                           |
+| `skill_parent_run_id` | string | The run that was open when this one started; absent when none was                                                                            |
+| `skill_hash`          | string | First 12 hex characters of the SHA-256 of the skill's `SKILL.md` as Preflight saw it when the run opened; absent when the file was not found |
+| `skill_origin`        | string | `plugin`, `repo` or `user`: where the skill's file lives. Never a path; absent when the skill could not be located                           |
+| `skill_owner`         | string | A plugin skill's plugin manifest `author` name (redacted). Absent for `repo` and `user` skills, which have no owner field                    |
+| `started_at`          | number | Unix epoch milliseconds when the run opened, the same as its `AiSkillRun` `timestamp`                                                        |
+| `tool_call_count`     | number | Tool calls made inside the run, the denominator for the counts below                                                                         |
+| `error_count`         | number | Of those, the calls that failed                                                                                                              |
+| `retry_alert_count`   | number | Retry or thrash alerts raised by a call in the run                                                                                           |
+| `anti_pattern_count`  | number | Anti-patterns found in the run's own calls                                                                                                   |
+| `outcome`             | string | `succeeded`, `partial`, `failed` or `unknown`. The reported outcome when `outcome_source` is `reported`                                      |
+| `outcome_source`      | string | `inferred`: Preflight's reading of the run. `reported`: the run's model said so via `nr_observe_report_skill_outcome`                        |
+| `inferred_outcome`    | string | Preflight's own reading of the run, present on every row, so a reported outcome can be compared with it                                      |
+| `outcome_reason`      | string | The reason code the run reported; present only when `outcome_source` is `reported` and a reason was given                                    |
+| `session_id`          | string | Session the run belongs to; falls back to the engine's session when the run has none                                                         |
+| `agent_id`            | string | Subagent that opened the run; absent when the main agent did                                                                                 |
+| `parent_session_id`   | string | Equals `session_id` when set, since a subagent shares its parent's session; absent for a main-agent run                                      |
+| `developer`           | string | Developer identifier                                                                                                                         |
+| `app_name`            | string | Application name                                                                                                                             |
+| `platform`            | string | Same as `AiWorkUnit`; `"claude-code"` when neither the opening call nor the first priced turn has one                                        |
+| `team_id`             | string | User-defined team label (if configured)                                                                                                      |
+| `project_id`          | string | Project identifier (if configured)                                                                                                           |
+| `org_id`              | string | Organization identifier (if configured)                                                                                                      |
 
 How each skill goes: `FROM AiSkillRunSummary SELECT count(*) AS runs, percentage(count(*), WHERE error_count > 0) AS 'runs with a failed call', percentage(count(*), WHERE retry_alert_count > 0 OR anti_pattern_count > 0) AS 'runs with retries or anti-patterns', percentage(count(*), WHERE inferred_outcome = 'succeeded') AS 'inferred successes', average(tool_call_count) FACET skill_name SINCE 30 days ago`. What each skill costs: `FROM AiWorkUnit SELECT average(cost_usd), percentile(duration_ms, 50, 90) FACET skill_name SINCE 30 days ago`. Join the two on `skill_run_id` to put cost beside failures for the same run.
 

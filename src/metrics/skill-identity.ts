@@ -1,0 +1,192 @@
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+
+import { redactSecrets } from '../redaction-patterns.js';
+
+/** Where a skill's file lives: a plugin's install, the project's `.claude/skills`, or `~/.claude/skills`. */
+export type SkillOrigin = 'plugin' | 'repo' | 'user';
+
+/**
+ * What Preflight can say about the skill file a run loaded. Every field is
+ * absent when it could not be established; none is ever guessed.
+ */
+export interface SkillIdentity {
+  /** First `SKILL_HASH_LENGTH` hex characters of the SHA-256 of the file's bytes. */
+  readonly hash?: string;
+  readonly origin?: SkillOrigin;
+  /** A plugin skill's plugin manifest `author`. Only plugin skills have one. */
+  readonly owner?: string;
+}
+
+export const SKILL_HASH_LENGTH = 12;
+const MAX_SKILL_FILE_BYTES = 1024 * 1024;
+const MAX_OWNER_LENGTH = 100;
+const SKILL_SEGMENT = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
+
+export interface SkillIdentityOptions {
+  /** The working directory the hook reported for the run. Project skills need it. */
+  readonly cwd?: string;
+  /** Overrides the home directory, for tests. */
+  readonly homeDir?: string;
+}
+
+interface InstalledPluginEntry {
+  readonly scope?: unknown;
+  readonly installPath?: unknown;
+  readonly projectPath?: unknown;
+}
+
+/** Splits a skill name as the hook reports it: `skill`, `plugin:skill`, with a leading `/` already removed or not. */
+function parseSkillName(raw: string): { plugin?: string; skill: string } | null {
+  const name = raw.startsWith('/') ? raw.slice(1) : raw;
+  const parts = name.split(':');
+  const skill = parts[parts.length - 1] ?? '';
+  const plugin = parts.length > 1 ? parts[0] : undefined;
+  if (!SKILL_SEGMENT.test(skill)) return null;
+  if (plugin !== undefined && !SKILL_SEGMENT.test(plugin)) return null;
+  return plugin === undefined ? { skill } : { plugin, skill };
+}
+
+function hashFile(path: string): string | undefined {
+  try {
+    const stat = statSync(path);
+    if (!stat.isFile() || stat.size > MAX_SKILL_FILE_BYTES) return undefined;
+    return createHash('sha256')
+      .update(readFileSync(path))
+      .digest('hex')
+      .slice(0, SKILL_HASH_LENGTH);
+  } catch {
+    return undefined;
+  }
+}
+
+function readJson(path: string): unknown {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8')) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** The plugin entry the run used: a project-scoped install for this cwd, else the user's, else the only one. */
+function pickInstall(
+  entries: readonly InstalledPluginEntry[],
+  cwd: string | undefined,
+): string | null {
+  const paths = entries.filter(
+    (e): e is InstalledPluginEntry & { installPath: string } =>
+      typeof e.installPath === 'string' && isAbsolute(e.installPath),
+  );
+  const forProject = paths.find((e) => cwd !== undefined && e.projectPath === cwd);
+  if (forProject) return forProject.installPath;
+  const user = paths.filter((e) => e.scope === 'user');
+  if (user.length === 1) return user[0].installPath;
+  if (paths.length === 1) return paths[0].installPath;
+  return null;
+}
+
+function cleanOwner(author: unknown): string | undefined {
+  const raw = typeof author === 'string' ? author : isRecord(author) ? author.name : undefined;
+  if (typeof raw !== 'string') return undefined;
+  const printable = [...raw.replace(/<[^>]*>|\([^)]*\)/g, '')]
+    .map((ch) => (ch.charCodeAt(0) < 0x20 || ch.charCodeAt(0) === 0x7f ? ' ' : ch))
+    .join('')
+    .trim();
+  const name = redactSecrets(printable).slice(0, MAX_OWNER_LENGTH);
+  return name.length > 0 ? name : undefined;
+}
+
+function resolvePluginSkill(
+  plugin: string,
+  skill: string,
+  home: string,
+  cwd: string | undefined,
+): SkillIdentity {
+  const installed = readJson(join(home, '.claude', 'plugins', 'installed_plugins.json'));
+  const plugins = isRecord(installed) && isRecord(installed.plugins) ? installed.plugins : {};
+  const keys = Object.keys(plugins).filter((key) => key.split('@')[0] === plugin);
+  if (keys.length === 0) return {};
+  if (keys.length > 1) return { origin: 'plugin' };
+  const entries = plugins[keys[0]];
+  const installPath = Array.isArray(entries) ? pickInstall(entries.filter(isRecord), cwd) : null;
+  if (installPath === null) return { origin: 'plugin' };
+  const manifest = readJson(join(installPath, '.claude-plugin', 'plugin.json'));
+  const owner = isRecord(manifest) ? cleanOwner(manifest.author) : undefined;
+  const hash = hashFile(join(installPath, 'skills', skill, 'SKILL.md'));
+  return {
+    origin: 'plugin',
+    ...(hash !== undefined && { hash }),
+    ...(owner !== undefined && { owner }),
+  };
+}
+
+/** Directories from `cwd` up to the repository root (the first with a `.git`), never past `home`. */
+function projectDirs(cwd: string, home: string): string[] {
+  const dirs: string[] = [];
+  let dir = resolve(cwd);
+  for (;;) {
+    if (dir === home) break;
+    dirs.push(dir);
+    if (existsSync(join(dir, '.git'))) break;
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return dirs;
+}
+
+/**
+ * Finds the `SKILL.md` a skill run loaded and hashes it. A bare name is looked
+ * for in the project's `.claude/skills` (from `cwd` up to the repository root),
+ * then `~/.claude/skills`; `plugin:skill` is looked for in that plugin's install
+ * directory from `~/.claude/plugins/installed_plugins.json`. Nothing found gives
+ * an empty identity. Reads only the file and the two JSON manifests, and never
+ * returns or logs any of the file's text.
+ */
+export function resolveSkillIdentity(
+  rawName: string,
+  options: SkillIdentityOptions = {},
+): SkillIdentity {
+  const parsed = parseSkillName(rawName);
+  if (!parsed) return {};
+  const home = options.homeDir ?? homedir();
+  if (parsed.plugin !== undefined) {
+    return resolvePluginSkill(parsed.plugin, parsed.skill, home, options.cwd);
+  }
+  const roots: { origin: SkillOrigin; dir: string }[] = [
+    ...(options.cwd !== undefined && isAbsolute(options.cwd)
+      ? projectDirs(options.cwd, home).map((dir) => ({ origin: 'repo' as const, dir }))
+      : []),
+    { origin: 'user', dir: home },
+  ];
+  for (const { origin, dir } of roots) {
+    const hash = hashFile(join(dir, '.claude', 'skills', parsed.skill, 'SKILL.md'));
+    if (hash !== undefined) return { origin, hash };
+  }
+  return {};
+}
+
+/**
+ * The resolver the server uses. Under `highSecurity` it reads nothing, so the
+ * run carries no identity; otherwise it hashes the skill file even when
+ * `recordContent` is off, since the digest cannot reveal the file's text.
+ */
+export function createSkillIdentityResolver(options: {
+  readonly isHighSecurity: () => boolean;
+  readonly homeDir?: string;
+}): (name: string, cwd: string | undefined) => SkillIdentity | undefined {
+  return (name, cwd) => {
+    if (options.isHighSecurity()) return undefined;
+    const identity = resolveSkillIdentity(name, {
+      ...(cwd !== undefined && { cwd }),
+      ...(options.homeDir !== undefined && { homeDir: options.homeDir }),
+    });
+    return identity.hash === undefined && identity.origin === undefined ? undefined : identity;
+  };
+}
