@@ -1503,7 +1503,10 @@ describe('LocalStore', () => {
         mint();
         new LocalStore(tmpDir).gcWatcherCursors(new Set([SESSION]), 24);
         expect(
-          takeMintedToolUseId(resolve(tmpDir, `buffer-${SESSION}.jsonl`), 'Read', 2_000),
+          takeMintedToolUseId(resolve(tmpDir, `buffer-${SESSION}.jsonl`), 'Read', 2_000, {
+            failure: false,
+            input: undefined,
+          }),
         ).toEqual(expect.any(String));
       });
 
@@ -1516,9 +1519,12 @@ describe('LocalStore', () => {
       it('keeps a dead session id written within the discovery window', () => {
         const id = mint();
         new LocalStore(tmpDir).gcWatcherCursors(new Set(), 72);
-        expect(takeMintedToolUseId(resolve(tmpDir, `buffer-${SESSION}.jsonl`), 'Read', 2_000)).toBe(
-          id,
-        );
+        expect(
+          takeMintedToolUseId(resolve(tmpDir, `buffer-${SESSION}.jsonl`), 'Read', 2_000, {
+            failure: false,
+            input: undefined,
+          }),
+        ).toBe(id);
       });
     });
   });
