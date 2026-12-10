@@ -18,7 +18,7 @@ import { readJsonFileStrict } from './json-utils.js';
 // ---------------------------------------------------------------------------
 
 const HOOK_MATCHER = '';
-const MCP_SERVER_KEY = 'newrelic-preflight';
+export const MCP_SERVER_KEY = 'newrelic-preflight';
 const MCP_SERVER_COMMAND = 'preflight';
 const COLLECTOR_COMMAND = 'preflight-collector';
 
