@@ -2147,6 +2147,14 @@ function extractInputMeta(toolName, input) {
       if (typeof obj.skill === "string") meta.skill = obj.skill.slice(0, 128);
       if (typeof obj.args === "string") meta.argsLength = obj.args.length;
       break;
+    // Kiro CLI 3.10.2 (V3 engine) loads a skill, and an auto-included steering
+    // file, through `disclose_context` with `tool_input: {"name": "<name>"}`
+    // (hook payloads captured live; https://kiro.dev/docs/skills/). The name
+    // alone cannot tell the two apart, so it is kept as `skill` here and only
+    // becomes a skill name when the response confirms a skill load.
+    case "disclose_context":
+      if (typeof obj.name === "string") meta.skill = obj.name.slice(0, 128);
+      break;
   }
   return Object.keys(meta).length > 0 ? meta : void 0;
 }
@@ -2173,6 +2181,9 @@ function findCreatedPr(output) {
   return prs.size === 1 ? [...prs.values()][0] : void 0;
 }
 function extractOutputMeta(toolName, output, input) {
+  if (toolName === "disclose_context" && typeof output === "string") {
+    return output.startsWith("Skill directory: ") ? { skillLoaded: true } : void 0;
+  }
   if (output === null || output === void 0 || typeof output !== "object") return void 0;
   const obj = output;
   if (mcpPrToolAction(toolName) === "create") {

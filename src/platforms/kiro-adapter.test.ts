@@ -313,7 +313,7 @@ describe('KiroAdapter', () => {
 
     // Kiro's own meta/session tools are deliberately unmapped — mapping them
     // to a file verb would inflate file metrics with non-file activity.
-    it.each(['kiro_powers', 'update_session_information', 'createHook'])(
+    it.each(['kiro_powers', 'update_session_information', 'createHook', 'disclose_context'])(
       'leaves the Kiro meta tool %s unmapped',
       (raw) => {
         expect(adapter.mapToolName(raw)).toBe('Unknown');

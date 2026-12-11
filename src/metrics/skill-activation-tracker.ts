@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { BoundedMap } from '../lib/bounded-map.js';
+import { canonicalPlatformName } from '../platforms/platform-names.js';
 import type { SkillStamp, ToolCallRecord } from '../storage/types.js';
 import { DEFAULT_IDLE_TIMEOUT_MS } from './task-detector.js';
 import type { Resettable } from './tracker-contracts.js';
@@ -241,9 +242,13 @@ export class SkillActivationTracker implements Resettable {
     cwd?: string,
     platform?: string,
   ): SkillStamp | null {
-    const stamp: SkillStamp | null = slashCommand
-      ? { name: slashCommand, source: 'slash', runId: randomUUID() }
-      : null;
+    // A Kiro `/<name>` is a skill, a manual steering file or a built-in
+    // command, and the prompt cannot say which. A skill load shows up as its
+    // own tool call that does, so Kiro prompts never open a run.
+    const stamp: SkillStamp | null =
+      slashCommand && canonicalPlatformName(platform) !== 'kiro'
+        ? { name: slashCommand, source: 'slash', runId: randomUUID() }
+        : null;
     this.runsFor(sessionId).set(MAIN_AGENT_KEY, stamp);
     const sessionKey = sessionId ?? NULL_SESSION_KEY;
     this.recordRunChange(sessionKey, timestamp, stamp);

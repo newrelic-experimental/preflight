@@ -8,8 +8,10 @@ Real hook payloads captured from each platform's own hook runner, sanitized, and
 | ------------------------------------ | ------------------- | ---------- |
 | `kiro-cli/read-shell-failed-read`    | Kiro CLI 3.8.1      | 2026-12-10 |
 | `copilot-cli/read-shell-failed-read` | Copilot CLI 1.0.118 | 2026-12-10 |
+| `kiro-cli/skill-and-steering-load`   | Kiro CLI 3.10.2     | 2026-12-11 |
+| `kiro-cli/skill-slash-command`       | Kiro CLI 3.10.2     | 2026-12-11 |
 
-Both run one prompt that reads a file, appends a line with a shell command, then reads a file that does not exist.
+The first two run one prompt that reads a file, appends a line with a shell command, then reads a file that does not exist. The two skill fixtures use the V3 engine (`--v3`), which is the only one that fired hooks, with hooks from a workspace `.kiro/hooks/*.json` file.
 
 ## What the captures show
 
