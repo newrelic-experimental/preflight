@@ -938,6 +938,20 @@ describe('SkillActivationTracker open context cwd', () => {
     expect(opened[0]!.ctx.cwd).toBe('/work/app');
   });
 
+  it('passes the prompt platform of a slash run to onRunOpened', () => {
+    const { tracker, opened } = makeTrackerWithOpenLog();
+    tracker.recordPrompt('s1', 'polish', 1000, '/work/app', 'copilot');
+
+    expect(opened[0]!.ctx.platform).toBe('copilot');
+  });
+
+  it('leaves platform out of a slash run context when the prompt carried none', () => {
+    const { tracker, opened } = makeTrackerWithOpenLog();
+    tracker.recordPrompt('s1', 'polish', 1000);
+
+    expect(opened[0]!.ctx).not.toHaveProperty('platform');
+  });
+
   it('leaves cwd out of the context when the hook reported none', () => {
     const { tracker, opened } = makeTrackerWithOpenLog();
     tracker.recordPrompt('s1', 'polish', 1000);
