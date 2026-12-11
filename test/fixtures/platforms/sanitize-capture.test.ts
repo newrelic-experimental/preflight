@@ -254,3 +254,35 @@ describe('sanitizeCaptures', () => {
     });
   });
 });
+
+describe('sanitizeCaptures output a tool printed', () => {
+  it('replaces times, file dates and the user id inside a tool response', () => {
+    const capture = makeCapture({
+      hook_event_name: 'PostToolUse',
+      session_id: 'real-session-0001',
+      cwd: '/tmp/w',
+      tool_response: {
+        items: [
+          {
+            Text: 'User id: 501\n-rw-r--r-- 1 501 0 15 Dec 11 01:44 /tmp/w/a.txt\nran at 2026-12-11T01:45:00Z',
+          },
+        ],
+      },
+    });
+    const { events } = sanitizeCaptures([capture], { platform: 'kiro-cli-v2', homeDir: HOME });
+    expect(JSON.stringify(events[0]!.payload)).toBe(
+      JSON.stringify({
+        hook_event_name: 'PostToolUse',
+        session_id: '00000000-0000-4000-8000-000000000001',
+        cwd: '/work/project',
+        tool_response: {
+          items: [
+            {
+              Text: 'User id: <uid>\n-rw-r--r-- 1 501 0 15 Jan 15 08:00 /work/project/a.txt\nran at 2027-01-15T08:00:00.000Z',
+            },
+          ],
+        },
+      }),
+    );
+  });
+});

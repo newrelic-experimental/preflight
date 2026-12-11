@@ -62,7 +62,7 @@
         "tool_response": {
           "items": [
             {
-              "Text": "Pipeline completed: 1 stages finished.\n\n## list_files\n\nThe current working directory (/work/project) contains two items:\n\n1. **notes.txt** — a regular file (11 bytes), last modified Dec 11 at 01:45.\n2. **.kiro/** — a hidden directory, last modified Dec 10 at 15:15. It contains at least one subdirectory (depth 3, 96 bytes)."
+              "Text": "Pipeline completed: 1 stages finished.\n\n## list_files\n\nThe current working directory (/work/project) contains two items:\n\n1. **notes.txt** — a regular file (11 bytes), last modified Jan 15 08:00.\n2. **.kiro/** — a hidden directory, last modified Jan 15 08:00. It contains at least one subdirectory (depth 3, 96 bytes)."
             }
           ]
         }

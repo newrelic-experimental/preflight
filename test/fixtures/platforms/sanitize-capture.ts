@@ -9,7 +9,13 @@
  */
 import { redactSecrets } from '../../../src/redaction-patterns.js';
 
-import { findLeaks } from './leak-checks.js';
+import {
+  findLeaks,
+  FIXTURE_LS_TIME,
+  ISO_TIME_PATTERN,
+  LS_TIME_PATTERN,
+  USER_ID_PATTERN,
+} from './leak-checks.js';
 import type { FixtureEvent, PlatformFixture } from './platform-fixture-schema.js';
 
 /** One recorder output file: the hook command's argv, selected env var names, and its raw stdin. */
@@ -172,6 +178,11 @@ export function sanitizeCaptures(
     if (options.homeDir.length > 1) out = out.split(options.homeDir).join(FIXTURE_HOME_DIR);
     for (const [original, placeholder] of idReplacements)
       out = out.split(original).join(placeholder);
+    // Times and ids a tool printed into its output, such as `ls -l` or `id`.
+    out = out
+      .replace(ISO_TIME_PATTERN, fixtureTimestampIso(0))
+      .replace(LS_TIME_PATTERN, FIXTURE_LS_TIME);
+    out = out.replace(new RegExp(USER_ID_PATTERN.source, 'g'), (m) => m.replace(/\d+$/, '<uid>'));
     return redactSecrets(out);
   };
 
