@@ -2348,6 +2348,25 @@ describe('GitEfficiencyTracker', () => {
       expect(tracker.getMetrics().commitCount).toBe(1);
     });
 
+    it('keeps the repo and branch divergence it was told about', () => {
+      tracker.hydrateRepoContext({
+        repoName: 'acme/app',
+        branch: 'feature',
+        remoteName: 'origin',
+        defaultBranch: 'main',
+      });
+      tracker.hydrateBranchDivergence(2, 3);
+      tracker.recordToolCall(one);
+      tracker.amendToolCall(amends[0]!);
+
+      const { repoContext, riskIndicators } = tracker.getMetrics();
+      expect([
+        repoContext.repoName,
+        riskIndicators.commitsAheadOfMain,
+        riskIndicators.commitsBehindMain,
+      ]).toEqual(['acme/app', 2, 3]);
+    });
+
     it('ignores an amend for a call it never counted', () => {
       tracker.recordToolCall(one);
       tracker.amendToolCall({ ...two, success: false });

@@ -1,7 +1,7 @@
 import { beforeAll, describe, it, expect } from '@jest/globals';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -383,6 +383,35 @@ describe('a stdio engine after counted calls are amended', () => {
   );
 });
 
+const CAPTURE_FETCH = `
+import { appendFileSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
+globalThis.fetch = async (url, init = {}) => {
+  let body = null;
+  try { body = JSON.parse(gunzipSync(Buffer.from(init.body)).toString()); } catch {}
+  appendFileSync(process.env.CAPTURE_FILE, JSON.stringify({ url: String(url), body }) + '\\n');
+  return new Response('{}', { status: 202 });
+};
+`;
+
+/** The last value the Metric API received for each `ai.git.*` gauge. */
+function lastGitGauges(captureFile: string): Record<string, number> {
+  const last: Record<string, number> = {};
+  if (!existsSync(captureFile)) return last;
+  for (const line of readFileSync(captureFile, 'utf8').split('\n')) {
+    if (!line) continue;
+    const { url, body } = JSON.parse(line) as { url: string; body: unknown };
+    if (!url.includes('/metric/v1') || !Array.isArray(body)) continue;
+    for (const group of body as Array<{ metrics: Array<{ name: string; value: unknown }> }>) {
+      for (const m of group.metrics) {
+        if (!m.name.startsWith('ai.git.')) continue;
+        last[m.name] = typeof m.value === 'number' ? m.value : (m.value as { sum: number }).sum;
+      }
+    }
+  }
+  return last;
+}
+
 describe('git efficiency after counted git calls are amended', () => {
   const dist = resolve(__dirname, '..', 'dist');
 
@@ -392,7 +421,7 @@ describe('git efficiency after counted git calls are amended', () => {
     }
   }, 120_000);
 
-  it('counts each git call with its final outcome in the MCP report', async () => {
+  it('counts each git call with its final outcome in the MCP report and the ai.git gauges', async () => {
     const root = mkdtempSync(join(tmpdir(), 'nr-git-amend-'));
     const home = join(root, 'home');
     const store = join(root, 'store');
@@ -407,12 +436,17 @@ describe('git efficiency after counted git calls are amended', () => {
       join(root, 'job', 'state.json'),
       JSON.stringify({ linkScanPath: join(home, '.claude', 'projects', '-r', `${sid}.jsonl`) }),
     );
+    writeFileSync(join(root, 'capture-fetch.mjs'), CAPTURE_FETCH);
+    const captureFile = join(root, 'capture.jsonl');
     const env: Record<string, string> = {
       PATH: process.env.PATH ?? '',
       HOME: home,
       NEW_RELIC_AI_MCP_STORAGE_PATH: store,
       DOTENV_CONFIG_PATH: join(root, '.env'),
-      NR_AI_MODE: 'local',
+      NR_AI_MODE: 'cloud',
+      NEW_RELIC_LICENSE_KEY: `${'a'.repeat(40)}NRAL`,
+      NEW_RELIC_ACCOUNT_ID: '1234567',
+      NEW_RELIC_AI_MCP_HARVEST_METRICS_MS: '300',
       NR_AI_DASHBOARD_PORT: String(await freePort()),
       CLAUDECODE: '1',
       CLAUDE_CODE_ENTRYPOINT: 'cli',
@@ -438,11 +472,11 @@ describe('git efficiency after counted git calls are amended', () => {
     const failed = { error: 'Exit code 1\npre-commit hook failed', is_interrupt: false };
 
     // Run in the repo, so the git log it reads is that repo's, which has no commits.
-    const child = spawn(process.execPath, [join(dist, 'index.js'), '--stdio'], {
-      cwd: repo,
-      env,
-      stdio: ['pipe', 'pipe', 'ignore'],
-    });
+    const child = spawn(
+      process.execPath,
+      ['--import', join(root, 'capture-fetch.mjs'), join(dist, 'index.js'), '--stdio'],
+      { cwd: repo, env: { ...env, CAPTURE_FILE: captureFile }, stdio: ['pipe', 'pipe', 'ignore'] },
+    );
     const exited = new Promise((r) => child.once('exit', r));
     let buffered = '';
     const waiting = new Map<number, (text: string) => void>();
@@ -515,11 +549,13 @@ describe('git efficiency after counted git calls are amended', () => {
       }
       await sleep(1000);
       seen = await report();
+      const gauges = lastGitGauges(captureFile);
       expect({
         commits: seen.metrics.commitCount,
         pushes: seen.metrics.pushCount,
         gap: seen.metrics.velocityMetrics.avgTimeBetweenCommitsMs,
-      }).toEqual({ commits: 1, pushes: 1, gap: null });
+        gauges: [gauges['ai.git.commit_count'], gauges['ai.git.push_count']],
+      }).toEqual({ commits: 1, pushes: 1, gap: null, gauges: [1, 1] });
     } finally {
       child.kill('SIGTERM');
       await exited;

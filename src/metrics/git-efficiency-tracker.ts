@@ -1,5 +1,5 @@
 import type { MetricAggregator } from '../core/index.js';
-import { amendRecord, type ReplayTimelineEntry, type ToolCallRecord } from '../storage/types.js';
+import type { ReplayTimelineEntry, ToolCallRecord } from '../storage/types.js';
 import {
   classifyGitSegments,
   ghPrStepHappened,
@@ -414,15 +414,12 @@ export class GitEfficiencyTracker {
   /**
    * A call's outcome decides what every later call folds to (cadence, the
    * last push, which conflict a commit resolves), so the pass reruns over
-   * its inputs with the amended call in place.
+   * its inputs with the amend, a whole record, in the call's place.
    */
   amendToolCall(amend: ToolCallRecord): void {
     const inputs = this.inputs.map((input) =>
-      'call' in input && input.call.id === amend.id
-        ? { call: amendRecord(input.call, amend) }
-        : input,
+      'call' in input && input.call.id === amend.id ? { call: amend } : input,
     );
-    if (inputs.every((input, i) => input === this.inputs[i])) return;
     const { repoContext, commitsAheadOfMain, commitsBehindMain } = this;
     this.reset('');
     this.repoContext = repoContext;
