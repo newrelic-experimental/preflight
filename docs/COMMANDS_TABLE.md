@@ -689,12 +689,14 @@ Metric trends over time, aggregated by ISO week.
 
 **How each metric is aggregated per week:**
 
-| Metric         | Aggregation                                                                                                                                                |
-| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `efficiency`   | Mean of `efficiencyScore` across sessions in the week, each weighted by its share of cost in the week                                                      |
-| `cost`         | Sum of each session's cost inside the week. A resumed session counts in every week it touched, and with `since` the first week counts only from `since` on |
-| `task_success` | Mean of `taskSuccessRate` across sessions in the week                                                                                                      |
-| `tool_calls`   | Mean of `toolCallCount` across sessions in the week                                                                                                        |
+| Metric         | Aggregation                                           |
+| -------------- | ----------------------------------------------------- |
+| `efficiency`   | Mean of `efficiencyScore`, weighted by in-week share  |
+| `cost`         | Sum of each session's cost inside the week            |
+| `task_success` | Mean of `taskSuccessRate` across sessions in the week |
+| `tool_calls`   | Mean of `toolCallCount` across sessions in the week   |
+
+A resumed session counts in every week it touched, with its share of that week. With `since`, the first week counts only from `since` on.
 
 **Requires:** `TrendAnalyzer`
 

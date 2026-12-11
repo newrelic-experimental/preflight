@@ -84,6 +84,15 @@ describe('windowShare', () => {
     expect(share.costByDayUsd).toEqual({ [localDateKey(DAY)]: 0.6 });
     expect(share.weight).toBeCloseTo(0.6, 10);
     expect(share.toolCalls).toBe(2);
+    // A window from noon the day before takes half of that day's $0.4.
+    const fromPriorNoon = { startMs: prior + 12 * HOUR_MS, endMs: Infinity };
+    const booked = source({
+      startTime: DAY + 600_000,
+      estimatedCostUsd: 1,
+      costByDayUsd: { [localDateKey(prior)]: 0.4, [localDateKey(DAY)]: 0.6 },
+      timeline: calls(9, 10),
+    });
+    expect(windowShare(booked, fromPriorNoon).costUsd).toBeCloseTo(0.8, 10);
   });
 
   it('splits the whole cost by calls when there is no day map', () => {

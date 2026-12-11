@@ -272,13 +272,9 @@ function groupByWeek(
 ): Map<string, WindowedSession[]> {
   const groups = new Map<string, WindowedSession[]>();
   for (const s of sessions) {
-    // Cost can be booked to a day outside the recorded span, so its days and calls count too.
+    // Cost can be booked to a day outside the recorded span, so its days count too.
     const last = lastActivityMs(s);
-    const times = [
-      last,
-      ...Object.keys(s.costByDayUsd ?? {}).map(dayStartOfKey),
-      ...(s.timeline ?? []).map((t) => t.timestamp),
-    ];
+    const times = [last, ...Object.keys(s.costByDayUsd ?? {}).map(dayStartOfKey)];
     for (let t = Math.max(s.startTime, sinceMs); t < last; t += DAY_MS) times.push(t);
     const weeks = new Set(times.map((t) => getIsoWeekId(new Date(t))));
     for (const week of weeks) {

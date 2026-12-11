@@ -548,40 +548,6 @@ describe('Cross-session tool handlers', () => {
     expect(parsed.outcome_distribution.configuration.count).toBe(1);
   });
 
-  it('handleGetCostPerOutcome counts only the part of a resumed session since `since`', () => {
-    const now = Date.now();
-    const started = now - 10 * 86_400_000;
-    const resumed = now - 2 * 86_400_000;
-    saveAsWriter(
-      store,
-      makeSummary({
-        sessionId: 'resumed',
-        startTime: started,
-        endTime: resumed + 60_000,
-        toolCallCount: 4,
-        estimatedCostUsd: 4,
-        timeline: [started, started + 1, started + 2, resumed].map((timestamp) => ({
-          timestamp,
-          toolName: 'Edit',
-          durationMs: null,
-          success: true,
-        })),
-      }),
-    );
-
-    const result = handleGetCostPerOutcome(
-      new CostPerOutcomeAnalyzer(),
-      new TaskDetector(),
-      { since: new Date(now - 7 * 86_400_000).toISOString() },
-      store,
-    );
-    const parsed = JSON.parse(result.content[0]!.text);
-
-    // $1 of $4 is since `since`, so a quarter of the outcome.
-    expect(parsed.total_tasks).toBe(0.25);
-    expect(parsed.total_cost).toBe(1);
-  });
-
   it('handleGetCostPerOutcome counts a resumed session as the share of its outcome since `since`', () => {
     const now = Date.now();
     const [old, today] = [now - 30 * 86_400_000, now - 3_600_000];
@@ -607,6 +573,7 @@ describe('Cross-session tool handlers', () => {
     );
 
     // $8.10 over 1 + 0.1 / 10.1 bug fixes.
+    expect(JSON.parse(result.content[0]!.text).total_tasks).toBe(1.01);
     expect(JSON.parse(result.content[0]!.text).outcome_distribution.bug_fix).toEqual({
       count: 1.01,
       totalCost: 8.1,

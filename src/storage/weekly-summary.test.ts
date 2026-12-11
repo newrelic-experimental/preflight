@@ -595,6 +595,7 @@ describe('WeeklySummaryGenerator and resumed sessions', () => {
         taskCount: 2,
         testRunCount: 4,
         testPassCount: 4,
+        efficiencyScore: 0.2,
       }),
     );
     saveAsWriter(
@@ -624,6 +625,8 @@ describe('WeeklySummaryGenerator and resumed sessions', () => {
     expect(summary.totalTasksCompleted).toBe(2);
     // 4 × 0.25 + 1 = 2 test runs, 4 × 0.25 + 0 = 1 passed.
     expect(summary.taskSuccessRate).toBe(0.5);
+    // 0.2 × 0.25 + 0.75 × 1 over 1.25.
+    expect(summary.avgEfficiencyScore).toBe(0.64);
   });
 
   it("counts each tool's calls inside the week from the session's timeline", () => {

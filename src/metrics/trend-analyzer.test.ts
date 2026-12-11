@@ -954,6 +954,8 @@ describe('TrendAnalyzer and resumed sessions', () => {
         tokensInput: 400,
         tokensCacheRead: 400,
         tokensCacheCreation: 400,
+        efficiencyScore: 0.2,
+        antiPatterns: [...Array(4).fill({ type: 'thrashing' }), { type: 'retry' }],
       }),
     );
     saveAsWriter(
@@ -991,6 +993,12 @@ describe('TrendAnalyzer and resumed sessions', () => {
     expect(w16(trends.weeklyTaskSuccessTrend)).toBe(0.5);
     // 400 × 0.25 cache reads over those, 400 × 0.25 cache writes and 400 × 0.25 + 100 input.
     expect(w16(trends.weeklyCacheHitRateTrend)).toBe(0.25);
+    // 0.2 × 0.25 + 0.75 × 1 over 1.25; 4 × 0.25 thrashing, and 0.25 retries round to none.
+    expect(w16(trends.weeklyEfficiencyTrend)).toBe(0.64);
+    expect(trends.weeklyAntiPatternTrend.map((p) => p.counts)).toEqual([
+      { thrashing: 3, retry: 1 },
+      { thrashing: 1 },
+    ]);
     expect(analyzer.compareWeeks('2026-W15', '2026-W16').costDelta).toBe(-1);
     const comparison = analyzer.compareDeveloperToTeam('alice', '2026-W16');
     expect([comparison.developerCost, comparison.teamCost]).toEqual([1, 2]);
@@ -1110,13 +1118,14 @@ describe('trends and the weekly summary split a session the same way', () => {
     const cents = () => Math.round(rand() * 100) / 100 + 0.01;
     const mismatches: string[] = [];
     for (let i = 0; i < 300; i++) {
-      const start = Date.UTC(2026, 11, 1) + Math.floor(rand() * 40 * DAY_MS);
+      const at0 = Date.UTC(2026, 11, 1) + Math.floor(rand() * 40 * DAY_MS);
+      const start = i % 7 ? at0 : getWeekDateRange(getIsoWeekId(new Date(at0))).start.getTime();
       const span = [0, 600_000, rand() * 3 * DAY_MS, rand() * 20 * DAY_MS][i % 4]!;
       const at = Array.from({ length: Math.floor(rand() * 6) }, () =>
         Math.round(start + rand() * span),
       ).sort((a, b) => a - b);
       const costByDayUsd: Record<string, number> = {};
-      for (const t of [start - DAY_MS, ...at]) {
+      for (const t of [start - DAY_MS, ...at, ...(i % 5 ? [] : [start + span + DAY_MS])]) {
         costByDayUsd[localDateKey(t)] = (costByDayUsd[localDateKey(t)] ?? 0) + cents();
       }
       const lifetime = Object.values(costByDayUsd).reduce((a, b) => a + b, 0);
