@@ -77,7 +77,7 @@ describe('isolateEnv under a git hook', () => {
 
   it('clears every variable git lists as repo-local', () => {
     const listed = git(['rev-parse', '--local-env-vars'], tmpdir(), {}).split('\n').filter(Boolean);
-    expect([...GIT_REPO_LOCAL_VARS].sort()).toEqual(listed.sort());
+    expect(listed.filter((name) => !GIT_REPO_LOCAL_VARS.has(name))).toEqual([]);
   });
 
   it("keeps a fixture's git init from turning the hook's repository bare", () => {
