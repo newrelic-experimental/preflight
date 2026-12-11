@@ -474,7 +474,8 @@ print_plan() {
   log "PLAN  install $PACKAGE@$VERSION globally${REGISTRY:+ from $REGISTRY}"
   log "PLAN  install helper to $LIBEXEC_DIR/nr-preflight-key and the key to $KEY_DIR/it-license-key"
   log "PLAN  back up, run 'preflight install --tier-file' for '$TARGET_USER' to add the nr-it tier for account $ACCOUNT_ID"
-    log "PLAN  verify the helper as '$TARGET_USER', read back the user-scope MCP registration, then run 'preflight validate' and 'preflight doctor'"
+  log "PLAN  'preflight install' registers the MCP server at user scope, which needs the Claude Code CLI installed for '$TARGET_USER' (this script does not look for it). The script reads the registration back afterwards and exits 3 if it is missing"
+  log "PLAN  verify the helper as '$TARGET_USER', then run 'preflight validate' and 'preflight doctor'"
 }
 
 # ---------------------------------------------------------------------------
