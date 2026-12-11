@@ -68,6 +68,14 @@ jest.mock('./install-helper.js', () => {
 });
 
 // Stub platform module.
+jest.mock('./claude-mcp-check.js', () => ({
+  checkMcpRegistration: jest.fn(() => ({
+    check: 'MCP server registration',
+    status: 'ok',
+    detail: 'mocked',
+  })),
+}));
+
 jest.mock('./platform.js', () => ({
   isWsl: jest.fn(() => false),
   resolveWindowsHome: jest.fn(() => null),
@@ -1229,7 +1237,7 @@ describe('runDiagnostics', () => {
       const checks = await runDiagnostics({ configPath: '/tmp/does-not-exist.json' });
       // Every check must still be present — one throwing dependency must not
       // take down the rest of the diagnostic run.
-      expect(checks).toHaveLength(16);
+      expect(checks).toHaveLength(17);
       const check = checks.find((c) => c.check === 'Local instances');
       expect(check?.status).toBe('warn');
       expect(check?.detail).toContain('registry file is corrupt');
@@ -1298,8 +1306,14 @@ describe('runDiagnostics', () => {
     );
   });
 
+  it('passes the platform option to the MCP registration check', async () => {
+    const { checkMcpRegistration } = await import('./claude-mcp-check.js');
+    await runDiagnostics({ ...makeOpts(), platform: 'cursor' });
+    expect(checkMcpRegistration).toHaveBeenCalledWith('cursor');
+  });
+
   it('returns every check on macOS', async () => {
     const checks = await runDiagnostics(makeOpts());
-    expect(checks).toHaveLength(16);
+    expect(checks).toHaveLength(17);
   });
 });

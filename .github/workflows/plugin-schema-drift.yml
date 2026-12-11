@@ -1,0 +1,25 @@
+name: Agent Plugins Schema Drift
+
+# Weekly check that the Agent Plugins 1.0.0 plugin schema at its versioned URL
+# still matches the vendored copy the manifest test validates against. The URL
+# pins 1.0.0, so the remaining risk is upstream editing that file in place.
+on:
+  schedule:
+    - cron: '41 9 * * 1' # Mondays ~09:41 UTC, off the hour
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Fetch the live schema
+        run: curl -fsSL --retry 3 -o "$RUNNER_TEMP/plugin.schema.json" https://agent-plugins.org/schemas/1.0.0/plugin.schema.json
+
+      - name: Compare with the vendored copy
+        run: bash scripts/check-plugin-schema-drift.sh "$RUNNER_TEMP/plugin.schema.json"
