@@ -163,10 +163,15 @@ describe('CopilotSdkAdapter', () => {
       expect(adapter.mapToolName(platformToolName)).toBe(expected);
     });
 
+    // Captured from GitHub Copilot CLI 1.0.124: the CLI does not canonicalize
+    // this one, so the lowercase name is what really arrives.
+    it('maps the skill tool to Skill', () => {
+      expect(adapter.mapToolName('skill')).toBe('Skill');
+    });
+
     it('returns "Unknown" for a tool with no Claude equivalent', () => {
       expect(adapter.mapToolName('list_agents')).toBe('Unknown');
       expect(adapter.mapToolName('list_bash')).toBe('Unknown');
-      expect(adapter.mapToolName('skill')).toBe('Unknown');
       expect(adapter.mapToolName('totally_made_up')).toBe('Unknown');
     });
   });

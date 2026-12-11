@@ -224,6 +224,8 @@ export interface BoundaryFrame {
   readonly sessionId: string | null;
   readonly slashCommand?: string;
   readonly cwd?: string;
+  /** The collector's platform stamp on the hook line, when it carried one. */
+  readonly platform?: string;
 }
 
 function numAttr(v: unknown): number {
@@ -1390,6 +1392,7 @@ export class HookEventProcessor {
       sessionId: event.sessionId ?? null,
       ...(slashCommand !== undefined ? { slashCommand } : {}),
       ...(typeof event.cwd === 'string' ? { cwd: event.cwd } : {}),
+      ...(typeof event.platform === 'string' ? { platform: event.platform } : {}),
     };
     try {
       callback(frame);
