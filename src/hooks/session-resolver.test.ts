@@ -1,4 +1,5 @@
 import { jest, describe, it, expect, beforeEach, afterEach } from '@jest/globals';
+import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, rmSync, writeFileSync, utimesSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -23,6 +24,7 @@ import {
   sanitizeCwdForFilename,
 } from './session-resolver.js';
 import type { ExecFileSyncFn } from './process-ancestry.js';
+import { __resetLogLevelCache } from '../core/logger.js';
 import { redactSensitive } from '../config.js';
 import { createDefaultRegistry } from '../platforms/platform-registry.js';
 import { sessionBreadcrumbWriters } from '../platforms/types.js';
@@ -866,21 +868,177 @@ describe('session-resolver', () => {
         expect(result).toBe('sess-copilot');
       });
 
+      /** A live process standing in for another engine, and a way to end it. */
+      function startOwner(): { pid: number; exit: () => Promise<void> } {
+        const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1e9)'], {
+          stdio: 'ignore',
+        });
+        const exited = new Promise<void>((done) => child.once('exit', () => done()));
+        return {
+          pid: child.pid!,
+          exit: () => {
+            child.kill('SIGKILL');
+            return exited;
+          },
+        };
+      }
+
       it('keeps skipping a parent breadcrumb after its owning engine exits', async () => {
         // The co-located session ending doesn't make its breadcrumb ours.
         const npmExecPid = 88021;
         const hostPid = 88022;
         writeBreadcrumb(hostPid, 'sess-claude-a');
-        const heartbeat = resolve(tmpDir, 'active-sess-claude-a.pid');
+        const owner = startOwner();
+        try {
+          writeFileSync(resolve(tmpDir, 'active-sess-claude-a.pid'), String(owner.pid));
+          setTimeout(() => void owner.exit(), 150);
+
+          const result = await watchUntil(1000, {
+            ppid: npmExecPid,
+            staleId: 'sess-copilot',
+            execFileSync: psRow(hostPid, npmExec).fn,
+          });
+          expect(result).toBe('aborted');
+        } finally {
+          await owner.exit();
+        }
+      });
+
+      it('adopts a parent breadcrumb once its live owner moves to another session', async () => {
+        // Another engine guessed our host's session from the cwd, then
+        // corrected to its own and released ours while it kept running.
+        const npmExecPid = 88025;
+        const hostPid = 88026;
+        writeBreadcrumb(hostPid, 'sess-own');
+        const heartbeat = resolve(tmpDir, 'active-sess-own.pid');
         writeFileSync(heartbeat, String(process.pid));
-        setTimeout(() => writeFileSync(heartbeat, String(DEAD_PID)), 200);
+        setTimeout(() => {
+          rmSync(heartbeat);
+          writeFileSync(resolve(tmpDir, 'active-sess-its-own.pid'), String(process.pid));
+        }, 150);
 
         const result = await watchUntil(1000, {
           ppid: npmExecPid,
-          staleId: 'sess-copilot',
+          staleId: 'sess-guess',
           execFileSync: psRow(hostPid, npmExec).fn,
         });
-        expect(result).toBe('aborted');
+        expect(result).toBe('sess-own');
+      });
+
+      it('keeps skipping a parent breadcrumb whose owner shuts down cleanly', async () => {
+        // A clean shutdown removes the heartbeat first and exits after its
+        // flushes, so the owner is alive without a heartbeat in between.
+        const npmExecPid = 88029;
+        const hostPid = 88030;
+        writeBreadcrumb(hostPid, 'sess-claude-a');
+        const heartbeat = resolve(tmpDir, 'active-sess-claude-a.pid');
+        const owner = startOwner();
+        try {
+          writeFileSync(heartbeat, String(owner.pid));
+          setTimeout(() => rmSync(heartbeat), 150);
+          setTimeout(() => void owner.exit(), 950);
+
+          const result = await watchUntil(2500, {
+            ppid: npmExecPid,
+            staleId: 'sess-copilot',
+            execFileSync: psRow(hostPid, npmExec).fn,
+          });
+          expect(result).toBe('aborted');
+        } finally {
+          await owner.exit();
+        }
+      });
+
+      describe('with debug logs', () => {
+        const liveOwnerLogs = (): number =>
+          stderrSpy.mock.calls.filter((call: unknown[]) =>
+            String(call[0]).includes('its session has a live owner'),
+          ).length;
+
+        beforeEach(() => {
+          process.env.NEW_RELIC_AI_LOG_LEVEL = 'debug';
+          __resetLogLevelCache();
+        });
+
+        afterEach(() => {
+          delete process.env.NEW_RELIC_AI_LOG_LEVEL;
+          __resetLogLevelCache();
+        });
+
+        it('logs a live owner once while it keeps holding the parent breadcrumb', async () => {
+          const npmExecPid = 88031;
+          const hostPid = 88032;
+          writeBreadcrumb(hostPid, 'sess-claude-a');
+          writeFileSync(resolve(tmpDir, 'active-sess-claude-a.pid'), String(process.pid));
+
+          // Ticks at 100, 300 and 800ms all see the same owner.
+          const result = await watchUntil(1000, {
+            ppid: npmExecPid,
+            staleId: 'sess-copilot',
+            execFileSync: psRow(hostPid, npmExec).fn,
+          });
+          expect(result).toBe('aborted');
+          expect(liveOwnerLogs()).toBe(1);
+        });
+
+        it('follows the parent breadcrumb to a new live owner and adopts once that one moves on', async () => {
+          const npmExecPid = 88033;
+          const hostPid = 88034;
+          writeBreadcrumb(hostPid, 'sess-own');
+          const heartbeat = resolve(tmpDir, 'active-sess-own.pid');
+          const first = startOwner();
+          const second = startOwner();
+          try {
+            writeFileSync(heartbeat, String(first.pid));
+            // The 100ms tick sees the first owner and the 300ms tick the
+            // second. The first exits, which must not mark the session a
+            // neighbour's, and the second moves on before the 1800ms tick.
+            setTimeout(() => writeFileSync(heartbeat, String(second.pid)), 150);
+            setTimeout(() => void first.exit(), 400);
+            setTimeout(() => {
+              rmSync(heartbeat);
+              writeFileSync(resolve(tmpDir, 'active-sess-its-own.pid'), String(second.pid));
+            }, 1000);
+
+            const result = await watchUntil(2500, {
+              ppid: npmExecPid,
+              staleId: 'sess-guess',
+              execFileSync: psRow(hostPid, npmExec).fn,
+            });
+            expect(result).toBe('sess-own');
+            expect(liveOwnerLogs()).toBe(2);
+          } finally {
+            await Promise.all([first.exit(), second.exit()]);
+          }
+        });
+      });
+
+      it('keeps skipping a parent breadcrumb whose owner exited, even after a later owner moves on', async () => {
+        const npmExecPid = 88027;
+        const hostPid = 88028;
+        writeBreadcrumb(hostPid, 'sess-claude-a');
+        const heartbeat = resolve(tmpDir, 'active-sess-claude-a.pid');
+        const owner = startOwner();
+        try {
+          writeFileSync(heartbeat, String(owner.pid));
+          setTimeout(() => void owner.exit(), 150);
+          // A later engine takes the session at 600ms, after the 300ms tick
+          // saw the first owner gone, and moves on before the 1800ms tick.
+          setTimeout(() => writeFileSync(heartbeat, String(process.pid)), 600);
+          setTimeout(() => {
+            rmSync(heartbeat);
+            writeFileSync(resolve(tmpDir, 'active-sess-its-own.pid'), String(process.pid));
+          }, 1000);
+
+          const result = await watchUntil(2500, {
+            ppid: npmExecPid,
+            staleId: 'sess-copilot',
+            execFileSync: psRow(hostPid, npmExec).fn,
+          });
+          expect(result).toBe('aborted');
+        } finally {
+          await owner.exit();
+        }
       });
 
       it('never consults the parent level on Linux or Windows', async () => {
