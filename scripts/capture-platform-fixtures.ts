@@ -1,0 +1,79 @@
+#!/usr/bin/env tsx
+/**
+ * Builds one committable platform fixture from a directory of raw hook
+ * recorder output.
+ *
+ * The recorder is any hook command that writes `{argv, envNames, stdin}` as
+ * JSON to a file per invocation. See `test/fixtures/platforms/README.md` for
+ * how to point Kiro CLI and Copilot CLI at one, and for the exact recorder.
+ *
+ *   tsx scripts/capture-platform-fixtures.ts --from <dir> --platform kiro-cli \
+ *     --surface cli --tool-version 3.8.1 --scenario read-shell-failed-read \
+ *     --description "Read a file, append with a shell command, read a missing file"
+ */
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { parseArgs } from 'node:util';
+
+import { parsePlatformFixture } from '../test/fixtures/platforms/platform-fixture-schema.js';
+import { sanitizeCaptures, type RawCapture } from '../test/fixtures/platforms/sanitize-capture.js';
+
+const OUT_ROOT = resolve('test/fixtures/platforms');
+
+/** Recorder files are named `<epoch-ms>-<pid>.json`; sort numerically so same-millisecond events keep pid order. */
+function readCaptures(dir: string): RawCapture[] {
+  const files = readdirSync(dir)
+    .filter((f) => f.endsWith('.json'))
+    .map((f) => {
+      const [ms, pid] = f.slice(0, -'.json'.length).split('-').map(Number);
+      return { f, ms: ms ?? 0, pid: pid ?? 0 };
+    })
+    .sort((a, b) => a.ms - b.ms || a.pid - b.pid);
+  return files.map(({ f }) => JSON.parse(readFileSync(join(dir, f), 'utf8')) as RawCapture);
+}
+
+function main(): void {
+  const { values } = parseArgs({
+    options: {
+      from: { type: 'string' },
+      platform: { type: 'string' },
+      surface: { type: 'string' },
+      'tool-version': { type: 'string' },
+      scenario: { type: 'string' },
+      description: { type: 'string' },
+      'captured-on': { type: 'string', default: new Date().toISOString().slice(0, 10) },
+    },
+  });
+  const missing = ['from', 'platform', 'surface', 'tool-version', 'scenario', 'description'].filter(
+    (k) => !values[k as keyof typeof values],
+  );
+  if (missing.length > 0) throw new Error(`Missing required options: ${missing.join(', ')}`);
+
+  const platform = values.platform as string;
+  const sanitized = sanitizeCaptures(readCaptures(values.from as string), {
+    platform,
+    homeDir: homedir(),
+  });
+  const fixture = parsePlatformFixture({
+    meta: {
+      platform,
+      surface: values.surface,
+      toolVersion: values['tool-version'],
+      capturedOn: values['captured-on'],
+      scenario: values.scenario,
+      description: values.description,
+      hookLabelSource: sanitized.hookLabelSource,
+    },
+    hookEnvNames: sanitized.hookEnvNames,
+    events: sanitized.events,
+  });
+
+  const dir = join(OUT_ROOT, platform);
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, `${fixture.meta.scenario}.json`);
+  writeFileSync(path, `${JSON.stringify(fixture, null, 2)}\n`);
+  process.stderr.write(`Wrote ${path} (${fixture.events.length} events)\n`);
+}
+
+main();
