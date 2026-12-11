@@ -729,3 +729,40 @@ describe('RetryDetector exact-match ignores per-call fields', () => {
     expect(alerts.filter((a) => a !== null)).toHaveLength(1);
   });
 });
+
+describe('RetryDetector.amendToolCall()', () => {
+  const run = (amend: boolean) => {
+    const detector = new RetryDetector();
+    const fail = (command: string) => makeRecord({ command, success: false });
+    detector.recordToolCall(fail('npm test -- a'));
+    detector.recordToolCall(fail('cargo build --release'));
+    const flipped = makeRecord({ command: 'make lint', success: true });
+    detector.recordToolCall(flipped);
+    if (amend) detector.amendToolCall({ ...flipped, success: false });
+    return detector.recordToolCall(fail('go vet ./...'))?.occurrences ?? null;
+  };
+
+  it('groups later calls with a counted call that turned out to fail', () => {
+    expect([run(false), run(true)]).toEqual([null, 4]);
+  });
+
+  it('takes the amend for the oldest call in the window', () => {
+    const detector = new RetryDetector();
+    const flipped = makeRecord({ command: 'make lint', success: true });
+    detector.recordToolCall(flipped);
+    detector.amendToolCall({ ...flipped, success: false });
+    detector.recordToolCall(makeRecord({ command: 'npm test -- a', success: false }));
+    const alert = detector.recordToolCall(makeRecord({ command: 'go vet', success: false }));
+    expect(alert?.occurrences).toBe(3);
+  });
+
+  it('ignores an amend for a call that left the window', () => {
+    const detector = new RetryDetector({ windowSize: 3 });
+    const early = makeRecord({ command: 'make lint', success: true });
+    detector.recordToolCall(early);
+    for (const command of ['a', 'b', 'c']) detector.recordToolCall(makeRecord({ command }));
+    detector.amendToolCall({ ...early, success: false });
+    detector.recordToolCall(makeRecord({ command: 'd', success: false }));
+    expect(detector.getMetrics().totalAlertsEmitted).toBe(0);
+  });
+});

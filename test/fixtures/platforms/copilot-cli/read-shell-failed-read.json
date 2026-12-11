@@ -1,0 +1,140 @@
+{
+  "meta": {
+    "platform": "copilot-cli",
+    "surface": "cli",
+    "toolVersion": "1.0.118",
+    "capturedOn": "2026-12-10",
+    "scenario": "read-shell-failed-read",
+    "description": "Read a file, append a line with a shell command, then read a file that does not exist",
+    "hookLabelSource": "inferred-from-payload-shape"
+  },
+  "hookEnvNames": [
+    "COPILOT_ALLOW_ALL",
+    "COPILOT_CLI",
+    "COPILOT_CLI_BINARY_VERSION",
+    "COPILOT_CLI_PATH",
+    "COPILOT_CLI_RESOLVED_DIST_DIR",
+    "COPILOT_HOOK_DEPTH",
+    "COPILOT_HOOK_DIR",
+    "COPILOT_PROJECT_DIR"
+  ],
+  "events": [
+    {
+      "hook": "userPromptSubmitted",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000000,
+        "cwd": "/work/project",
+        "prompt": "Read notes.txt, append the line 'fourth line' with a shell command, then try to read does-not-exist.txt. One sentence report."
+      }
+    },
+    {
+      "hook": "sessionStart",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000100,
+        "cwd": "/work/project",
+        "source": "new",
+        "initialPrompt": "Read notes.txt, append the line 'fourth line' with a shell command, then try to read does-not-exist.txt. One sentence report."
+      }
+    },
+    {
+      "hook": "preToolUse",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000200,
+        "cwd": "/work/project",
+        "toolCallId": "toolu_fixture-call-0001",
+        "toolName": "view",
+        "toolArgs": {
+          "path": "/work/project/notes.txt"
+        }
+      }
+    },
+    {
+      "hook": "preToolUse",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000300,
+        "cwd": "/work/project",
+        "toolCallId": "toolu_fixture-call-0002",
+        "toolName": "bash",
+        "toolArgs": {
+          "command": "echo 'fourth line' >> notes.txt",
+          "description": "Append line to notes.txt"
+        }
+      }
+    },
+    {
+      "hook": "preToolUse",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000400,
+        "cwd": "/work/project",
+        "toolCallId": "toolu_fixture-call-0003",
+        "toolName": "view",
+        "toolArgs": {
+          "path": "/work/project/does-not-exist.txt"
+        }
+      }
+    },
+    {
+      "hook": "postToolUse",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000500,
+        "cwd": "/work/project",
+        "toolCallId": "toolu_fixture-call-0001",
+        "toolName": "view",
+        "toolArgs": {
+          "path": "/work/project/notes.txt"
+        },
+        "toolResult": {
+          "resultType": "success",
+          "textResultForLlm": "hello copilot\nsecond line\nthird line\n"
+        }
+      }
+    },
+    {
+      "hook": "postToolUseFailure",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000600,
+        "cwd": "/work/project",
+        "toolCallId": "toolu_fixture-call-0003",
+        "toolName": "view",
+        "toolArgs": {
+          "path": "/work/project/does-not-exist.txt"
+        },
+        "error": "Path does not exist"
+      }
+    },
+    {
+      "hook": "postToolUse",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000700,
+        "cwd": "/work/project",
+        "toolCallId": "toolu_fixture-call-0002",
+        "toolName": "bash",
+        "toolArgs": {
+          "command": "echo 'fourth line' >> notes.txt",
+          "description": "Append line to notes.txt"
+        },
+        "toolResult": {
+          "resultType": "success",
+          "textResultForLlm": "\n<shellId: 0 completed with exit code 0>"
+        }
+      }
+    },
+    {
+      "hook": "sessionEnd",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000800,
+        "cwd": "/work/project",
+        "reason": "complete"
+      }
+    }
+  ]
+}

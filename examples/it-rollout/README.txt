@@ -3,8 +3,9 @@ Preflight IT rollout: example files
 
 Quick start: install-preflight.sh
 ---------------------------------
-Minimum Preflight version: 1.79.0 (the first release with `preflight install --tier-file` and
-the per-tier `collectorHost`). The script refuses a lower --version before installing anything.
+Minimum Preflight version: 1.81.0 (the first release where `preflight install` registers the MCP
+server at user scope, on top of `--tier-file` and the per-tier `collectorHost`). The script
+refuses a lower --version before installing anything.
 
 Keep these files together in one folder (your MDM package): install-preflight.sh,
 it-tier.json, nr-preflight-key. Run it as root, once per machine.
@@ -20,12 +21,12 @@ ingest key (not the placeholder, not an NRAK- user API key). Then it installs th
 globally at exactly that version (with --ignore-scripts, so root runs no dependency install
 scripts), installs the helper and the key file, backs up the user's config, runs
 `preflight install --target-user --tier-file --tier-position first`, which merges the nr-it
-tier into the config, registers the MCP server at user scope, proves the helper prints a key
+tier into the config and registers the MCP server at user scope, proves the helper prints a key
 when run as that user, and runs `preflight validate` and `preflight doctor`. The license key
 is never printed or logged.
 
-  --version      exact version, no ranges, or the word `latest`. Use 1.79.0 or later (it has
-                 `install --tier-file` and the per-tier `collectorHost`). `latest` is looked up once
+  --version      exact version, no ranges, or the word `latest`. Use 1.81.0 or later (it registers
+                 the MCP server at user scope during install). `latest` is looked up once
                  per run and logged as the exact version it resolved to (see "Keeping machines
                  up to date" below).
   --account-id   the IT account ID (replaces the placeholder in it-tier.json).
@@ -49,7 +50,7 @@ Re-running with the same arguments changes nothing. Re-running with a newer --ve
 upgrades the package and keeps the config. The log is /var/log/nr-preflight-rollout.log.
 Exit codes: 0 success, 1 a check or step failed (nothing half-applied before the install
 step), 2 bad arguments, 3 installed, but the machine will not send data yet (for example the
-Claude Code CLI is missing, the MCP server could not be registered at user scope, or
+Claude Code CLI is missing, the install could not register the MCP server at user scope, or
 `preflight validate` failed). Treat 3 as a failure: fix the cause named in the WARN lines and
 re-run, which is safe. `preflight doctor` warnings are repeated in the output but do not
 change the exit code.
@@ -70,16 +71,18 @@ in settings)"), and it does not find the file at all when it is opened in a fold
 the user's home. The hooks still write events to a local buffer, but nothing sends them to
 New Relic, with no error anywhere.
 
-So after the install the script also runs `claude mcp add --scope user` as the user, using
-the command from ~/.mcp.json. A user-scope server starts in every folder with no prompt, and
-it still starts when the ~/.mcp.json entry was rejected. This needs the Claude Code CLI
-(looked for in ~/.local/bin, ~/.claude/local, /opt/homebrew/bin, /usr/local/bin and PATH).
-When it is missing the script warns and ends with exit 3, because that machine sends nothing
-yet. Re-run the script after Claude Code is installed. The registration is skipped when the server is already in ~/.claude.json, so
-re-running is safe.
+`preflight install` therefore also registers the server at user scope with Claude Code's own
+CLI, as the user. A user-scope server starts in every folder with no prompt, and it still
+starts when the ~/.mcp.json entry was rejected. The script does not repeat that step. After the
+install it reads ~/.claude.json and checks that the entry is there. When it is not, usually
+because the Claude Code CLI is missing for that user, the script warns and ends with exit 3,
+because that machine sends nothing yet. Install Claude Code and re-run the script, which is
+safe to re-run. The install's own message about the missing CLI is in the log file. To
+register it by hand instead, see "Register the MCP server at user scope" in
+docs/FLEET_DEPLOYMENT.md.
 
-The script also reads back, after the install, that the hooks, the MCP entry and a cloud or
-both mode are in place, repeats the `preflight doctor` failures and warnings in its own
+The script also reads back, after the install, that the hooks, the MCP entry (in ~/.mcp.json and at user scope)
+and a cloud or both mode are in place, repeats the `preflight doctor` failures and warnings in its own
 output, and warns when Claude Code is already running for the user (they must quit it fully
 and start it again).
 
@@ -195,8 +198,8 @@ rotate /var/log/nr-preflight-rollout.log if you run it often.
 
 Requirements
 ------------
-Needs Preflight 1.79.0 or later: `preflight install --tier-file`, the per-tier `metrics` flag and the
-per-tier `collectorHost` all ship in it.
+Needs Preflight 1.81.0 or later: `preflight install --tier-file`, the per-tier `metrics` flag, the
+per-tier `collectorHost` and the user-scope MCP registration all ship in it.
 The script stops after the package install, before touching any config, if the installed version
 lacks --tier-file. Older builds ignore `metrics`, so the old account just keeps events only.
 
