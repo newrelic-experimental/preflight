@@ -382,3 +382,148 @@ describe('a stdio engine after counted calls are amended', () => {
     60_000,
   );
 });
+
+describe('git efficiency after counted git calls are amended', () => {
+  const dist = resolve(__dirname, '..', 'dist');
+
+  beforeAll(() => {
+    if (!existsSync(join(dist, 'index.js'))) {
+      execFileSync('npm', ['run', 'build'], { stdio: 'inherit' });
+    }
+  }, 120_000);
+
+  it('counts each git call with its final outcome in the MCP report', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'nr-git-amend-'));
+    const home = join(root, 'home');
+    const store = join(root, 'store');
+    const repo = join(root, 'repo');
+    const sid = randomUUID();
+    mkdirSync(join(home, '.claude', 'projects'), { recursive: true });
+    mkdirSync(store, { recursive: true });
+    mkdirSync(join(root, 'job'), { recursive: true });
+    mkdirSync(repo);
+    execFileSync('git', ['-C', repo, 'init', '-q', '-b', 'main']);
+    writeFileSync(
+      join(root, 'job', 'state.json'),
+      JSON.stringify({ linkScanPath: join(home, '.claude', 'projects', '-r', `${sid}.jsonl`) }),
+    );
+    const env: Record<string, string> = {
+      PATH: process.env.PATH ?? '',
+      HOME: home,
+      NEW_RELIC_AI_MCP_STORAGE_PATH: store,
+      DOTENV_CONFIG_PATH: join(root, '.env'),
+      NR_AI_MODE: 'local',
+      NR_AI_DASHBOARD_PORT: String(await freePort()),
+      CLAUDECODE: '1',
+      CLAUDE_CODE_ENTRYPOINT: 'cli',
+      CLAUDE_JOB_DIR: join(root, 'job'),
+    };
+    const hook = (event: string, n: number, command: string, extra: object) => {
+      const r = spawnSync(process.execPath, [join(dist, 'hooks', 'collector-script.js')], {
+        input: JSON.stringify({
+          hook_event_name: event,
+          session_id: sid,
+          tool_name: 'Bash',
+          tool_input: { command },
+          tool_use_id: `toolu_${n}_${sid}`,
+          cwd: repo,
+          permission_mode: 'default',
+          ...extra,
+        }),
+        env,
+      });
+      expect(r.status).toBe(0);
+    };
+    const ok = { tool_response: { stdout: '', stderr: '', interrupted: false } };
+    const failed = { error: 'Exit code 1\npre-commit hook failed', is_interrupt: false };
+
+    // Run in the repo, so the git log it reads is that repo's, which has no commits.
+    const child = spawn(process.execPath, [join(dist, 'index.js'), '--stdio'], {
+      cwd: repo,
+      env,
+      stdio: ['pipe', 'pipe', 'ignore'],
+    });
+    const exited = new Promise((r) => child.once('exit', r));
+    let buffered = '';
+    const waiting = new Map<number, (text: string) => void>();
+    child.stdout.on('data', (chunk: Buffer) => {
+      buffered += chunk.toString();
+      for (let nl = buffered.indexOf('\n'); nl >= 0; nl = buffered.indexOf('\n')) {
+        const msg = JSON.parse(buffered.slice(0, nl)) as {
+          id?: number;
+          result?: { content?: Array<{ text?: string }> };
+        };
+        buffered = buffered.slice(nl + 1);
+        if (msg.id !== undefined) waiting.get(msg.id)?.(msg.result?.content?.[0]?.text ?? '');
+      }
+    });
+    let nextId = 1;
+    const call = (method: string, params: unknown) =>
+      new Promise<string>((res) => {
+        const id = nextId++;
+        waiting.set(id, res);
+        child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+      });
+    type Report = {
+      metrics: {
+        commitCount: number;
+        pushCount: number;
+        velocityMetrics: { avgTimeBetweenCommitsMs: number | null };
+      };
+    };
+    const report = async (): Promise<Report> =>
+      JSON.parse(
+        await call('tools/call', { name: 'nr_observe_get_git_efficiency', arguments: {} }),
+      ) as Report;
+    try {
+      await call('initialize', {
+        protocolVersion: '2025-06-18',
+        capabilities: {},
+        clientInfo: { name: 'git-amend-test', version: '1' },
+      });
+      await sleep(4000);
+      // A commit that succeeded, then a second post for it that failed.
+      hook('PreToolUse', 1, 'git commit -m one', {});
+      hook('PostToolUse', 1, 'git commit -m one', ok);
+      await sleep(1500);
+      hook('PostToolUseFailure', 1, 'git commit -m one', failed);
+      // A push whose pre outlived the Bash wait, so it counts as a timeout,
+      // then its late post says it succeeded.
+      appendToHookBuffer(
+        join(store, `buffer-${sid}.jsonl`),
+        JSON.stringify({
+          mode: 'pre',
+          tool: 'Bash',
+          timestamp: Date.now() - 11.5 * 60_000,
+          toolInput: { command: 'git push' },
+          cwd: repo,
+          permissionMode: 'default',
+          sessionId: sid,
+          toolUseId: `toolu_2_${sid}`,
+        }) + '\n',
+      );
+      await sleep(2500);
+      hook('PostToolUse', 2, 'git push', ok);
+      hook('PreToolUse', 3, 'git commit -m two', {});
+      hook('PostToolUse', 3, 'git commit -m two', ok);
+
+      const deadline = Date.now() + 20_000;
+      let seen = await report();
+      while (seen.metrics.pushCount === 0 && Date.now() < deadline) {
+        await sleep(250);
+        seen = await report();
+      }
+      await sleep(1000);
+      seen = await report();
+      expect({
+        commits: seen.metrics.commitCount,
+        pushes: seen.metrics.pushCount,
+        gap: seen.metrics.velocityMetrics.avgTimeBetweenCommitsMs,
+      }).toEqual({ commits: 1, pushes: 1, gap: null });
+    } finally {
+      child.kill('SIGTERM');
+      await exited;
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+});

@@ -1,5 +1,5 @@
 import type { MetricAggregator } from '../core/index.js';
-import type { ReplayTimelineEntry, ToolCallRecord } from '../storage/types.js';
+import { amendRecord, type ReplayTimelineEntry, type ToolCallRecord } from '../storage/types.js';
 import {
   classifyGitSegments,
   ghPrStepHappened,
@@ -219,10 +219,22 @@ export interface RiskIndicators {
 
 type Owned<T> = T & { readonly sessionId: string | null };
 
+interface LoggedCommit {
+  readonly timestamp: number;
+  readonly hash: string;
+  readonly repo?: string | null;
+  readonly subject?: string | null;
+  readonly url?: string | null;
+}
+
+/** What the pass reads, in arrival order, so an amend can rerun it. */
+type PassInput = { readonly call: ToolCallRecord } | { readonly gitLog: readonly LoggedCommit[] };
+
 const isForcePush = (e: GitEvent): boolean =>
   e.type === 'force_push' || e.type === 'force_push_lease';
 
 export class GitEfficiencyTracker {
+  private inputs: PassInput[] = [];
   private events: GitEvent[] = [];
   private toolCallEvents: Owned<GitEvent>[] = [];
   private conflictRecords: MergeConflictRecord[] = [];
@@ -290,6 +302,7 @@ export class GitEfficiencyTracker {
   };
 
   recordToolCall(record: ToolCallRecord): void {
+    this.inputs.push({ call: record });
     this.totalToolCalls++;
     if (this.sessionStartTimestamp === null) {
       this.sessionStartTimestamp = record.timestamp;
@@ -398,15 +411,31 @@ export class GitEfficiencyTracker {
     };
   }
 
-  hydrateGitLog(
-    commits: readonly {
-      timestamp: number;
-      hash: string;
-      repo?: string | null;
-      subject?: string | null;
-      url?: string | null;
-    }[],
-  ): void {
+  /**
+   * A call's outcome decides what every later call folds to (cadence, the
+   * last push, which conflict a commit resolves), so the pass reruns over
+   * its inputs with the amended call in place.
+   */
+  amendToolCall(amend: ToolCallRecord): void {
+    const inputs = this.inputs.map((input) =>
+      'call' in input && input.call.id === amend.id
+        ? { call: amendRecord(input.call, amend) }
+        : input,
+    );
+    if (inputs.every((input, i) => input === this.inputs[i])) return;
+    const { repoContext, commitsAheadOfMain, commitsBehindMain } = this;
+    this.reset('');
+    this.repoContext = repoContext;
+    this.commitsAheadOfMain = commitsAheadOfMain;
+    this.commitsBehindMain = commitsBehindMain;
+    for (const input of inputs) {
+      if ('call' in input) this.recordToolCall(input.call);
+      else this.hydrateGitLog(input.gitLog);
+    }
+  }
+
+  hydrateGitLog(commits: readonly LoggedCommit[]): void {
+    this.inputs.push({ gitLog: commits });
     for (const commit of commits) {
       if (!commit.hash) continue;
       const event: GitEvent = {
@@ -653,6 +682,7 @@ export class GitEfficiencyTracker {
   }
 
   reset(_sessionId: string): void {
+    this.inputs = [];
     this.events = [];
     this.toolCallEvents = [];
     this.conflictRecords = [];

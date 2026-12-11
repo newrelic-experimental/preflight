@@ -2282,6 +2282,80 @@ describe('GitEfficiencyTracker', () => {
     });
   });
 
+  describe('a call whose outcome is amended', () => {
+    const test = makeRecord({
+      id: 't',
+      command: 'npm test',
+      isTestCommand: true,
+      timestamp: 1_000,
+    });
+    const one = makeRecord({ id: 'c1', command: 'git commit -m "one"', timestamp: 2_000 });
+    const { errorType: _timeout, ...pushed } = makeRecord({
+      id: 'p',
+      command: 'git push origin feature',
+      timestamp: 3_000,
+      success: false,
+      errorType: 'timeout',
+    });
+    const two = makeRecord({ id: 'c2', command: 'git commit -m "two"', timestamp: 4_000 });
+    const timedOutPush = { ...pushed, success: false, errorType: 'timeout' };
+    const amends = [
+      { ...one, success: false, error: 'pre-commit hook failed' },
+      { ...pushed, success: true },
+    ];
+    const observed = () => {
+      const metrics = tracker.getMetrics();
+      const aggregator = new MetricAggregator();
+      tracker.emitMetrics(aggregator, (id) => id === 'sess-1');
+      const gauges = new Map(
+        aggregator.harvest(60_000).map((m) => [m.name, (m.value as { sum: number }).sum]),
+      );
+      return {
+        commits: metrics.commitCount,
+        pushes: metrics.pushCount,
+        avgTimeBetweenCommitsMs: metrics.velocityMetrics.avgTimeBetweenCommitsMs,
+        testBeforePush: metrics.velocityMetrics.testBeforePush,
+        gauges: [gauges.get('ai.git.commit_count'), gauges.get('ai.git.push_count')],
+      };
+    };
+    const final = {
+      commits: 1,
+      pushes: 1,
+      avgTimeBetweenCommitsMs: null,
+      testBeforePush: true,
+      gauges: [1, 1],
+    };
+
+    it('counts it with its final outcome, in the cadence too', () => {
+      for (const call of [test, one, timedOutPush, two]) tracker.recordToolCall(call);
+      for (const amend of amends) tracker.amendToolCall(amend);
+
+      expect(observed()).toEqual(final);
+    });
+
+    it('gives the same result when an amend arrives twice', () => {
+      for (const call of [test, one, timedOutPush, two]) tracker.recordToolCall(call);
+      for (const amend of [...amends, ...amends]) tracker.amendToolCall(amend);
+
+      expect(observed()).toEqual(final);
+    });
+
+    it('keeps the git log commits it read between the calls', () => {
+      tracker.recordToolCall(one);
+      tracker.hydrateGitLog([{ hash: 'abc1234', timestamp: 2_500 }]);
+      tracker.amendToolCall(amends[0]!);
+
+      expect(tracker.getMetrics().commitCount).toBe(1);
+    });
+
+    it('ignores an amend for a call it never counted', () => {
+      tracker.recordToolCall(one);
+      tracker.amendToolCall({ ...two, success: false });
+
+      expect(tracker.getMetrics().commitCount).toBe(1);
+    });
+  });
+
   describe('emitMetrics()', () => {
     const commitGauge = (sessionId: string): number | undefined => {
       const aggregator = new MetricAggregator();
