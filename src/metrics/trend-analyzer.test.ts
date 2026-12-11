@@ -5,7 +5,11 @@ import { tmpdir } from 'node:os';
 import type { MetricAggregator } from '../core/index.js';
 import { SessionStore } from '../storage/session-store.js';
 import type { FullSessionSummary } from '../storage/session-store.js';
-import { getWeekDateRange } from '../storage/weekly-summary.js';
+import {
+  WeeklySummaryGenerator,
+  getIsoWeekId,
+  getWeekDateRange,
+} from '../storage/weekly-summary.js';
 import {
   TrendAnalyzer,
   movingAverage,
@@ -1011,22 +1015,6 @@ describe('TrendAnalyzer weeks a session touched', () => {
   const weeksOf = () =>
     new TrendAnalyzer({ sessionStore: store }).computeTrends().weeklyCostTrend.map((p) => p.week);
 
-  it('includes a session that ended the instant it started', () => {
-    const at = midweek('2026-W14');
-    saveAsWriter(store, makeSummary({ startTime: at, endTime: at, durationMs: 0 }));
-
-    expect(weeksOf()).toEqual(['2026-W14']);
-  });
-
-  it('puts a session an hour either side of a week boundary in its UTC week, in any zone', () => {
-    const boundary = getWeekDateRange('2026-W16').start.getTime();
-    for (const at of [boundary - 3_600_000, boundary + 3_600_000]) {
-      saveAsWriter(store, makeSummary({ startTime: at }));
-    }
-
-    expect(weeksOf()).toEqual(['2026-W15', '2026-W16']);
-  });
-
   it('includes a week where the session made calls but booked no cost', () => {
     const [w13, w14] = [midweek('2026-W13'), midweek('2026-W14')];
     saveAsWriter(
@@ -1047,21 +1035,114 @@ describe('TrendAnalyzer weeks a session touched', () => {
 
     expect(weeksOf()).toEqual(['2026-W13', '2026-W14']);
   });
+});
 
-  it('includes a week where cost was booked before the session started', () => {
-    const [w15, w16] = [midweek('2026-W15'), midweek('2026-W16')];
-    saveAsWriter(
-      store,
-      makeSummary({
-        startTime: w16,
-        estimatedCostUsd: 2,
-        costByDayUsd: { [localDateKey(w15)]: 1, [localDateKey(w16)]: 1 },
-      }),
-    );
+describe('trends and the weekly summary split a session the same way', () => {
+  const DAY_MS = 86_400_000;
+  const storeOf = (sessions: FullSessionSummary[]) =>
+    ({ loadAllSessions: () => sessions }) as unknown as SessionStore;
+  const calls = (...at: number[]) =>
+    at.map((timestamp) => ({ timestamp, toolName: 'Read', durationMs: null, success: true }));
 
-    expect(new TrendAnalyzer({ sessionStore: store }).computeTrends().weeklyCostTrend).toEqual([
-      { week: '2026-W15', value: 1, sessionCount: 1 },
-      { week: '2026-W16', value: 1, sessionCount: 1 },
-    ]);
+  // Each week's cost from both views, for every week within 8 days of the session.
+  function weekCosts(s: FullSessionSummary): Record<string, [number, number]> {
+    const trend = new TrendAnalyzer({ sessionStore: storeOf([s]) }).computeTrends();
+    const weekly = new WeeklySummaryGenerator({ storagePath: tmpDir, sessionStore: storeOf([s]) });
+    const last = Math.max(s.startTime, s.endTime, ...(s.timeline ?? []).map((t) => t.timestamp));
+    const weeks = new Set<string>();
+    for (let t = s.startTime - 8 * DAY_MS; t <= last + 8 * DAY_MS; t += DAY_MS) {
+      weeks.add(getIsoWeekId(new Date(t)));
+    }
+    const costs: Record<string, [number, number]> = {};
+    for (const week of weeks) {
+      const trendCost = trend.weeklyCostTrend.find((p) => p.week === week)?.value ?? 0;
+      const weeklyCost = weekly.generate(week, { persist: false }).totalCostUsd;
+      if (trendCost !== 0 || weeklyCost !== 0) costs[week] = [trendCost, weeklyCost];
+    }
+    return costs;
+  }
+
+  const [w49, w50] = [Date.UTC(2026, 11, 1, 12), Date.UTC(2026, 11, 8, 12)];
+  // Late Sunday to just after midnight on Monday, local time.
+  const monday = getWeekDateRange('2026-W50').start.getTime();
+  const half = { '2026-W49': [0.5, 0.5], '2026-W50': [0.5, 0.5] };
+  it.each([
+    [
+      'counts an older record with nothing to split it by whole in the week it started',
+      { startTime: Date.UTC(2026, 5, 3, 12), toolCallCount: 0, timeline: [], estimatedCostUsd: 5 },
+      { '2026-W23': [5, 5] },
+    ],
+    [
+      'keeps a cost day in its own week when the session starts the next day',
+      {
+        startTime: Date.UTC(2026, 11, 7, 9),
+        costByDayUsd: { '2026-12-06': 0.6, '2026-12-07': 0.4 },
+      },
+      { '2026-W49': [0.6, 0.6], '2026-W50': [0.4, 0.4] },
+    ],
+    [
+      'splits a record with no end time by its calls',
+      { startTime: w49, endTime: 0, durationMs: 0, toolCallCount: 2, timeline: calls(w49, w50) },
+      half,
+    ],
+    [
+      'finds the later week of a session resumed across a week boundary',
+      {
+        startTime: monday - 4 * 3_600_000,
+        endTime: monday + 1_800_000,
+        toolCallCount: 2,
+        timeline: calls(monday - 4 * 3_600_000, monday + 1_800_000),
+      },
+      half,
+    ],
+  ] as const)('%s', (_name, overrides, expected) => {
+    const s = makeSummary({ estimatedCostUsd: 1, ...overrides } as Partial<FullSessionSummary>);
+
+    expect(weekCosts(s)).toEqual(expected);
+  });
+
+  it("adds each session's week totals up to its lifetime cost", () => {
+    // A seeded generator, so a failure names a session that reproduces.
+    let seed = 1023;
+    const rand = () => {
+      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+      return seed / 2_147_483_648;
+    };
+    const cents = () => Math.round(rand() * 100) / 100 + 0.01;
+    const mismatches: string[] = [];
+    for (let i = 0; i < 300; i++) {
+      const start = Date.UTC(2026, 11, 1) + Math.floor(rand() * 40 * DAY_MS);
+      const span = [0, 600_000, rand() * 3 * DAY_MS, rand() * 20 * DAY_MS][i % 4]!;
+      const at = Array.from({ length: Math.floor(rand() * 6) }, () =>
+        Math.round(start + rand() * span),
+      ).sort((a, b) => a - b);
+      const costByDayUsd: Record<string, number> = {};
+      for (const t of [start - DAY_MS, ...at]) {
+        costByDayUsd[localDateKey(t)] = (costByDayUsd[localDateKey(t)] ?? 0) + cents();
+      }
+      const lifetime = Object.values(costByDayUsd).reduce((a, b) => a + b, 0);
+      // Kinds: a day map, no day map, no day map and no end time, nothing to split by.
+      const kind = Math.floor(rand() * 4);
+      const s = makeSummary({
+        sessionId: `random-${i}`,
+        startTime: start,
+        endTime: kind === 2 ? 0 : start + span,
+        durationMs: kind === 2 ? 0 : span,
+        estimatedCostUsd: lifetime,
+        ...(kind === 0 ? { costByDayUsd } : {}),
+        toolCallCount: kind === 3 ? 0 : at.length + (i % 3),
+        timeline: kind === 3 ? [] : calls(...at),
+      });
+      const total = Object.values(weekCosts(s)).reduce((sum, [trend, weekly]) => {
+        if (Math.abs(trend - weekly) > 1e-4)
+          mismatches.push(`${s.sessionId} trend ${trend} weekly ${weekly}`);
+        return sum + trend;
+      }, 0);
+      if (Math.abs(total - lifetime) > 1e-3) {
+        mismatches.push(`${s.sessionId} kind ${kind}: ${total} of ${lifetime}`);
+      }
+    }
+
+    expect(mismatches).toEqual([]);
   });
 });

@@ -177,7 +177,7 @@ export const COST_PER_OUTCOME_TOOL = {
       since: {
         type: 'string',
         description:
-          'ISO date string to filter from (e.g., "2026-04-01"). Saved sessions are filtered by start date, not time of day.',
+          'ISO date string to filter from (e.g., "2026-04-01"). Sessions active at or after this time are included, each counted from that time on.',
       },
     },
   },

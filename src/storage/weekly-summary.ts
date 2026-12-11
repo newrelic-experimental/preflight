@@ -99,8 +99,9 @@ function getUtcIsoWeekId(date: Date): string {
 }
 
 /**
- * Compute the date range for an ISO week.
- * Returns Monday 00:00:00 UTC to Sunday 23:59:59.999 UTC.
+ * Compute the date range for an ISO week: local Monday 00:00 up to the next
+ * local Monday, so it holds whole local days, as `getIsoWeekId` and
+ * `costByDayUsd` count them.
  */
 export function getWeekDateRange(weekId: string): { start: Date; end: Date } {
   const match = weekId.match(/^(\d{4})-W(\d{2})$/);
@@ -127,15 +128,16 @@ export function getWeekDateRange(weekId: string): { start: Date; end: Date } {
     throw new Error(`Invalid week ID: ${weekId} (year ${year} has no such ISO week)`);
   }
 
-  // Exclusive upper bound: Monday 00:00:00.000 of the following week.
-  // Use half-open interval [start, end) to avoid the 23:59:59.999 boundary edge case.
-  const nextMonday = new Date(targetMonday.getTime());
-  nextMonday.setUTCDate(targetMonday.getUTCDate() + 7);
-
-  return { start: targetMonday, end: nextMonday };
+  // Half-open, [start, end), ending at the next Monday's local midnight.
+  const [y, m, d] = [
+    targetMonday.getUTCFullYear(),
+    targetMonday.getUTCMonth(),
+    targetMonday.getUTCDate(),
+  ];
+  return { start: new Date(y, m, d), end: new Date(y, m, d + 7) };
 }
 
-/** The ISO week as a window, Monday 00:00 UTC up to the next Monday. */
+/** The ISO week as a window. */
 export function weekWindow(weekId: string): ActivityWindow {
   const { start, end } = getWeekDateRange(weekId);
   return { startMs: start.getTime(), endMs: end.getTime() };
@@ -256,8 +258,7 @@ export class WeeklySummaryGenerator {
 
 /**
  * Sums each session's part of the week. Cost and tool calls come from the
- * session's in-window share, and the other counts scale by its weight.
- * Efficiency and anti-patterns describe the whole session, so they count whole.
+ * session's in-window share, and the other counts and efficiency scale by its weight.
  */
 function aggregateSessions(weekId: string, sessions: readonly WindowedSession[]): WeeklySummary {
   const perDeveloper = new Map<string, WindowedSession[]>();
@@ -325,8 +326,8 @@ function aggregateDeveloperSessions(sessions: readonly WindowedSession[]): Devel
     totalTestsPassed += session.testPassCount * share.weight;
 
     if (session.efficiencyScore !== null) {
-      efficiencySum += session.efficiencyScore;
-      efficiencyCount++;
+      efficiencySum += session.efficiencyScore * share.weight;
+      efficiencyCount += share.weight;
     }
 
     for (const [tool, count] of Object.entries(share.toolBreakdown)) {
@@ -334,12 +335,16 @@ function aggregateDeveloperSessions(sessions: readonly WindowedSession[]): Devel
     }
 
     for (const ap of session.antiPatterns) {
-      antiPatternCounts[ap.type] = (antiPatternCounts[ap.type] ?? 0) + 1;
+      antiPatternCounts[ap.type] = (antiPatternCounts[ap.type] ?? 0) + share.weight;
     }
   }
 
   for (const tool of Object.keys(toolBreakdown)) {
     toolBreakdown[tool] = Math.round(toolBreakdown[tool]!);
+  }
+  for (const type of Object.keys(antiPatternCounts)) {
+    antiPatternCounts[type] = Math.round(antiPatternCounts[type]!);
+    if (antiPatternCounts[type] === 0) delete antiPatternCounts[type];
   }
 
   return {

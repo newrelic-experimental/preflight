@@ -204,7 +204,7 @@ interface WeekAggregates {
 
 /**
  * Cost and tool calls come from each session's in-window share, and the other
- * counts scale by its weight. Efficiency and anti-patterns count whole.
+ * counts and efficiency scale by its weight.
  */
 function aggregateWeek(sessions: readonly WindowedSession[]): WeekAggregates {
   let totalCost = 0;
@@ -224,12 +224,12 @@ function aggregateWeek(sessions: readonly WindowedSession[]): WeekAggregates {
     totalTasks += s.taskCount * share.weight;
 
     if (s.efficiencyScore !== null) {
-      efficiencySum += s.efficiencyScore;
-      efficiencyCount++;
+      efficiencySum += s.efficiencyScore * share.weight;
+      efficiencyCount += share.weight;
     }
 
     for (const ap of s.antiPatterns) {
-      antiPatterns[ap.type] = (antiPatterns[ap.type] ?? 0) + 1;
+      antiPatterns[ap.type] = (antiPatterns[ap.type] ?? 0) + share.weight;
     }
   }
 
@@ -238,7 +238,11 @@ function aggregateWeek(sessions: readonly WindowedSession[]): WeekAggregates {
     cost: round(totalCost, 4),
     taskSuccess: totalTestsRun > 0 ? round(totalTestsPassed / totalTestsRun, 3) : 0,
     toolCallsPerTask: totalTasks > 0 ? round(totalToolCalls / totalTasks, 1) : 0,
-    antiPatterns,
+    antiPatterns: Object.fromEntries(
+      Object.entries(antiPatterns)
+        .map(([type, n]) => [type, Math.round(n)] as const)
+        .filter(([, n]) => n > 0),
+    ),
   };
 }
 
@@ -268,15 +272,15 @@ function groupByWeek(
 ): Map<string, WindowedSession[]> {
   const groups = new Map<string, WindowedSession[]>();
   for (const s of sessions) {
-    // Cost can be booked to a day outside the recorded span, so its days count too.
-    const times = Object.keys(s.costByDayUsd ?? {}).map(dayStartOfKey);
-    for (let t = Math.max(s.startTime, sinceMs - DAY_MS); t <= lastActivityMs(s); t += DAY_MS) {
-      times.push(t);
-    }
-    // A local day can fall in two UTC weeks, so look a day either side.
-    const weeks = new Set(
-      times.flatMap((t) => [t - DAY_MS, t, t + DAY_MS].map((x) => getIsoWeekId(new Date(x)))),
-    );
+    // Cost can be booked to a day outside the recorded span, so its days and calls count too.
+    const last = lastActivityMs(s);
+    const times = [
+      last,
+      ...Object.keys(s.costByDayUsd ?? {}).map(dayStartOfKey),
+      ...(s.timeline ?? []).map((t) => t.timestamp),
+    ];
+    for (let t = Math.max(s.startTime, sinceMs); t < last; t += DAY_MS) times.push(t);
+    const weeks = new Set(times.map((t) => getIsoWeekId(new Date(t))));
     for (const week of weeks) {
       const w = weekWindow(week);
       for (const windowed of windowedSessions([s], {

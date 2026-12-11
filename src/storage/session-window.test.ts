@@ -1,5 +1,4 @@
 import { localDateKey, localEndOfDay, localStartOfDay } from '../lib/date.js';
-import { todayCostOfSummary } from '../metrics/cost-tracker-seed.js';
 import type { FullSessionSummary } from './session-store.js';
 import { windowShare, windowedSessions, type ActivityWindow } from './session-window.js';
 import type { ReplayTimelineEntry } from './types.js';
@@ -149,22 +148,20 @@ describe('windowShare', () => {
     });
   });
 
-  it('claims no cost from a summary with no day map, calls, subagent cost or timeline, as Spend Today does', () => {
+  it('counts a summary with no day map, calls, subagent cost or timeline whole in the window it started in', () => {
     const today = { startMs: DAY, endMs: localEndOfDay(DAY) };
     const legacy = source({ toolCallCount: 0, timeline: [], estimatedCostUsd: 2 });
     const inToday = { ...legacy, startTime: at(1), endTime: at(2) };
-    const acrossMidnight = { ...legacy, startTime: DAY - HOUR_MS, endTime: at(1) };
-    for (const s of [inToday, acrossMidnight]) {
-      expect(windowShare(s, today)).toEqual({
-        weight: 0,
-        costUsd: 0,
-        costByDayUsd: {},
-        toolCalls: 0,
-        toolBreakdown: {},
-      });
-      expect(todayCostOfSummary(s, localDateKey(DAY), at(12)).costUsd).toBe(0);
-    }
-    const withDayMap = { ...inToday, costByDayUsd: { [localDateKey(DAY)]: 2 } };
+    const fromYesterday = { ...legacy, startTime: DAY - HOUR_MS, endTime: at(1) };
+    expect(windowShare(inToday, today)).toMatchObject({ weight: 1, costUsd: 2 });
+    expect(windowShare(fromYesterday, today)).toEqual({
+      weight: 0,
+      costUsd: 0,
+      costByDayUsd: {},
+      toolCalls: 0,
+      toolBreakdown: {},
+    });
+    const withDayMap = { ...fromYesterday, costByDayUsd: { [localDateKey(DAY)]: 2 } };
     expect(windowShare(withDayMap, today).costUsd).toBe(2);
   });
 

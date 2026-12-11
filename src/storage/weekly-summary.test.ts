@@ -536,7 +536,7 @@ describe('WeeklySummaryGenerator and resumed sessions', () => {
     }));
 
   // One session active in each listed week, with `parts[i]` dollars and calls there.
-  function saveResumed(weeks: string[], parts: number[], withDayMap = true) {
+  function saveResumed(weeks: string[], parts: number[], overrides = {}) {
     const store = new SessionStore({ storagePath: tmpDir });
     const times = weeks.map(midweek);
     const total = parts.reduce((a, b) => a + b, 0);
@@ -548,14 +548,13 @@ describe('WeeklySummaryGenerator and resumed sessions', () => {
         endTime: times[times.length - 1]! + HOUR_MS,
         durationMs: times[times.length - 1]! + HOUR_MS - times[0]!,
         estimatedCostUsd: total,
-        ...(withDayMap
-          ? { costByDayUsd: Object.fromEntries(times.map((t, i) => [localDateKey(t), parts[i]!])) }
-          : {}),
+        costByDayUsd: Object.fromEntries(times.map((t, i) => [localDateKey(t), parts[i]!])),
         toolCallCount: total,
         toolBreakdown: { Grep: total },
         timeline: times.flatMap((t, i) => calls(t, parts[i]!)),
         taskCount: total,
         efficiencyScore: 0.5,
+        ...overrides,
       }),
     );
     return new WeeklySummaryGenerator({ storagePath: tmpDir, sessionStore: store });
@@ -660,11 +659,14 @@ describe('WeeklySummaryGenerator and resumed sessions', () => {
     expect(generator.generate('2026-W15').toolBreakdown).toEqual({ Read: 2 });
   });
 
-  it('splits an older record without a per-day cost map by its tool calls', () => {
-    const generator = saveResumed(['2026-W15', '2026-W16'], [3, 1], false);
+  it('scales anti-patterns by the share of the session in the week', () => {
+    const generator = saveResumed(['2026-W15', '2026-W16'], [20, 1], {
+      antiPatterns: Array.from({ length: 10 }, () => ({ type: 'thrashing' })),
+    });
 
-    expect(generator.generate('2026-W16').totalCostUsd).toBe(1);
-    expect(generator.generate('2026-W15').totalCostUsd).toBe(3);
+    // 10 × 1/21 rounds to none in W16, and 10 × 20/21 to 10 in W15.
+    expect(generator.generate('2026-W16').antiPatternCounts).toEqual({});
+    expect(generator.generate('2026-W15').antiPatternCounts).toEqual({ thrashing: 10 });
   });
 
   it('gives a session resumed twice each week only its own part', () => {

@@ -54,9 +54,11 @@ export interface WindowedSession {
 }
 
 // The deserializer maps a missing endTime to 0. Treat that, or an end before
-// the start, as unknown rather than as an end before the window.
+// the start, as unknown rather than as an end before the window, and never end
+// before the last recorded call.
 export function lastActivityMs(s: WindowSource): number {
-  return s.endTime >= s.startTime ? s.endTime : s.startTime + (s.durationMs ?? 0);
+  const end = s.endTime >= s.startTime ? s.endTime : s.startTime + (s.durationMs ?? 0);
+  return (s.timeline ?? []).reduce((last, t) => Math.max(last, t.timestamp), end);
 }
 
 function overlapMs(a0: number, a1: number, b0: number, b1: number): number {
@@ -73,31 +75,31 @@ export function dayStartOfKey(key: string): number {
  * from the per-day map, and a day the window cuts is split by its tool calls,
  * or by elapsed time when it has none. A session without the map splits its
  * whole cost the same way, unless it has no calls, subagent cost or timeline.
- * Then its cost may be a resumed transcript read in one pass, so no window
- * claims it, as in `todayCostOfSummary`.
+ * Then nothing dates its cost, so the window it started in takes it all.
  */
 export function windowShare(s: WindowSource, w: ActivityWindow): WindowShare {
-  if (s.costByDayUsd === undefined && !hasAttributableActivity(s)) {
-    return { weight: 0, costUsd: 0, costByDayUsd: {}, toolCalls: 0, toolBreakdown: {} };
-  }
   const start = s.startTime;
   const last = lastActivityMs(s);
   const lifetimeUsd = Math.max(0, s.estimatedCostUsd ?? 0);
+  const whole: WindowShare = {
+    weight: 1,
+    costUsd: lifetimeUsd,
+    costByDayUsd: s.costByDayUsd ?? {},
+    toolCalls: s.toolCallCount,
+    toolBreakdown: s.toolBreakdown ?? {},
+  };
+  if (s.costByDayUsd === undefined && !hasAttributableActivity(s)) {
+    return start >= w.startMs && start < w.endMs
+      ? whole
+      : { weight: 0, costUsd: 0, costByDayUsd: {}, toolCalls: 0, toolBreakdown: {} };
+  }
   // Cost can be booked to a day outside the session's recorded span, such as
   // a turn before the tracker started, so a span inside the window is not enough.
   const daysInWindow = Object.keys(s.costByDayUsd ?? {}).every((day) => {
     const dayStart = dayStartOfKey(day);
-    return localEndOfDay(dayStart) > w.startMs && dayStart < w.endMs;
+    return dayStart >= w.startMs && localEndOfDay(dayStart) <= w.endMs;
   });
-  if (start >= w.startMs && last < w.endMs && daysInWindow) {
-    return {
-      weight: 1,
-      costUsd: lifetimeUsd,
-      costByDayUsd: s.costByDayUsd ?? {},
-      toolCalls: s.toolCallCount,
-      toolBreakdown: s.toolBreakdown ?? {},
-    };
-  }
+  if (start >= w.startMs && last < w.endMs && daysInWindow) return whole;
 
   const timeline = s.timeline ?? [];
   const inWindow = (ts: number): boolean => ts >= w.startMs && ts < w.endMs;
@@ -147,9 +149,12 @@ export function windowShare(s: WindowSource, w: ActivityWindow): WindowShare {
   return { weight, costUsd, costByDayUsd, toolCalls, toolBreakdown };
 }
 
-/** The session with its cost cut to the window's part. */
-export function inWindowCost({ session, share }: WindowedSession): FullSessionSummary {
-  return { ...session, estimatedCostUsd: share.costUsd };
+/** The session with its cost, and the share of its outcome, cut to the window's part. */
+export function inWindowCost({
+  session,
+  share,
+}: WindowedSession): FullSessionSummary & { readonly outcomeShare: number } {
+  return { ...session, estimatedCostUsd: share.costUsd, outcomeShare: share.weight };
 }
 
 /** A session counted whole, for a view with no window. */

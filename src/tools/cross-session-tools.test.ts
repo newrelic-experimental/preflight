@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { SessionStore } from '../storage/session-store.js';
 import type { FullSessionSummary } from '../storage/session-store.js';
 import { saveAsWriter } from '../__test-utils__/save-as-writer.js';
+import { localDateKey } from '../lib/date.js';
 import { WeeklySummaryGenerator } from '../storage/weekly-summary.js';
 import { TrendAnalyzer } from '../metrics/trend-analyzer.js';
 import { CollaborationProfiler } from '../metrics/collaboration-profile.js';
@@ -576,8 +577,41 @@ describe('Cross-session tool handlers', () => {
     );
     const parsed = JSON.parse(result.content[0]!.text);
 
-    expect(parsed.total_tasks).toBe(1);
+    // $1 of $4 is since `since`, so a quarter of the outcome.
+    expect(parsed.total_tasks).toBe(0.25);
     expect(parsed.total_cost).toBe(1);
+  });
+
+  it('handleGetCostPerOutcome counts a resumed session as the share of its outcome since `since`', () => {
+    const now = Date.now();
+    const [old, today] = [now - 30 * 86_400_000, now - 3_600_000];
+    // A $10 bug fix from 30 days ago resumed for $0.10, and a fresh $8 one.
+    for (const [startTime, costByDayUsd, usd] of [
+      [old, { [localDateKey(old)]: 10, [localDateKey(today)]: 0.1 }, 10.1],
+      [today, { [localDateKey(today)]: 8 }, 8],
+    ] as const) {
+      const bugFix = { testRunCount: 1, testPassCount: 1, filesModified: ['/src/a.ts'] };
+      const times = { startTime, endTime: today + 60_000, estimatedCostUsd: usd, costByDayUsd };
+      saveAsWriter(
+        store,
+        makeSummary({ sessionId: usd === 8 ? 'fresh' : 'old', ...bugFix, ...times }),
+      );
+    }
+
+    const since = new Date(now - 7 * 86_400_000).toISOString();
+    const result = handleGetCostPerOutcome(
+      new CostPerOutcomeAnalyzer(),
+      new TaskDetector(),
+      { since },
+      store,
+    );
+
+    // $8.10 over 1 + 0.1 / 10.1 bug fixes.
+    expect(JSON.parse(result.content[0]!.text).outcome_distribution.bug_fix).toEqual({
+      count: 1.01,
+      totalCost: 8.1,
+      avgCost: 8.0206,
+    });
   });
 
   it('handleGetCostPerOutcome filters tasks by since parameter', () => {
