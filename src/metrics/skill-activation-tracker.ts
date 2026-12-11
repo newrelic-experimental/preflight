@@ -239,6 +239,7 @@ export class SkillActivationTracker implements Resettable {
     slashCommand: string | null,
     timestamp?: number,
     cwd?: string,
+    platform?: string,
   ): SkillStamp | null {
     const stamp: SkillStamp | null = slashCommand
       ? { name: slashCommand, source: 'slash', runId: randomUUID() }
@@ -252,6 +253,7 @@ export class SkillActivationTracker implements Resettable {
         sessionId: sessionId ?? null,
         timestamp,
         ...(cwd !== undefined && { cwd }),
+        ...(platform !== undefined && { platform }),
       });
     return stamp;
   }
