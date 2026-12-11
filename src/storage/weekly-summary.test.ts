@@ -14,6 +14,7 @@ import { SessionStore } from './session-store.js';
 import type { FullSessionSummary } from './session-store.js';
 import { WeeklySummaryGenerator, getIsoWeekId, getWeekDateRange } from './weekly-summary.js';
 import { ZERO_QUALITY_PROXY_COUNTS } from '../metrics/quality-proxy-tracker.js';
+import { localDateKey } from '../lib/date.js';
 import { saveAsWriter } from '../__test-utils__/save-as-writer.js';
 
 let stderrSpy: ReturnType<typeof jest.spyOn>;
@@ -35,14 +36,16 @@ afterEach(() => {
 
 function makeSummary(overrides?: Partial<FullSessionSummary>): FullSessionSummary {
   const now = Date.now();
+  // A session ends a minute after it starts unless the test says otherwise.
+  const startTime = overrides?.startTime ?? now - 60_000;
   return {
     sessionId: `sess-${now}-${Math.random().toString(36).slice(2)}`,
     sessionName: null,
     sessionNameSource: null,
     sessionIntent: null,
     repoName: null,
-    startTime: now - 60_000,
-    endTime: now,
+    startTime,
+    endTime: startTime + 60_000,
     durationMs: 60_000,
     toolCallCount: 10,
     developer: 'alice',
@@ -517,5 +520,164 @@ describe('WeeklySummaryGenerator', () => {
     } finally {
       chmodSync(summariesDir, 0o700);
     }
+  });
+});
+
+describe('WeeklySummaryGenerator and resumed sessions', () => {
+  const HOUR_MS = 3_600_000;
+  // Wednesday noon UTC, the same local date in almost every zone.
+  const midweek = (week: string) => getWeekDateRange(week).start.getTime() + 2.5 * 86_400_000;
+  const calls = (at: number, n: number) =>
+    Array.from({ length: n }, (_, i) => ({
+      timestamp: at + i * 60_000,
+      toolName: 'Grep',
+      durationMs: null,
+      success: true,
+    }));
+
+  // One session active in each listed week, with `parts[i]` dollars and calls there.
+  function saveResumed(weeks: string[], parts: number[], overrides = {}) {
+    const store = new SessionStore({ storagePath: tmpDir });
+    const times = weeks.map(midweek);
+    const total = parts.reduce((a, b) => a + b, 0);
+    saveAsWriter(
+      store,
+      makeSummary({
+        sessionId: 'resumed',
+        startTime: times[0]!,
+        endTime: times[times.length - 1]! + HOUR_MS,
+        durationMs: times[times.length - 1]! + HOUR_MS - times[0]!,
+        estimatedCostUsd: total,
+        costByDayUsd: Object.fromEntries(times.map((t, i) => [localDateKey(t), parts[i]!])),
+        toolCallCount: total,
+        toolBreakdown: { Grep: total },
+        timeline: times.flatMap((t, i) => calls(t, parts[i]!)),
+        taskCount: total,
+        efficiencyScore: 0.5,
+        ...overrides,
+      }),
+    );
+    return new WeeklySummaryGenerator({ storagePath: tmpDir, sessionStore: store });
+  }
+
+  it('counts only the part of a resumed session inside each week', () => {
+    const generator = saveResumed(['2026-W15', '2026-W16'], [3, 1]);
+
+    const w16 = generator.generate('2026-W16');
+    expect(w16.sessionCount).toBe(1);
+    expect(w16.totalCostUsd).toBe(1);
+    expect(w16.totalToolCalls).toBe(1);
+    expect(w16.toolBreakdown).toEqual({ Grep: 1 });
+    expect(w16.totalTasksCompleted).toBe(1);
+    expect(w16.perDeveloper['alice']!.totalCostUsd).toBe(1);
+
+    const w15 = generator.generate('2026-W15');
+    expect(w15.totalCostUsd).toBe(3);
+    expect(w15.totalToolCalls).toBe(3);
+    expect(w15.totalTasksCompleted).toBe(3);
+  });
+
+  it('scales counts kept without a day split by the cost share, and rounds them once', () => {
+    const store = new SessionStore({ storagePath: tmpDir });
+    const [w15, w16] = [midweek('2026-W15'), midweek('2026-W16')];
+    // $1 of $4 in W16, so its other counts scale by 0.25. Its timeline kept 2 of 6 calls.
+    saveAsWriter(
+      store,
+      makeSummary({
+        sessionId: 'resumed',
+        startTime: w15,
+        endTime: w16 + HOUR_MS,
+        estimatedCostUsd: 4,
+        costByDayUsd: { [localDateKey(w15)]: 3, [localDateKey(w16)]: 1 },
+        toolCallCount: 6,
+        toolBreakdown: { Grep: 5, Read: 1 },
+        timeline: [...calls(w15, 1), ...calls(w16, 1)],
+        taskCount: 2,
+        testRunCount: 4,
+        testPassCount: 4,
+        efficiencyScore: 0.2,
+      }),
+    );
+    saveAsWriter(
+      store,
+      makeSummary({
+        sessionId: 'fresh',
+        startTime: w16,
+        estimatedCostUsd: 1,
+        costByDayUsd: { [localDateKey(w16)]: 1 },
+        toolCallCount: 1,
+        toolBreakdown: { Read: 1 },
+        timeline: calls(w16, 1),
+        taskCount: 1,
+        testRunCount: 1,
+        testPassCount: 0,
+      }),
+    );
+
+    const summary = new WeeklySummaryGenerator({
+      storagePath: tmpDir,
+      sessionStore: store,
+    }).generate('2026-W16');
+    expect(summary.totalCostUsd).toBe(2);
+    // 6 × 0.25 + 1 = 2.5 calls, 2 × 0.25 + 1 = 1.5 tasks.
+    expect(summary.totalToolCalls).toBe(3);
+    expect(summary.toolBreakdown).toEqual({ Grep: 1, Read: 1 });
+    expect(summary.totalTasksCompleted).toBe(2);
+    // 4 × 0.25 + 1 = 2 test runs, 4 × 0.25 + 0 = 1 passed.
+    expect(summary.taskSuccessRate).toBe(0.5);
+    // 0.2 × 0.25 + 0.75 × 1 over 1.25.
+    expect(summary.avgEfficiencyScore).toBe(0.64);
+  });
+
+  it("counts each tool's calls inside the week from the session's timeline", () => {
+    const store = new SessionStore({ storagePath: tmpDir });
+    const [w15, w16] = [midweek('2026-W15'), midweek('2026-W16')];
+    const call = (timestamp: number, toolName: string) => ({
+      timestamp,
+      toolName,
+      durationMs: null,
+      success: true,
+    });
+    saveAsWriter(
+      store,
+      makeSummary({
+        sessionId: 'resumed',
+        startTime: w15,
+        endTime: w16 + HOUR_MS,
+        estimatedCostUsd: 2,
+        costByDayUsd: { [localDateKey(w15)]: 1, [localDateKey(w16)]: 1 },
+        toolCallCount: 4,
+        toolBreakdown: { Read: 2, Edit: 1, Bash: 1 },
+        timeline: [
+          call(w15, 'Read'),
+          call(w15 + 1, 'Read'),
+          call(w16, 'Edit'),
+          call(w16 + 1, 'Bash'),
+        ],
+      }),
+    );
+
+    const generator = new WeeklySummaryGenerator({ storagePath: tmpDir, sessionStore: store });
+    expect(generator.generate('2026-W16').toolBreakdown).toEqual({ Edit: 1, Bash: 1 });
+    expect(generator.generate('2026-W15').toolBreakdown).toEqual({ Read: 2 });
+  });
+
+  it('scales anti-patterns by the share of the session in the week', () => {
+    const generator = saveResumed(['2026-W15', '2026-W16'], [20, 1], {
+      antiPatterns: Array.from({ length: 10 }, () => ({ type: 'thrashing' })),
+    });
+
+    // 10 × 1/21 and 10 × 20/21.
+    expect(generator.generate('2026-W16').antiPatternCounts).toEqual({ thrashing: 0.48 });
+    expect(generator.generate('2026-W15').antiPatternCounts).toEqual({ thrashing: 9.52 });
+  });
+
+  it('gives a session resumed twice each week only its own part', () => {
+    const generator = saveResumed(['2026-W14', '2026-W15', '2026-W16'], [1, 2, 3]);
+
+    expect(
+      ['2026-W14', '2026-W15', '2026-W16'].map((w) => generator.generate(w).totalCostUsd),
+    ).toEqual([1, 2, 3]);
+    expect(generator.generate('2026-W17').sessionCount).toBe(0);
   });
 });
