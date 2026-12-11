@@ -1,0 +1,167 @@
+/**
+ * Turns the raw output of a hook recorder into committable fixture events.
+ *
+ * Raw captures hold the capturing machine's paths, real session and tool-call
+ * ids, and wall-clock timestamps. This replaces each with a fixed value,
+ * passes every string through `redactSecrets()`, and throws when anything
+ * machine-specific is still present, so a capture that would leak never
+ * reaches disk.
+ */
+import { redactSecrets } from '../../../src/redaction-patterns.js';
+
+import { findLeaks } from './leak-checks.js';
+import type { FixtureEvent, PlatformFixture } from './platform-fixture-schema.js';
+
+/** One recorder output file: the hook command's argv, selected env var names, and its raw stdin. */
+export interface RawCapture {
+  readonly argv: readonly string[];
+  readonly envNames: readonly string[];
+  readonly stdin: string;
+}
+
+export interface SanitizeOptions {
+  readonly platform: string;
+  readonly homeDir: string;
+}
+
+export interface SanitizedCapture {
+  readonly events: readonly FixtureEvent[];
+  readonly hookEnvNames: readonly string[];
+  readonly hookLabelSource: PlatformFixture['meta']['hookLabelSource'];
+}
+
+export const FIXTURE_PROJECT_DIR = '/work/project';
+export const FIXTURE_HOME_DIR = '/home/user';
+export const FIXTURE_EPOCH_MS = 1_800_000_000_000;
+export const FIXTURE_TIMESTAMP_STEP_MS = 100;
+
+/** The shapes this module writes for ids, so the corpus test can require them. */
+export const SESSION_PLACEHOLDER_PATTERN = /^(?:[a-z]+_)?00000000-0000-4000-8000-\d{12}$/;
+export const CALL_PLACEHOLDER_PATTERN = /^(?:[a-z]+_)?fixture-call-\d{4}$/;
+
+const SESSION_ID_KEYS = ['session_id', 'sessionId'] as const;
+const CALL_ID_KEYS = ['tool_use_id', 'toolCallId'] as const;
+/** Only env names a platform detector could key on survive; the capturing shell's own variables do not. */
+const HOOK_ENV_NAME_PATTERN = /^(KIRO|COPILOT|MCP_CLIENT|NEW_RELIC_AI)/;
+
+type Payload = Record<string, unknown>;
+
+/**
+ * The Copilot CLI hook payload carries no event name, so the hook is read off
+ * which fields it has. The rules are disjoint: only a failure has `error`, only
+ * a completed call has `toolResult`, and so on.
+ */
+function inferCopilotCliHook(payload: Payload): string {
+  if ('toolName' in payload) {
+    if ('error' in payload) return 'postToolUseFailure';
+    if ('toolResult' in payload) return 'postToolUse';
+    return 'preToolUse';
+  }
+  if ('prompt' in payload) return 'userPromptSubmitted';
+  if ('source' in payload) return 'sessionStart';
+  if ('reason' in payload) return 'sessionEnd';
+  throw new Error(`Cannot infer a Copilot CLI hook from keys: ${Object.keys(payload).join(',')}`);
+}
+
+function hookFor(platform: string, payload: Payload): { hook: string; inferred: boolean } {
+  const named = payload.hook_event_name;
+  if (typeof named === 'string' && named.length > 0) return { hook: named, inferred: false };
+  if (platform === 'copilot-cli') return { hook: inferCopilotCliHook(payload), inferred: true };
+  throw new Error(`Payload for ${platform} has no hook_event_name and no inference rule`);
+}
+
+function collectValues(payloads: readonly Payload[], keys: readonly string[]): string[] {
+  const seen = new Set<string>();
+  for (const payload of payloads) {
+    for (const key of keys) {
+      const value = payload[key];
+      if (typeof value === 'string' && value.length > 0) seen.add(value);
+    }
+  }
+  return [...seen];
+}
+
+function sessionPlaceholder(original: string, n: number): string {
+  const prefix = /^[a-z]+_/.exec(original)?.[0] ?? '';
+  return `${prefix}00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+}
+
+function callPlaceholder(original: string, n: number): string {
+  const prefix = /^[a-z]+_/.exec(original)?.[0] ?? '';
+  return `${prefix}fixture-call-${String(n).padStart(4, '0')}`;
+}
+
+/** A root directory and its macOS `/private`-less spelling, longest first so the longer one replaces first. */
+function projectRoots(payloads: readonly Payload[]): string[] {
+  const roots = new Set<string>();
+  for (const cwd of collectValues(payloads, ['cwd'])) {
+    roots.add(cwd);
+    if (cwd.startsWith('/private/')) roots.add(cwd.slice('/private'.length));
+  }
+  return [...roots].sort((a, b) => b.length - a.length);
+}
+
+function mapStrings(value: unknown, fn: (s: string) => string): unknown {
+  if (typeof value === 'string') return fn(value);
+  if (Array.isArray(value)) return value.map((v) => mapStrings(v, fn));
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value as Payload).map(([k, v]) => [fn(k), mapStrings(v, fn)]),
+    );
+  }
+  return value;
+}
+
+function assertNoLeak(payload: Payload, originals: readonly string[], homeDir: string): void {
+  const text = JSON.stringify(payload);
+  const problems = findLeaks(text, homeDir);
+  for (const original of originals) if (text.includes(original)) problems.push(`id ${original}`);
+  if (problems.length > 0) {
+    throw new Error(`Capture still contains ${problems.join(', ')} after sanitizing`);
+  }
+}
+
+export function sanitizeCaptures(
+  captures: readonly RawCapture[],
+  options: SanitizeOptions,
+): SanitizedCapture {
+  const parsed = captures.map((c) => JSON.parse(c.stdin) as Payload);
+  const roots = projectRoots(parsed);
+  const sessionIds = collectValues(parsed, SESSION_ID_KEYS);
+  const callIds = collectValues(parsed, CALL_ID_KEYS);
+  const idReplacements = new Map<string, string>([
+    ...sessionIds.map((id, i) => [id, sessionPlaceholder(id, i + 1)] as const),
+    ...callIds.map((id, i) => [id, callPlaceholder(id, i + 1)] as const),
+  ]);
+  const originalIds = [...idReplacements.keys()];
+
+  const scrub = (s: string): string => {
+    let out = s;
+    for (const root of roots) out = out.split(root).join(FIXTURE_PROJECT_DIR);
+    if (options.homeDir.length > 1) out = out.split(options.homeDir).join(FIXTURE_HOME_DIR);
+    for (const [original, placeholder] of idReplacements)
+      out = out.split(original).join(placeholder);
+    return redactSecrets(out);
+  };
+
+  let anyInferred = false;
+  const events = parsed.map((payload, index): FixtureEvent => {
+    const { hook, inferred } = hookFor(options.platform, payload);
+    anyInferred ||= inferred;
+    const clean = mapStrings(payload, scrub) as Payload;
+    if (typeof clean.timestamp === 'number') {
+      clean.timestamp = FIXTURE_EPOCH_MS + index * FIXTURE_TIMESTAMP_STEP_MS;
+    }
+    assertNoLeak(clean, originalIds, options.homeDir);
+    return { hook, payload: clean };
+  });
+
+  const hookEnvNames = [...new Set(captures.flatMap((c) => c.envNames))]
+    .filter((name) => HOOK_ENV_NAME_PATTERN.test(name))
+    .sort();
+  return {
+    events,
+    hookEnvNames,
+    hookLabelSource: anyInferred ? 'inferred-from-payload-shape' : 'payload',
+  };
+}
