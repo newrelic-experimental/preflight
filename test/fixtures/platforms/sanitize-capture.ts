@@ -9,7 +9,13 @@
  */
 import { redactSecrets } from '../../../src/redaction-patterns.js';
 
-import { findLeaks } from './leak-checks.js';
+import {
+  findLeaks,
+  FIXTURE_LS_TIME,
+  ISO_TIME_PATTERN,
+  LS_TIME_PATTERN,
+  USER_ID_PATTERN,
+} from './leak-checks.js';
 import type { FixtureEvent, PlatformFixture } from './platform-fixture-schema.js';
 
 /** One recorder output file: the hook command's argv, selected env var names, and its raw stdin. */
@@ -32,14 +38,25 @@ export interface SanitizedCapture {
 
 export const FIXTURE_PROJECT_DIR = '/work/project';
 export const FIXTURE_HOME_DIR = '/home/user';
+export const FIXTURE_SCRATCH_DIR = '/work/scratch';
 export const FIXTURE_EPOCH_MS = 1_800_000_000_000;
 export const FIXTURE_TIMESTAMP_STEP_MS = 100;
+
+/** The fixed time of the `index`th event, as epoch milliseconds. */
+export function fixtureTimestamp(index: number): number {
+  return FIXTURE_EPOCH_MS + index * FIXTURE_TIMESTAMP_STEP_MS;
+}
+
+/** The fixed time of the `index`th event, as an ISO string, for platforms that send one. */
+export function fixtureTimestampIso(index: number): string {
+  return new Date(fixtureTimestamp(index)).toISOString();
+}
 
 /** The shapes this module writes for ids, so the corpus test can require them. */
 export const SESSION_PLACEHOLDER_PATTERN = /^(?:[a-z]+_)?00000000-0000-4000-8000-\d{12}$/;
 export const CALL_PLACEHOLDER_PATTERN = /^(?:[a-z]+_)?fixture-call-\d{4}$/;
 
-const SESSION_ID_KEYS = ['session_id', 'sessionId'] as const;
+const SESSION_ID_KEYS = ['session_id', 'sessionId', 'agent_id', 'parent_agent_id'] as const;
 const CALL_ID_KEYS = ['tool_use_id', 'toolCallId'] as const;
 /** Only env names a platform detector could key on survive; the capturing shell's own variables do not. */
 const HOOK_ENV_NAME_PATTERN = /^(KIRO|COPILOT|MCP_CLIENT|NEW_RELIC_AI)/;
@@ -101,6 +118,24 @@ function projectRoots(payloads: readonly Payload[]): string[] {
   return [...roots].sort((a, b) => b.length - a.length);
 }
 
+const TEMP_PARENT_PATTERN = /^\/(?:private\/)?(?:tmp|var\/folders)\/.+\/[^/]+$/;
+
+/**
+ * The directory a capture ran its project in, when that is a temp directory
+ * with the other files of the capture (a tool's config home, say) beside it.
+ * Paths into it are machine-specific and are not under the project root.
+ */
+function scratchParentRoots(payloads: readonly Payload[]): string[] {
+  const roots = new Set<string>();
+  for (const cwd of collectValues(payloads, ['cwd'])) {
+    if (!TEMP_PARENT_PATTERN.test(cwd)) continue;
+    const parent = cwd.slice(0, cwd.lastIndexOf('/'));
+    roots.add(parent);
+    if (parent.startsWith('/private/')) roots.add(parent.slice('/private'.length));
+  }
+  return [...roots].sort((a, b) => b.length - a.length);
+}
+
 function mapStrings(value: unknown, fn: (s: string) => string): unknown {
   if (typeof value === 'string') return fn(value);
   if (Array.isArray(value)) return value.map((v) => mapStrings(v, fn));
@@ -135,12 +170,19 @@ export function sanitizeCaptures(
   ]);
   const originalIds = [...idReplacements.keys()];
 
+  const scratchRoots = scratchParentRoots(parsed);
   const scrub = (s: string): string => {
     let out = s;
     for (const root of roots) out = out.split(root).join(FIXTURE_PROJECT_DIR);
+    for (const root of scratchRoots) out = out.split(root).join(FIXTURE_SCRATCH_DIR);
     if (options.homeDir.length > 1) out = out.split(options.homeDir).join(FIXTURE_HOME_DIR);
     for (const [original, placeholder] of idReplacements)
       out = out.split(original).join(placeholder);
+    // Times and ids a tool printed into its output, such as `ls -l` or `id`.
+    out = out
+      .replace(ISO_TIME_PATTERN, fixtureTimestampIso(0))
+      .replace(LS_TIME_PATTERN, FIXTURE_LS_TIME);
+    out = out.replace(new RegExp(USER_ID_PATTERN.source, 'g'), (m) => m.replace(/\d+$/, '<uid>'));
     return redactSecrets(out);
   };
 
@@ -149,9 +191,8 @@ export function sanitizeCaptures(
     const { hook, inferred } = hookFor(options.platform, payload);
     anyInferred ||= inferred;
     const clean = mapStrings(payload, scrub) as Payload;
-    if (typeof clean.timestamp === 'number') {
-      clean.timestamp = FIXTURE_EPOCH_MS + index * FIXTURE_TIMESTAMP_STEP_MS;
-    }
+    if (typeof clean.timestamp === 'number') clean.timestamp = fixtureTimestamp(index);
+    else if (typeof clean.timestamp === 'string') clean.timestamp = fixtureTimestampIso(index);
     assertNoLeak(clean, originalIds, options.homeDir);
     return { hook, payload: clean };
   });

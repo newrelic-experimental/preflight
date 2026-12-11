@@ -1,0 +1,74 @@
+{
+  "meta": {
+    "platform": "kiro-cli-v2",
+    "surface": "cli",
+    "toolVersion": "3.10.2",
+    "capturedOn": "2026-12-10",
+    "scenario": "mcp-tool",
+    "description": "Call the echo tool of a local stdio MCP server (Kiro agent engine v2)",
+    "hookLabelSource": "payload"
+  },
+  "hookEnvNames": ["KIRO_CLI_ACP_CLIENT_NAME", "KIRO_CLI_IS_CHILD_PROCESS", "KIRO_SESSION_ID"],
+  "events": [
+    {
+      "hook": "userPromptSubmit",
+      "payload": {
+        "hook_event_name": "userPromptSubmit",
+        "cwd": "/work/project",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt": "Call the echo tool from the echo MCP server with text 'hello mcp' and report its reply in one sentence."
+      }
+    },
+    {
+      "hook": "preToolUse",
+      "payload": {
+        "hook_event_name": "preToolUse",
+        "cwd": "/work/project",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "tool_name": "@echo/echo",
+        "tool_tags": ["@echo/echo", "@echo", "@mcp"],
+        "tool_input": {
+          "text": "hello mcp",
+          "__tool_use_purpose": "Calling the echo MCP tool with the requested text"
+        }
+      }
+    },
+    {
+      "hook": "postToolUse",
+      "payload": {
+        "hook_event_name": "postToolUse",
+        "cwd": "/work/project",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "tool_name": "@echo/echo",
+        "tool_tags": ["@echo/echo", "@echo", "@mcp"],
+        "tool_input": {
+          "text": "hello mcp",
+          "__tool_use_purpose": "Calling the echo MCP tool with the requested text"
+        },
+        "tool_response": {
+          "items": [
+            {
+              "Json": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "echo: hello mcp"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "hook": "stop",
+      "payload": {
+        "hook_event_name": "stop",
+        "cwd": "/work/project",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "assistant_response": "The echo tool replied with **\"echo: hello mcp\"**."
+      }
+    }
+  ]
+}

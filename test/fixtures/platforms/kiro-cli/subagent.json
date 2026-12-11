@@ -1,0 +1,133 @@
+{
+  "meta": {
+    "platform": "kiro-cli",
+    "surface": "cli",
+    "toolVersion": "3.10.2",
+    "capturedOn": "2026-12-10",
+    "scenario": "subagent",
+    "description": "Delegate a directory listing to a subagent (Kiro agent engine v3)",
+    "hookLabelSource": "payload"
+  },
+  "hookEnvNames": [
+    "KIRO_CHAT_LOG_FILE",
+    "KIRO_CONTENT_COLLECTION_ENABLED",
+    "KIRO_CUSTOM_USER_AGENT",
+    "KIRO_REMOTE_SESSIONS_ENDPOINT",
+    "KIRO_SESSION_ID",
+    "KIRO_TELEMETRY_IS_ENTERPRISE",
+    "KIRO_TELEMETRY_IS_INTERNAL_AMAZON"
+  ],
+  "events": [
+    {
+      "hook": "UserPromptSubmit",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "UserPromptSubmit",
+        "cwd": "/work/project",
+        "prompt": "Use a subagent to list the files in this directory, then report what it found in one sentence."
+      }
+    },
+    {
+      "hook": "SessionStart",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "SessionStart",
+        "cwd": "/work/project"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "PreToolUse",
+        "cwd": "/work/project",
+        "tool_name": "invoke_sub_agent",
+        "tool_input": {
+          "name": "semantic_reviewer",
+          "prompt": "List the files in the directory /work/project and return the result.",
+          "explanation": "Using a sub-agent to list the files in the workspace directory as requested.",
+          "preset": null,
+          "contextFiles": [],
+          "specTask": null
+        }
+      }
+    },
+    {
+      "hook": "SessionStart",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "SessionStart",
+        "cwd": "/work/project"
+      }
+    },
+    {
+      "hook": "UserPromptSubmit",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "UserPromptSubmit",
+        "cwd": "/work/project",
+        "prompt": "List the files in the directory /work/project and return the result."
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "PreToolUse",
+        "cwd": "/work/project",
+        "tool_name": "execute_bash",
+        "tool_input": {
+          "command": "ls /work/project",
+          "description": "List files in the project directory",
+          "cwd": null,
+          "run_in_background": false,
+          "timeout": null
+        }
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "PostToolUse",
+        "cwd": "/work/project",
+        "tool_name": "execute_bash",
+        "tool_input": {
+          "command": "ls /work/project",
+          "description": "List files in the project directory",
+          "cwd": null,
+          "run_in_background": false,
+          "timeout": null
+        },
+        "tool_response": "Output:\nnotes.txt\n\n\nExit Code: 0"
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "PostToolUse",
+        "cwd": "/work/project",
+        "tool_name": "invoke_sub_agent",
+        "tool_input": {
+          "name": "semantic_reviewer",
+          "prompt": "List the files in the directory /work/project and return the result.",
+          "explanation": "Using a sub-agent to list the files in the workspace directory as requested.",
+          "preset": null,
+          "contextFiles": [],
+          "specTask": null
+        },
+        "tool_response": "The directory contains one file: `notes.txt`."
+      }
+    },
+    {
+      "hook": "Stop",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "Stop",
+        "cwd": "/work/project",
+        "running_jobs": []
+      }
+    }
+  ]
+}
