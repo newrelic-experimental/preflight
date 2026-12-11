@@ -3205,6 +3205,35 @@ describe('HookEventProcessor', () => {
       expect(frames[0].slashCommand).toBe('simplify');
     });
 
+    it('carries the collector platform stamp on the onUserPromptSubmit frame', () => {
+      const frames: import('./event-processor.js').BoundaryFrame[] = [];
+      const processor = new HookEventProcessor({
+        store,
+        onRecord: () => undefined,
+        onUserPromptSubmit: (f) => frames.push(f),
+      });
+
+      processor.processEvents([
+        {
+          mode: 'user_prompt_submit',
+          tool: 'user_prompt_submit',
+          timestamp: 1700000000000,
+          sessionId: 's1',
+          slashCommand: 'polish',
+          platform: 'copilot',
+        } as UserPromptSubmitHookEvent,
+        {
+          mode: 'user_prompt_submit',
+          tool: 'user_prompt_submit',
+          timestamp: 1700000001000,
+          sessionId: 's1',
+        } as UserPromptSubmitHookEvent,
+      ]);
+
+      expect(frames[0].platform).toBe('copilot');
+      expect(frames[1]).not.toHaveProperty('platform');
+    });
+
     it('carries the hook cwd on the onUserPromptSubmit frame', () => {
       const frames: import('./event-processor.js').BoundaryFrame[] = [];
       const processor = new HookEventProcessor({

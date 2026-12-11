@@ -1462,7 +1462,11 @@ async function main(): Promise<void> {
     const skillActivationTracker = new SkillActivationTracker({
       onRunOpened: (stamp, ctx) => {
         emitSkillRunOpened(stamp, ctx);
-        skillRunLedger.recordRunOpened(stamp, ctx, resolveSkillIdentity(stamp.name, ctx.cwd));
+        skillRunLedger.recordRunOpened(
+          stamp,
+          ctx,
+          resolveSkillIdentity(stamp.name, ctx.cwd, ctx.platform),
+        );
       },
       onRunIdleClosed: (stamp, timestamp) => skillRunLedger.recordRunClosed(stamp.runId, timestamp),
     });
@@ -2940,6 +2944,7 @@ async function main(): Promise<void> {
           frame.slashCommand ?? null,
           frame.timestamp,
           frame.cwd,
+          frame.platform,
         );
         runOrHold(frame.sessionId, () => {
           if (slashRun) turnCostAttributor.recordSkillRun(frame.sessionId, slashRun);
