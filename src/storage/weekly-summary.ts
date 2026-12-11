@@ -20,7 +20,11 @@ import {
 import { join } from 'node:path';
 import { createLogger } from '../core/index.js';
 import type { SessionStore } from './session-store.js';
-import type { FullSessionSummary } from './session-store.js';
+import {
+  loadSessionsActiveIn,
+  type ActivityWindow,
+  type WindowedSession,
+} from './session-window.js';
 import { getPlatformVisibilityMap } from '../platforms/platform-registry.js';
 import type { PlatformVisibilityLevel } from '../platforms/types.js';
 
@@ -95,8 +99,9 @@ function getUtcIsoWeekId(date: Date): string {
 }
 
 /**
- * Compute the date range for an ISO week.
- * Returns Monday 00:00:00 UTC to Sunday 23:59:59.999 UTC.
+ * Compute the date range for an ISO week: local Monday 00:00 up to the next
+ * local Monday, so it holds whole local days, as `getIsoWeekId` and
+ * `costByDayUsd` count them.
  */
 export function getWeekDateRange(weekId: string): { start: Date; end: Date } {
   const match = weekId.match(/^(\d{4})-W(\d{2})$/);
@@ -123,12 +128,19 @@ export function getWeekDateRange(weekId: string): { start: Date; end: Date } {
     throw new Error(`Invalid week ID: ${weekId} (year ${year} has no such ISO week)`);
   }
 
-  // Exclusive upper bound: Monday 00:00:00.000 of the following week.
-  // Use half-open interval [start, end) to avoid the 23:59:59.999 boundary edge case.
-  const nextMonday = new Date(targetMonday.getTime());
-  nextMonday.setUTCDate(targetMonday.getUTCDate() + 7);
+  // Half-open, [start, end), ending at the next Monday's local midnight.
+  const [y, m, d] = [
+    targetMonday.getUTCFullYear(),
+    targetMonday.getUTCMonth(),
+    targetMonday.getUTCDate(),
+  ];
+  return { start: new Date(y, m, d), end: new Date(y, m, d + 7) };
+}
 
-  return { start: targetMonday, end: nextMonday };
+/** The ISO week as a window. */
+export function weekWindow(weekId: string): ActivityWindow {
+  const { start, end } = getWeekDateRange(weekId);
+  return { startMs: start.getTime(), endMs: end.getTime() };
 }
 
 // ---------------------------------------------------------------------------
@@ -149,16 +161,9 @@ export class WeeklySummaryGenerator {
     if (!/^\d{4}-W\d{2}$/.test(weekId)) {
       throw new Error(`Invalid weekId format: "${weekId}". Expected YYYY-Wnn.`);
     }
-    const { start, end } = getWeekDateRange(weekId);
-
-    // Widen the filename pre-filter by one day to avoid excluding sessions that started
-    // near midnight UTC on the week boundary — the strict startTime filter below is
-    // the authoritative range guard.
-    const allSessions = this.sessionStore.loadAllSessions({
-      since: new Date(start.getTime() - 86_400_000),
-    });
-    const weekSessions = allSessions.filter(
-      (s) => s.startTime >= start.getTime() && s.startTime < end.getTime(),
+    const weekSessions = loadSessionsActiveIn(
+      (o) => this.sessionStore.loadAllSessions(o),
+      weekWindow(weekId),
     );
 
     const summary = aggregateSessions(weekId, weekSessions);
@@ -251,51 +256,24 @@ export class WeeklySummaryGenerator {
 // Aggregation
 // ---------------------------------------------------------------------------
 
-function aggregateSessions(weekId: string, sessions: FullSessionSummary[]): WeeklySummary {
-  const perDeveloper = new Map<string, FullSessionSummary[]>();
-  const perPlatform = new Map<string, FullSessionSummary[]>();
+/**
+ * Sums each session's part of the week. Cost and tool calls come from the
+ * session's in-window share, and the other counts and efficiency scale by its weight.
+ */
+function aggregateSessions(weekId: string, sessions: readonly WindowedSession[]): WeeklySummary {
+  const perDeveloper = new Map<string, WindowedSession[]>();
+  const perPlatform = new Map<string, WindowedSession[]>();
 
-  for (const session of sessions) {
+  for (const windowed of sessions) {
+    const { session } = windowed;
     const existing = perDeveloper.get(session.developer) ?? [];
-    existing.push(session);
+    existing.push(windowed);
     perDeveloper.set(session.developer, existing);
 
     const platform = session.platform ?? 'claude-code';
     const existingPlatform = perPlatform.get(platform) ?? [];
-    existingPlatform.push(session);
+    existingPlatform.push(windowed);
     perPlatform.set(platform, existingPlatform);
-  }
-
-  let totalCostUsd = 0;
-  let totalToolCalls = 0;
-  let totalTasksCompleted = 0;
-  let totalTestsRun = 0;
-  let totalTestsPassed = 0;
-  let efficiencySum = 0;
-  let efficiencyCount = 0;
-  // null-proto accumulators — prevent prototype pollution from disk-sourced keys
-  const toolBreakdown = Object.create(null) as Record<string, number>;
-  const antiPatternCounts = Object.create(null) as Record<string, number>;
-
-  for (const session of sessions) {
-    totalCostUsd += session.estimatedCostUsd ?? 0;
-    totalToolCalls += session.toolCallCount;
-    totalTasksCompleted += session.taskCount;
-    totalTestsRun += session.testRunCount;
-    totalTestsPassed += session.testPassCount;
-
-    if (session.efficiencyScore !== null) {
-      efficiencySum += session.efficiencyScore;
-      efficiencyCount++;
-    }
-
-    for (const [tool, count] of Object.entries(session.toolBreakdown)) {
-      toolBreakdown[tool] = (toolBreakdown[tool] ?? 0) + count;
-    }
-
-    for (const ap of session.antiPatterns) {
-      antiPatternCounts[ap.type] = (antiPatternCounts[ap.type] ?? 0) + 1;
-    }
   }
 
   const devStats: Record<string, DeveloperWeeklyStats> = {};
@@ -316,26 +294,19 @@ function aggregateSessions(weekId: string, sessions: FullSessionSummary[]): Week
     };
   }
 
+  const totals = aggregateDeveloperSessions(sessions);
   return {
     week: weekId,
     generatedAt: Date.now(),
     developers: [...perDeveloper.keys()].sort(),
-    sessionCount: sessions.length,
-    totalCostUsd: round(totalCostUsd, 4),
-    avgCostPerSession: sessions.length > 0 ? round(totalCostUsd / sessions.length, 4) : 0,
-    avgEfficiencyScore: efficiencyCount > 0 ? round(efficiencySum / efficiencyCount, 3) : null,
-    totalToolCalls,
-    toolBreakdown,
-    totalTasksCompleted,
-    taskSuccessRate:
-      totalTestsRun > 0 ? round(Math.min(1, totalTestsPassed / totalTestsRun), 3) : null,
-    antiPatternCounts,
+    ...totals,
+    avgCostPerSession: sessions.length > 0 ? round(totals.totalCostUsd / sessions.length, 4) : 0,
     perDeveloper: devStats,
     perPlatform: platformStats,
   };
 }
 
-function aggregateDeveloperSessions(sessions: FullSessionSummary[]): DeveloperWeeklyStats {
+function aggregateDeveloperSessions(sessions: readonly WindowedSession[]): DeveloperWeeklyStats {
   let totalCostUsd = 0;
   let totalToolCalls = 0;
   let totalTasksCompleted = 0;
@@ -347,34 +318,42 @@ function aggregateDeveloperSessions(sessions: FullSessionSummary[]): DeveloperWe
   const toolBreakdown = Object.create(null) as Record<string, number>;
   const antiPatternCounts = Object.create(null) as Record<string, number>;
 
-  for (const session of sessions) {
-    totalCostUsd += session.estimatedCostUsd ?? 0;
-    totalToolCalls += session.toolCallCount;
-    totalTasksCompleted += session.taskCount;
-    totalTestsRun += session.testRunCount;
-    totalTestsPassed += session.testPassCount;
+  for (const { session, share } of sessions) {
+    totalCostUsd += share.costUsd;
+    totalToolCalls += share.toolCalls;
+    totalTasksCompleted += session.taskCount * share.weight;
+    totalTestsRun += session.testRunCount * share.weight;
+    totalTestsPassed += session.testPassCount * share.weight;
 
     if (session.efficiencyScore !== null) {
-      efficiencySum += session.efficiencyScore;
-      efficiencyCount++;
+      efficiencySum += session.efficiencyScore * share.weight;
+      efficiencyCount += share.weight;
     }
 
-    for (const [tool, count] of Object.entries(session.toolBreakdown)) {
+    for (const [tool, count] of Object.entries(share.toolBreakdown)) {
       toolBreakdown[tool] = (toolBreakdown[tool] ?? 0) + count;
     }
 
     for (const ap of session.antiPatterns) {
-      antiPatternCounts[ap.type] = (antiPatternCounts[ap.type] ?? 0) + 1;
+      antiPatternCounts[ap.type] = (antiPatternCounts[ap.type] ?? 0) + share.weight;
     }
+  }
+
+  for (const tool of Object.keys(toolBreakdown)) {
+    toolBreakdown[tool] = Math.round(toolBreakdown[tool]!);
+  }
+  for (const type of Object.keys(antiPatternCounts)) {
+    antiPatternCounts[type] = round(antiPatternCounts[type]!, 2);
+    if (antiPatternCounts[type] === 0) delete antiPatternCounts[type];
   }
 
   return {
     sessionCount: sessions.length,
     totalCostUsd: round(totalCostUsd, 4),
     avgEfficiencyScore: efficiencyCount > 0 ? round(efficiencySum / efficiencyCount, 3) : null,
-    totalToolCalls,
+    totalToolCalls: Math.round(totalToolCalls),
     toolBreakdown,
-    totalTasksCompleted,
+    totalTasksCompleted: Math.round(totalTasksCompleted),
     taskSuccessRate:
       totalTestsRun > 0 ? round(Math.min(1, totalTestsPassed / totalTestsRun), 3) : null,
     antiPatternCounts,

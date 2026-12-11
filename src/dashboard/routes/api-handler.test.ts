@@ -2381,7 +2381,9 @@ describe('api-handler GET /api/cost-per-outcome', () => {
         loadTodaySessions: () => [],
         listSessions: () => [],
         loadSession: () => null,
-        loadAllSessions: () => fakeSessions,
+        // Each session ran for the last minute, wholly inside the window.
+        loadAllSessions: () =>
+          fakeSessions.map((f) => ({ ...f, startTime: Date.now() - 60_000, endTime: Date.now() })),
       } as unknown as Parameters<typeof createApiHandler>[0]['sessionStore'],
     });
     const req = { method: 'GET', url: '/api/cost-per-outcome?days=7' } as IncomingMessage;
