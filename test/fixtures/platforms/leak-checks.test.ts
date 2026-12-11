@@ -28,6 +28,18 @@ describe('findLeaks', () => {
     expect(findLeaks(JSON.stringify({ path }), HOME)).toContain('a user home path');
   });
 
+  it.each([
+    ['/tmp/pf-capture/chome/session-state/x/events.jsonl'],
+    ['/private/tmp/pf-capture/proj'],
+    ['/var/folders/ab/cd/T/session'],
+  ])('finds a temporary directory path %s', (path) => {
+    expect(findLeaks(JSON.stringify({ path }), HOME)).toContain('a temporary directory path');
+  });
+
+  it('does not take a path that merely contains "tmp" for a temp directory', () => {
+    expect(findLeaks('/work/project/tmp/out.txt and /work/scratch/tmpfile', HOME)).toEqual([]);
+  });
+
   it('finds an email address', () => {
     expect(findLeaks('git config user.email a@b.com', HOME)).toContain('an email address');
   });

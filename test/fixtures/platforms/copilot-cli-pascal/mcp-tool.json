@@ -1,0 +1,99 @@
+{
+  "meta": {
+    "platform": "copilot-cli-pascal",
+    "surface": "cli",
+    "toolVersion": "1.0.124",
+    "capturedOn": "2026-12-10",
+    "scenario": "mcp-tool",
+    "description": "Call the echo tool of a local stdio MCP server (PascalCase hooks in the user-level hooks directory)",
+    "hookLabelSource": "payload"
+  },
+  "hookEnvNames": [
+    "COPILOT_ALLOW_ALL",
+    "COPILOT_CLI",
+    "COPILOT_CLI_BINARY_VERSION",
+    "COPILOT_CLI_PATH",
+    "COPILOT_CLI_RESOLVED_DIST_DIR",
+    "COPILOT_HOME",
+    "COPILOT_HOOK_DEPTH",
+    "COPILOT_HOOK_DIR",
+    "COPILOT_PROJECT_DIR"
+  ],
+  "events": [
+    {
+      "hook": "SessionStart",
+      "payload": {
+        "hook_event_name": "SessionStart",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:00.000Z",
+        "cwd": "/work/project",
+        "source": "new",
+        "initial_prompt": "Call the echo tool from the echo MCP server with text 'hello mcp' and report its reply in one sentence."
+      }
+    },
+    {
+      "hook": "UserPromptSubmit",
+      "payload": {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:00.100Z",
+        "cwd": "/work/project",
+        "prompt": "Call the echo tool from the echo MCP server with text 'hello mcp' and report its reply in one sentence."
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "hook_event_name": "PreToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:00.200Z",
+        "cwd": "/work/project",
+        "tool_use_id": "toolu_fixture-call-0001",
+        "tool_name": "echo-echo",
+        "tool_input": {
+          "text": "hello mcp"
+        }
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "hook_event_name": "PostToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:00.300Z",
+        "cwd": "/work/project",
+        "tool_use_id": "toolu_fixture-call-0001",
+        "tool_name": "echo-echo",
+        "tool_input": {
+          "text": "hello mcp"
+        },
+        "tool_result": {
+          "result_type": "success",
+          "text_result_for_llm": "echo: hello mcp"
+        }
+      }
+    },
+    {
+      "hook": "Stop",
+      "payload": {
+        "hook_event_name": "Stop",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:00.400Z",
+        "cwd": "/work/project",
+        "transcript_path": "/work/scratch/chome/session-state/00000000-0000-4000-8000-000000000001/events.jsonl",
+        "stop_reason": "end_turn",
+        "stop_hook_active": false
+      }
+    },
+    {
+      "hook": "SessionEnd",
+      "payload": {
+        "hook_event_name": "SessionEnd",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:00.500Z",
+        "cwd": "/work/project",
+        "reason": "complete"
+      }
+    }
+  ]
+}

@@ -93,6 +93,61 @@ describe('sanitizeCaptures', () => {
     expect(t1! - t0!).toBe(100);
   });
 
+  it('replaces an ISO timestamp with an ordered fixed one', () => {
+    const a = makeCapture({
+      hook_event_name: 'PreToolUse',
+      session_id: 'real-session-0001',
+      cwd: '/tmp/w',
+      timestamp: '2026-12-11T02:44:38.831Z',
+    });
+    const b = makeCapture({ ...JSON.parse(a.stdin), timestamp: '2026-12-11T02:50:00.000Z' });
+    const { events } = sanitizeCaptures([a, b], { platform: 'copilot-cli-pascal', homeDir: HOME });
+    expect(events.map((e) => e.payload.timestamp)).toEqual([
+      '2027-01-15T08:00:00.000Z',
+      '2027-01-15T08:00:00.100Z',
+    ]);
+  });
+
+  it('replaces the scratch directory a capture ran beside, such as a config home', () => {
+    const capture = makeCapture({
+      hook_event_name: 'Stop',
+      session_id: 'real-session-0001',
+      cwd: '/private/tmp/scratch-run/project',
+      transcript_path: '/tmp/scratch-run/chome/session-state/real-session-0001/events.jsonl',
+    });
+    const { events } = sanitizeCaptures([capture], {
+      platform: 'copilot-cli-pascal',
+      homeDir: HOME,
+    });
+    expect(events[0]!.payload.transcript_path).toBe(
+      '/work/scratch/chome/session-state/00000000-0000-4000-8000-000000000001/events.jsonl',
+    );
+  });
+
+  it('numbers a subagent session, and the agent ids that name it, as placeholders', () => {
+    const parent = makeCapture({
+      hook_event_name: 'PreToolUse',
+      session_id: 'parent-session-01',
+      cwd: '/tmp/w',
+    });
+    const child = makeCapture({
+      hook_event_name: 'PreToolUse',
+      session_id: 'child-session-002',
+      agent_id: 'child-session-002',
+      parent_agent_id: 'parent-session-01',
+      cwd: '/tmp/w',
+    });
+    const { events } = sanitizeCaptures([parent, child], {
+      platform: 'copilot-cli-pascal',
+      homeDir: HOME,
+    });
+    expect(events[1]!.payload).toMatchObject({
+      session_id: '00000000-0000-4000-8000-000000000002',
+      agent_id: '00000000-0000-4000-8000-000000000002',
+      parent_agent_id: '00000000-0000-4000-8000-000000000001',
+    });
+  });
+
   it('redacts secrets in free-form strings', () => {
     const { events } = sanitizeCaptures(
       [

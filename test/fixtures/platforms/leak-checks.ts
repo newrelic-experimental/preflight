@@ -8,6 +8,9 @@ const EMAIL_PATTERN = /[\w.+-]+@[\w-]+\.[\w.-]+/;
 /** A `/Users/<name>` or `/home/<name>` path, with an optional drive letter, other than the fixture's own `/home/user`. */
 const OTHER_HOME_PATTERN = /(?:[a-z]:)?\/(?:users|home)\/(?!user(?:[/\s"']|$))[^/\s"']+/i;
 
+/** A path into a temp directory, where a capture's scratch project and a tool's config home live. */
+const TEMP_DIR_PATTERN = /(?:^|[^a-z0-9])\/(?:private\/)?(?:tmp|var\/folders)\//i;
+
 /**
  * One spelling for every way a path can be written into JSON or a URL: `\/`
  * (an escaped slash), `\` and `\\` (Windows, raw or JSON-escaped), and `%2F`.
@@ -33,6 +36,7 @@ export function findLeaks(text: string, homeDir: string): string[] {
     leaks.push(`home dir ${homeDir}`);
   }
   if (OTHER_HOME_PATTERN.test(normalized)) leaks.push('a user home path');
+  if (TEMP_DIR_PATTERN.test(normalized)) leaks.push('a temporary directory path');
   if (EMAIL_PATTERN.test(normalized)) leaks.push('an email address');
   return leaks;
 }
