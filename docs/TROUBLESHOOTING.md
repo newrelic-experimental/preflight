@@ -67,6 +67,22 @@ claude mcp add --scope user newrelic-preflight -- /absolute/path/to/node /absolu
 
 ---
 
+## Events are captured but nothing reaches New Relic (Claude Code)
+
+**Symptom:** Hooks write to `~/.newrelic-preflight/buffer-*.jsonl`, but no events arrive and no error appears. `preflight doctor` shows a warning on **MCP server registration**.
+
+**Cause:** Claude Code does not start an MCP server that only lives in `~/.mcp.json` until you approve it in an interactive prompt. If you never saw the prompt, or declined it, the server never runs and nothing sends the buffered events. `preflight install` now registers the server at user scope, which starts everywhere with no prompt, but a machine installed earlier can still have only the `~/.mcp.json` entry.
+
+**Fix:** Run the command `doctor` prints, which looks like this:
+
+```bash
+claude mcp add --scope user newrelic-preflight -- /path/to/preflight --stdio
+```
+
+Or re-run `preflight install`. The check reads Claude Code's `.claude.json` (under `CLAUDE_CONFIG_DIR` when that is set) for a user-scope entry. It does not start the server. When the `claude` CLI is not installed, or `.claude.json` cannot be read, the check reports that it could not tell and does not count as a warning.
+
+---
+
 ## Claude Desktop shows no session data
 
 **Symptom:** Preflight is configured as an MCP server for the Claude Desktop app, but the dashboard never shows any activity from it.

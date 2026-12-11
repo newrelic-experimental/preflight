@@ -28,6 +28,7 @@ import {
   NR_HOOK_RE,
 } from './install-helper.js';
 import { isWsl, resolveWindowsHome } from './platform.js';
+import { checkMcpRegistration } from './claude-mcp-check.js';
 import { LocalStore, SessionStore } from '../storage/index.js';
 import { createDefaultRegistry } from '../platforms/index.js';
 import { resolvePricing } from '../metrics/pricing-overlay.js';
@@ -870,6 +871,7 @@ export async function runDiagnostics(opts?: {
     checkUpdateSchedule(),
     checkHooksWired(settingsPaths, opts?.platform),
     checkHookNodePath(settingsPaths, opts?.platform),
+    checkMcpRegistration(opts?.platform),
     checkStorageWritable(context.storagePath),
     checkLocalInstances(context.storagePath),
     checkUsageReports(loaded, context.storagePath),
