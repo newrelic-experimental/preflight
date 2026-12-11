@@ -1,0 +1,175 @@
+{
+  "meta": {
+    "platform": "copilot-cli-pascal",
+    "surface": "cli",
+    "toolVersion": "1.0.124",
+    "capturedOn": "2026-12-10",
+    "scenario": "subagent",
+    "description": "Delegate a directory listing to a subagent (PascalCase hooks in the user-level hooks directory)",
+    "hookLabelSource": "payload"
+  },
+  "hookEnvNames": [
+    "COPILOT_ALLOW_ALL",
+    "COPILOT_CLI",
+    "COPILOT_CLI_BINARY_VERSION",
+    "COPILOT_CLI_PATH",
+    "COPILOT_CLI_RESOLVED_DIST_DIR",
+    "COPILOT_HOME",
+    "COPILOT_HOOK_DEPTH",
+    "COPILOT_HOOK_DIR",
+    "COPILOT_PROJECT_DIR"
+  ],
+  "events": [
+    {
+      "hook": "SessionStart",
+      "payload": {
+        "hook_event_name": "SessionStart",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:00.000Z",
+        "cwd": "/work/project",
+        "source": "new",
+        "initial_prompt": "Use a subagent to list the files in this directory, then report what it found in one sentence."
+      }
+    },
+    {
+      "hook": "UserPromptSubmit",
+      "payload": {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:00.100Z",
+        "cwd": "/work/project",
+        "prompt": "Use a subagent to list the files in this directory, then report what it found in one sentence."
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "hook_event_name": "PreToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:00.200Z",
+        "cwd": "/work/project",
+        "tool_use_id": "toolu_fixture-call-0001",
+        "tool_name": "Agent",
+        "tool_input": {
+          "name": "list-files",
+          "agent_type": "explore",
+          "description": "List directory files",
+          "prompt": "List the files in the current working directory (/work/project) using glob or ls. Report the file names found, briefly. Do not modify anything.",
+          "mode": "sync"
+        }
+      }
+    },
+    {
+      "hook": "UserPromptSubmit",
+      "payload": {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "00000000-0000-4000-8000-000000000002",
+        "timestamp": "2027-01-15T08:00:00.300Z",
+        "cwd": "/work/project",
+        "agent_id": "00000000-0000-4000-8000-000000000002",
+        "agent_type": "explore",
+        "parent_agent_id": "00000000-0000-4000-8000-000000000001",
+        "prompt": "List the files in the current working directory (/work/project) using glob or ls. Report the file names found, briefly. Do not modify anything."
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "hook_event_name": "PreToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000002",
+        "timestamp": "2027-01-15T08:00:00.400Z",
+        "cwd": "/work/project",
+        "agent_id": "00000000-0000-4000-8000-000000000002",
+        "agent_type": "explore",
+        "parent_agent_id": "00000000-0000-4000-8000-000000000001",
+        "tool_use_id": "call_fixture-call-0002",
+        "tool_name": "Glob",
+        "tool_input": {
+          "pattern": "*",
+          "paths": ["/work/project"]
+        }
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "hook_event_name": "PostToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000002",
+        "timestamp": "2027-01-15T08:00:00.500Z",
+        "cwd": "/work/project",
+        "agent_id": "00000000-0000-4000-8000-000000000002",
+        "agent_type": "explore",
+        "parent_agent_id": "00000000-0000-4000-8000-000000000001",
+        "tool_use_id": "call_fixture-call-0002",
+        "tool_name": "Glob",
+        "tool_input": {
+          "pattern": "*",
+          "paths": ["/work/project"]
+        },
+        "tool_result": {
+          "result_type": "success",
+          "text_result_for_llm": "/work/project/notes.txt"
+        }
+      }
+    },
+    {
+      "hook": "Stop",
+      "payload": {
+        "hook_event_name": "Stop",
+        "session_id": "00000000-0000-4000-8000-000000000002",
+        "timestamp": "2027-01-15T08:00:00.600Z",
+        "cwd": "/work/project",
+        "agent_id": "00000000-0000-4000-8000-000000000002",
+        "agent_type": "explore",
+        "parent_agent_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/scratch/chome/session-state/00000000-0000-4000-8000-000000000001/events.jsonl",
+        "stop_reason": "end_turn",
+        "stop_hook_active": false
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "hook_event_name": "PostToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:00.700Z",
+        "cwd": "/work/project",
+        "tool_use_id": "toolu_fixture-call-0001",
+        "tool_name": "Agent",
+        "tool_input": {
+          "name": "list-files",
+          "agent_type": "explore",
+          "description": "List directory files",
+          "prompt": "List the files in the current working directory (/work/project) using glob or ls. Report the file names found, briefly. Do not modify anything.",
+          "mode": "sync"
+        },
+        "tool_result": {
+          "result_type": "success",
+          "text_result_for_llm": "Found one file: `notes.txt`."
+        }
+      }
+    },
+    {
+      "hook": "Stop",
+      "payload": {
+        "hook_event_name": "Stop",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:00.800Z",
+        "cwd": "/work/project",
+        "transcript_path": "/work/scratch/chome/session-state/00000000-0000-4000-8000-000000000001/events.jsonl",
+        "stop_reason": "end_turn",
+        "stop_hook_active": false
+      }
+    },
+    {
+      "hook": "SessionEnd",
+      "payload": {
+        "hook_event_name": "SessionEnd",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:00.900Z",
+        "cwd": "/work/project",
+        "reason": "complete"
+      }
+    }
+  ]
+}
