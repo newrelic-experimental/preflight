@@ -43,6 +43,18 @@ interface RunHistory {
   complete: boolean;
 }
 
+/** What the tracker keeps per session; evicting the session drops all of it. */
+interface SessionRuns {
+  /** Per agent; `null` pins a subagent that appeared outside any run. */
+  readonly runs: Map<string, SkillStamp | null>;
+  /** End of the session's latest call, for measuring idle gaps. */
+  lastActivity?: number;
+  /** Set once the session sends a prompt; idle gaps then no longer close its run. */
+  prompted: boolean;
+  /** The main agent's run changes, for `runAt`. */
+  history?: RunHistory;
+}
+
 export interface SkillActivationTrackerOptions {
   /**
    * Called once for each newly created run. Not called when a same-skill
@@ -69,12 +81,9 @@ export interface SkillActivationTrackerOptions {
  * ends that run is read first.
  */
 export class SkillActivationTracker implements Resettable {
-  /** Per session, per agent; `null` pins a subagent that appeared outside any run. */
-  private readonly sessions = new Map<string, Map<string, SkillStamp | null>>();
-  private readonly lastActivity = new Map<string, number>();
-  private readonly promptedSessions = new Set<string>();
-  /** The main agent's run changes per session, for `runAt`. */
-  private readonly runHistory = new Map<string, RunHistory>();
+  private readonly sessions = new BoundedMap<string, SessionRuns>({
+    maxEntries: DEFAULT_MAX_SESSIONS,
+  });
   /** Runs a subagent's own Skill call opened, which a spawn pin must not replace. */
   private readonly subagentOpenedRuns = new WeakSet<SkillStamp>();
   /** The main agent's open run when each call started, by session and toolUseId. */
@@ -87,25 +96,20 @@ export class SkillActivationTracker implements Resettable {
 
   constructor(private readonly options: SkillActivationTrackerOptions = {}) {}
 
-  private runsFor(sessionId: string | null | undefined): Map<string, SkillStamp | null> {
+  /** The session's state, created if absent, marked as the most recently used. */
+  private sessionFor(sessionId: string | null | undefined): SessionRuns {
     const key = sessionId ?? NULL_SESSION_KEY;
-    let runs = this.sessions.get(key);
-    if (runs) {
-      this.sessions.delete(key);
-    } else {
-      if (this.sessions.size >= DEFAULT_MAX_SESSIONS) {
-        const oldest = this.sessions.keys().next().value;
-        if (oldest !== undefined) {
-          this.sessions.delete(oldest);
-          this.lastActivity.delete(oldest);
-          this.promptedSessions.delete(oldest);
-          this.runHistory.delete(oldest);
-        }
-      }
-      runs = new Map();
+    let session = this.sessions.get(key);
+    if (session === undefined) {
+      session = { runs: new Map(), prompted: false };
+      this.sessions.set(key, session);
     }
-    this.sessions.set(key, runs);
-    return runs;
+    return session;
+  }
+
+  /** The session's state, without touching its eviction order. */
+  private peekSession(sessionId: string | null | undefined): SessionRuns | undefined {
+    return this.sessions.peek(sessionId ?? NULL_SESSION_KEY);
   }
 
   /** Remembers the run open as a call starts, for its record to carry. */
@@ -115,8 +119,9 @@ export class SkillActivationTracker implements Resettable {
     timestamp: number,
   ): void {
     const key = startKey(sessionId, toolUseId);
-    const sessionKey = sessionId ?? NULL_SESSION_KEY;
-    const open = this.idleGapEnds(sessionKey, timestamp) ? null : this.openRun(sessionId);
+    const open = this.idleGapEnds(this.peekSession(sessionId), timestamp)
+      ? null
+      : this.openRun(sessionId);
     this.runAtStart.set(key, open);
     const agentId = this.subagentAwaitingStart.get(key);
     if (agentId === undefined) return;
@@ -125,9 +130,9 @@ export class SkillActivationTracker implements Resettable {
   }
 
   recordToolCall(record: ToolCallRecord): SkillStamp | null {
-    const runs = this.runsFor(record.sessionId);
-    const sessionKey = record.sessionId ?? NULL_SESSION_KEY;
-    this.closeMainRunAfterIdleGap(sessionKey, runs, record);
+    const session = this.sessionFor(record.sessionId);
+    const { runs } = session;
+    this.closeMainRunAfterIdleGap(session, record);
     const agentKey = record.agentId ?? MAIN_AGENT_KEY;
     if (agentKey !== MAIN_AGENT_KEY && !runs.has(agentKey)) {
       admitAgent(runs, agentKey, runs.get(MAIN_AGENT_KEY) ?? null);
@@ -150,7 +155,7 @@ export class SkillActivationTracker implements Resettable {
         ...(open && { parentRunId: open.runId }),
       };
       runs.set(agentKey, stamp);
-      if (agentKey === MAIN_AGENT_KEY) this.recordRunChange(sessionKey, record.timestamp, stamp);
+      if (agentKey === MAIN_AGENT_KEY) this.recordRunChange(session, record.timestamp, stamp);
       if (agentKey !== MAIN_AGENT_KEY) this.subagentOpenedRuns.add(stamp);
       this.options.onRunOpened?.(stamp, {
         sessionId: record.sessionId ?? null,
@@ -183,7 +188,7 @@ export class SkillActivationTracker implements Resettable {
     agentId: string,
     spawnRun: SkillStamp | null,
   ): void {
-    const runs = this.runsFor(sessionId);
+    const { runs } = this.sessionFor(sessionId);
     const current = runs.get(agentId);
     if (current && this.subagentOpenedRuns.has(current)) return;
     if (runs.has(agentId)) runs.set(agentId, spawnRun);
@@ -192,12 +197,12 @@ export class SkillActivationTracker implements Resettable {
 
   /** Whether a subagent already has a run (or `null`) pinned, without touching eviction order. */
   hasAgent(sessionId: string | null | undefined, agentId: string): boolean {
-    return this.sessions.get(sessionId ?? NULL_SESSION_KEY)?.has(agentId) ?? false;
+    return this.peekSession(sessionId)?.runs.has(agentId) ?? false;
   }
 
   /** The run the main agent has open in a session, without touching the session's eviction order. */
   openRun(sessionId: string | null | undefined): SkillStamp | null {
-    return this.sessions.get(sessionId ?? NULL_SESSION_KEY)?.get(MAIN_AGENT_KEY) ?? null;
+    return this.peekSession(sessionId)?.runs.get(MAIN_AGENT_KEY) ?? null;
   }
 
   /**
@@ -205,31 +210,28 @@ export class SkillActivationTracker implements Resettable {
    * main-agent call can end it, since a subagent's silence is the main agent
    * waiting on that subagent.
    */
-  private closeMainRunAfterIdleGap(
-    sessionKey: string,
-    runs: Map<string, SkillStamp | null>,
-    record: ToolCallRecord,
-  ): void {
-    if (this.promptedSessions.has(sessionKey)) return;
-    const open = runs.get(MAIN_AGENT_KEY);
+  private closeMainRunAfterIdleGap(session: SessionRuns, record: ToolCallRecord): void {
+    if (session.prompted) return;
+    const open = session.runs.get(MAIN_AGENT_KEY);
     if (
       open &&
       (record.agentId ?? MAIN_AGENT_KEY) === MAIN_AGENT_KEY &&
-      this.idleGapEnds(sessionKey, record.timestamp)
+      this.idleGapEnds(session, record.timestamp)
     ) {
-      runs.set(MAIN_AGENT_KEY, null);
-      this.recordRunChange(sessionKey, record.timestamp, null);
+      session.runs.set(MAIN_AGENT_KEY, null);
+      this.recordRunChange(session, record.timestamp, null);
       this.options.onRunIdleClosed?.(open, record.timestamp);
     }
-    const last = this.lastActivity.get(sessionKey);
     const end = record.timestamp + (record.durationMs ?? 0);
-    if (last === undefined || end > last) this.lastActivity.set(sessionKey, end);
+    if (session.lastActivity === undefined || end > session.lastActivity) {
+      session.lastActivity = end;
+    }
   }
 
   /** Whether main-agent activity at `timestamp` ends an idle gap in a session that has sent no prompt. */
-  private idleGapEnds(sessionKey: string, timestamp: number): boolean {
-    if (this.promptedSessions.has(sessionKey)) return false;
-    const last = this.lastActivity.get(sessionKey);
+  private idleGapEnds(session: SessionRuns | undefined, timestamp: number): boolean {
+    if (session === undefined || session.prompted) return false;
+    const last = session.lastActivity;
     return last !== undefined && timestamp - last > DEFAULT_IDLE_TIMEOUT_MS;
   }
 
@@ -244,10 +246,10 @@ export class SkillActivationTracker implements Resettable {
     const stamp: SkillStamp | null = slashCommand
       ? { name: slashCommand, source: 'slash', runId: randomUUID() }
       : null;
-    this.runsFor(sessionId).set(MAIN_AGENT_KEY, stamp);
-    const sessionKey = sessionId ?? NULL_SESSION_KEY;
-    this.recordRunChange(sessionKey, timestamp, stamp);
-    this.promptedSessions.add(sessionKey);
+    const session = this.sessionFor(sessionId);
+    session.runs.set(MAIN_AGENT_KEY, stamp);
+    this.recordRunChange(session, timestamp, stamp);
+    session.prompted = true;
     if (stamp)
       this.options.onRunOpened?.(stamp, {
         sessionId: sessionId ?? null,
@@ -264,7 +266,7 @@ export class SkillActivationTracker implements Resettable {
    * when the recorded changes can't answer for that time.
    */
   runAt(sessionId: string | null | undefined, timestamp: number | undefined): SkillStamp | null {
-    const history = this.runHistory.get(sessionId ?? NULL_SESSION_KEY);
+    const history = this.peekSession(sessionId)?.history;
     if (timestamp === undefined || history === undefined) return this.openRun(sessionId);
     let i = history.changes.length - 1;
     while (i >= 0 && history.changes[i].at > timestamp) i--;
@@ -274,15 +276,11 @@ export class SkillActivationTracker implements Resettable {
 
   /** Keeps a session's main-agent run changes in time order, bounded to the most recent. */
   private recordRunChange(
-    sessionKey: string,
+    session: SessionRuns,
     at: number | undefined,
     stamp: SkillStamp | null,
   ): void {
-    let history = this.runHistory.get(sessionKey);
-    if (history === undefined) {
-      history = { changes: [], complete: true };
-      this.runHistory.set(sessionKey, history);
-    }
+    const history = (session.history ??= { changes: [], complete: true });
     if (at === undefined) {
       history.changes.splice(0);
       history.complete = false;
@@ -299,20 +297,17 @@ export class SkillActivationTracker implements Resettable {
 
   getMetrics(sessionId?: string): SkillActivationMetrics {
     const sessions =
-      sessionId === undefined ? [...this.sessions.values()] : [this.sessions.get(sessionId)];
+      sessionId === undefined ? [...this.sessions.values()] : [this.sessions.peek(sessionId)];
     // A subagent pinned to the main run holds the same stamp, so key by run id.
     const openRuns = new Map<string, SkillStamp>();
-    for (const runs of sessions) {
-      for (const stamp of runs?.values() ?? []) if (stamp) openRuns.set(stamp.runId, stamp);
+    for (const session of sessions) {
+      for (const stamp of session?.runs.values() ?? []) if (stamp) openRuns.set(stamp.runId, stamp);
     }
     return { openRuns: [...openRuns.values()] };
   }
 
   reset(_sessionId?: string): void {
     this.sessions.clear();
-    this.lastActivity.clear();
-    this.promptedSessions.clear();
-    this.runHistory.clear();
   }
 }
 
