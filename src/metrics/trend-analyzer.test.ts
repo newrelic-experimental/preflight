@@ -1063,9 +1063,6 @@ describe('trends and the weekly summary split a session the same way', () => {
   }
 
   const [w49, w50] = [Date.UTC(2026, 11, 1, 12), Date.UTC(2026, 11, 8, 12)];
-  // Late Sunday to just after midnight on Monday, local time.
-  const monday = getWeekDateRange('2026-W50').start.getTime();
-  const half = { '2026-W49': [0.5, 0.5], '2026-W50': [0.5, 0.5] };
   it.each([
     [
       'counts an older record with nothing to split it by whole in the week it started',
@@ -1083,22 +1080,24 @@ describe('trends and the weekly summary split a session the same way', () => {
     [
       'splits a record with no end time by its calls',
       { startTime: w49, endTime: 0, durationMs: 0, toolCallCount: 2, timeline: calls(w49, w50) },
-      half,
-    ],
-    [
-      'finds the later week of a session resumed across a week boundary',
-      {
-        startTime: monday - 4 * 3_600_000,
-        endTime: monday + 1_800_000,
-        toolCallCount: 2,
-        timeline: calls(monday - 4 * 3_600_000, monday + 1_800_000),
-      },
-      half,
+      { '2026-W49': [0.5, 0.5], '2026-W50': [0.5, 0.5] },
     ],
   ] as const)('%s', (_name, overrides, expected) => {
     const s = makeSummary({ estimatedCostUsd: 1, ...overrides } as Partial<FullSessionSummary>);
 
     expect(weekCosts(s)).toEqual(expected);
+  });
+
+  it('finds every week of a session resumed across a UTC week boundary', () => {
+    // Saturday 20:00 to Sunday 16:30 in Los Angeles: Sunday 04:00 to Monday 00:30 UTC.
+    const [start, resumed] = [Date.UTC(2026, 11, 6, 4), Date.UTC(2026, 11, 7, 0, 30)];
+    const costs = weekCosts(
+      makeSummary({ startTime: start, endTime: resumed, timeline: calls(start, resumed) }),
+    );
+
+    const weeks = new Set([start, resumed].map((t) => getIsoWeekId(new Date(t))));
+    expect(Object.keys(costs)).toEqual([...weeks]);
+    for (const [trend, weekly] of Object.values(costs)) expect(trend).toBe(weekly);
   });
 
   it("adds each session's week totals up to its lifetime cost", () => {
