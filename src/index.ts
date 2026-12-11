@@ -112,6 +112,7 @@ import { RecommendationEngine } from './metrics/recommendation-engine.js';
 import { RetryDetector } from './metrics/retry-detector.js';
 import { SessionTracker } from './metrics/session-tracker.js';
 import { SkillActivationTracker } from './metrics/skill-activation-tracker.js';
+import { createSkillIdentityResolver, skillIdentityBlocked } from './metrics/skill-identity.js';
 import {
   createSkillRunEmitter,
   createSkillRunSummaryEmitter,
@@ -1449,6 +1450,9 @@ async function main(): Promise<void> {
       getOwnSessionId: () => sessionTraceId,
       getSink: () => capturedNrIngest,
     };
+    const resolveSkillIdentity = createSkillIdentityResolver({
+      isHighSecurity: () => skillIdentityBlocked(config),
+    });
     const skillRunLedger = new SkillRunLedger(
       createWorkUnitEmitter(skillRunEmitterOptions),
       createSkillRunSummaryEmitter(skillRunEmitterOptions),
@@ -1458,7 +1462,11 @@ async function main(): Promise<void> {
     const skillActivationTracker = new SkillActivationTracker({
       onRunOpened: (stamp, ctx) => {
         emitSkillRunOpened(stamp, ctx);
-        skillRunLedger.recordRunOpened(stamp, ctx);
+        skillRunLedger.recordRunOpened(
+          stamp,
+          ctx,
+          resolveSkillIdentity(stamp.name, ctx.cwd, ctx.platform),
+        );
       },
       onRunIdleClosed: (stamp, timestamp) => skillRunLedger.recordRunClosed(stamp.runId, timestamp),
     });
@@ -2503,6 +2511,28 @@ async function main(): Promise<void> {
       }
       return rawRecord;
     };
+    // An amend reaches each consumer the way its call did. recordForEverySession's
+    // consumers take it now, and onRecord's take it through runOrHold.
+    const amendForEverySession = (record: ToolCallRecord): void => {
+      sessionTracker?.amendToolCall(record);
+      localSessionAggregator.amendToolCall(record);
+      subagentAttribution.recordAgentToolCall(record);
+    };
+    const amendAdmittedCall = (record: ToolCallRecord): void => {
+      taskDetector?.amendToolCall(record);
+      qualityProxyTracker.amendToolCall(record);
+      retryDetector.amendToolCall(record);
+      turnTracker.amendToolCall(record);
+      decisionTracker.amendToolCall(record);
+      capturedAlertSnapshotCollector?.amendToolCall(record);
+      const index = toolCallBuffer.findIndex((r) => r.id === record.id);
+      if (index >= 0) {
+        const amended = amendRecord(toolCallBuffer[index]!, record);
+        skillRunLedger.recordAmend(toolCallBuffer[index]!, amended);
+        toolCallBuffer[index] = amended;
+      }
+      homelabForwarder?.enqueue(record);
+    };
     eventProcessor = new HookEventProcessor({
       store: localStore,
       platformAdapter: activePlatform,
@@ -2517,18 +2547,8 @@ async function main(): Promise<void> {
           skillActivationTracker.recordToolStart(event.sessionId, event.toolUseId, event.timestamp);
       },
       onRecordAmend: (record) => {
-        sessionTracker?.amendToolCall(record);
-        localSessionAggregator.amendToolCall(record);
-        taskDetector?.amendToolCall(record);
-        qualityProxyTracker.amendToolCall(record);
-        subagentAttribution.recordAgentToolCall(record);
-        const index = toolCallBuffer.findIndex((r) => r.id === record.id);
-        if (index >= 0) {
-          const amended = amendRecord(toolCallBuffer[index]!, record);
-          skillRunLedger.recordAmend(toolCallBuffer[index]!, amended);
-          toolCallBuffer[index] = amended;
-        }
-        homelabForwarder?.enqueue(record);
+        amendForEverySession(record);
+        runOrHold(record.sessionId, () => amendAdmittedCall(record));
       },
       admitRecord: (incomingRecord) => {
         const rawRecord = recordForEverySession(incomingRecord);
@@ -2666,6 +2686,7 @@ async function main(): Promise<void> {
         // Push into the alert collector's rolling tool-call buffer so
         // tool.failure rules have data to evaluate against.
         capturedAlertSnapshotCollector?.recordToolCall({
+          id: record.id,
           toolName: record.toolName,
           success: record.success,
           ts: record.timestamp,
@@ -2935,6 +2956,8 @@ async function main(): Promise<void> {
           frame.sessionId,
           frame.slashCommand ?? null,
           frame.timestamp,
+          frame.cwd,
+          frame.platform,
         );
         runOrHold(frame.sessionId, () => {
           if (slashRun) turnCostAttributor.recordSkillRun(frame.sessionId, slashRun);

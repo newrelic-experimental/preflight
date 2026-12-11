@@ -910,3 +910,52 @@ describe('SkillActivationTracker onRunOpened', () => {
     expect(opened[0]!.ctx).toEqual({ sessionId: null, timestamp: undefined });
   });
 });
+
+describe('SkillActivationTracker open context cwd', () => {
+  it('passes the hook cwd of a Skill call and of a subagent Skill call to onRunOpened', () => {
+    const { tracker, opened } = makeTrackerWithOpenLog();
+    tracker.recordToolCall(makeRecord({ toolName: 'Skill', skillName: 'lint', cwd: '/work/app' }));
+    tracker.recordToolCall(
+      makeRecord({
+        toolName: 'Skill',
+        skillName: 'fmt',
+        toolUseId: 'u2',
+        agentId: 'agent-1',
+        cwd: '/work/sub',
+      }),
+    );
+
+    expect(opened.map((o) => o.ctx)).toMatchObject([
+      { cwd: '/work/app' },
+      { cwd: '/work/sub', agentId: 'agent-1' },
+    ]);
+  });
+
+  it('passes the prompt cwd of a slash run to onRunOpened', () => {
+    const { tracker, opened } = makeTrackerWithOpenLog();
+    tracker.recordPrompt('s1', 'polish', 1000, '/work/app');
+
+    expect(opened[0]!.ctx.cwd).toBe('/work/app');
+  });
+
+  it('passes the prompt platform of a slash run to onRunOpened', () => {
+    const { tracker, opened } = makeTrackerWithOpenLog();
+    tracker.recordPrompt('s1', 'polish', 1000, '/work/app', 'copilot');
+
+    expect(opened[0]!.ctx.platform).toBe('copilot');
+  });
+
+  it('leaves platform out of a slash run context when the prompt carried none', () => {
+    const { tracker, opened } = makeTrackerWithOpenLog();
+    tracker.recordPrompt('s1', 'polish', 1000);
+
+    expect(opened[0]!.ctx).not.toHaveProperty('platform');
+  });
+
+  it('leaves cwd out of the context when the hook reported none', () => {
+    const { tracker, opened } = makeTrackerWithOpenLog();
+    tracker.recordPrompt('s1', 'polish', 1000);
+
+    expect(opened[0]!.ctx).not.toHaveProperty('cwd');
+  });
+});

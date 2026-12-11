@@ -23,6 +23,8 @@ export interface SkillRunOpenContext {
   readonly platform?: string;
   /** The subagent whose Skill call opened the run. Absent for the main agent. */
   readonly agentId?: string;
+  /** The working directory the hook reported, for finding the skill's file. */
+  readonly cwd?: string;
 }
 
 /** A main-agent run change: the run that is open from `at` until the next change. */
@@ -154,6 +156,7 @@ export class SkillActivationTracker implements Resettable {
         sessionId: record.sessionId ?? null,
         timestamp: record.timestamp,
         ...(typeof record.platform === 'string' && { platform: record.platform }),
+        ...(typeof record.cwd === 'string' && { cwd: record.cwd }),
         ...(agentKey !== MAIN_AGENT_KEY && { agentId: agentKey }),
       });
       return stamp;
@@ -235,6 +238,8 @@ export class SkillActivationTracker implements Resettable {
     sessionId: string | null | undefined,
     slashCommand: string | null,
     timestamp?: number,
+    cwd?: string,
+    platform?: string,
   ): SkillStamp | null {
     const stamp: SkillStamp | null = slashCommand
       ? { name: slashCommand, source: 'slash', runId: randomUUID() }
@@ -243,7 +248,13 @@ export class SkillActivationTracker implements Resettable {
     const sessionKey = sessionId ?? NULL_SESSION_KEY;
     this.recordRunChange(sessionKey, timestamp, stamp);
     this.promptedSessions.add(sessionKey);
-    if (stamp) this.options.onRunOpened?.(stamp, { sessionId: sessionId ?? null, timestamp });
+    if (stamp)
+      this.options.onRunOpened?.(stamp, {
+        sessionId: sessionId ?? null,
+        timestamp,
+        ...(cwd !== undefined && { cwd }),
+        ...(platform !== undefined && { platform }),
+      });
     return stamp;
   }
 

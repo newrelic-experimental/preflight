@@ -1,5 +1,6 @@
 import type { SkillStamp, ToolCallRecord } from '../storage/types.js';
 import { AntiPatternDetector } from './anti-patterns.js';
+import type { SkillIdentity } from './skill-identity.js';
 import type { SkillRunOpenContext } from './skill-activation-tracker.js';
 import {
   inferSkillRunOutcome,
@@ -16,6 +17,8 @@ export interface ClosedSkillRun {
   /** The subagent that opened the run. Absent when the main agent did. */
   readonly agentId?: string;
   readonly platform?: string;
+  /** Hash, origin and owner of the skill file as it was when the run opened. Absent when none was found. */
+  readonly identity?: SkillIdentity;
   readonly startedAt: number;
   readonly endedAt: number;
   readonly toolCallCount: number;
@@ -120,7 +123,7 @@ export class SkillRunLedger {
     private readonly onSummary: (run: ClosedSkillRun, outcome: SkillRunOutcome) => void = () => {},
   ) {}
 
-  recordRunOpened(stamp: SkillStamp, ctx: SkillRunOpenContext): void {
+  recordRunOpened(stamp: SkillStamp, ctx: SkillRunOpenContext, identity?: SkillIdentity): void {
     const at = ctx.timestamp ?? Date.now();
     for (const run of this.openRuns(ctx.sessionId)) {
       if (run.base.agentId !== ctx.agentId) continue;
@@ -133,6 +136,7 @@ export class SkillRunLedger {
         stamp,
         sessionId: ctx.sessionId,
         ...(ctx.agentId !== undefined && { agentId: ctx.agentId }),
+        ...(identity !== undefined && { identity }),
         startedAt: at,
       },
       totals: {
