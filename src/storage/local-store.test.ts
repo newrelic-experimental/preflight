@@ -14,7 +14,7 @@ import {
 import { resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { appendToHookBuffer } from './hook-buffer.js';
-import { LocalStore } from './local-store.js';
+import { LocalStore, liveOwningEnginePid, sessionHeldByPid } from './local-store.js';
 import { mintToolUseId, takeMintedToolUseId } from '../hooks/minted-tool-use-ids.js';
 import type { HookEvent, PostHookEvent, AuditEntry } from './types.js';
 
@@ -2016,6 +2016,54 @@ describe('LocalStore', () => {
       const store = new LocalStore(tmpDir);
       store.initialize();
       expect(store.gcDeadLocalInstances()).toBe(0);
+    });
+  });
+});
+
+describe('heartbeat owners', () => {
+  // Above every platform's pid_max, so `kill(pid, 0)` always reports ESRCH.
+  const DEAD_PID = 9_999_999;
+  const heartbeat = (sessionId: string, content: string): void => {
+    mkdirSync(tmpDir, { recursive: true });
+    writeFileSync(resolve(tmpDir, `active-${sessionId}.pid`), content);
+  };
+
+  describe('liveOwningEnginePid()', () => {
+    it('returns the pid a live heartbeat names', () => {
+      heartbeat('sess-a', `${process.pid}\n`);
+      expect(liveOwningEnginePid(tmpDir, 'sess-a')).toBe(process.pid);
+    });
+
+    it('returns null for a missing, dead or malformed heartbeat', () => {
+      heartbeat('sess-dead', String(DEAD_PID));
+      heartbeat('sess-garbled', 'not a pid');
+      expect(liveOwningEnginePid(tmpDir, 'sess-missing')).toBeNull();
+      expect(liveOwningEnginePid(tmpDir, 'sess-dead')).toBeNull();
+      expect(liveOwningEnginePid(tmpDir, 'sess-garbled')).toBeNull();
+    });
+
+    it('returns null for an invalid session id, even when its heartbeat names a live pid', () => {
+      heartbeat('sess a', String(process.pid));
+      expect(liveOwningEnginePid(tmpDir, 'sess a')).toBeNull();
+    });
+  });
+
+  describe('sessionHeldByPid()', () => {
+    it('returns the session whose heartbeat names the pid', () => {
+      heartbeat('sess-other', String(DEAD_PID));
+      heartbeat('sess-mine', String(process.pid));
+      writeFileSync(resolve(tmpDir, 'active-sess-other.meta.json'), String(process.pid));
+      expect(sessionHeldByPid(tmpDir, process.pid)).toBe('sess-mine');
+    });
+
+    it('returns null when no valid heartbeat names the pid', () => {
+      expect(sessionHeldByPid(tmpDir, process.pid)).toBeNull();
+      heartbeat('sess-other', String(DEAD_PID));
+      heartbeat('sess a', String(process.pid));
+      writeFileSync(resolve(tmpDir, 'active-sess-x.meta.json'), String(process.pid));
+      writeFileSync(resolve(tmpDir, `active-sess-y.pid.${process.pid}.tmp`), String(process.pid));
+      writeFileSync(resolve(tmpDir, `pending-${process.pid}.pid`), String(process.pid));
+      expect(sessionHeldByPid(tmpDir, process.pid)).toBeNull();
     });
   });
 });
