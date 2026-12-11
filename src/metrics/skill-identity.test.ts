@@ -322,6 +322,29 @@ describe('createSkillIdentityResolver', () => {
 
     expect(resolve('missing', undefined)).toBeUndefined();
   });
+
+  it.each(['copilot', 'copilot-sdk', 'copilot-app', 'Copilot'])(
+    'returns nothing for a %s run even when a same-named Claude skill exists',
+    (platform) => {
+      writeSkill(home, 'polish', 'hello');
+      const resolve = createSkillIdentityResolver({ isHighSecurity: () => false, homeDir: home });
+
+      expect(resolve('polish', undefined, platform)).toBeUndefined();
+    },
+  );
+
+  it.each([undefined, 'claude-code', 'kiro'])(
+    'still resolves the identity for platform %s',
+    (platform) => {
+      writeSkill(home, 'polish', 'hello');
+      const resolve = createSkillIdentityResolver({ isHighSecurity: () => false, homeDir: home });
+
+      expect(resolve('polish', undefined, platform)).toStrictEqual({
+        origin: 'user',
+        hash: HELLO_HASH,
+      });
+    },
+  );
 });
 
 describe('skillIdentityBlocked', () => {
