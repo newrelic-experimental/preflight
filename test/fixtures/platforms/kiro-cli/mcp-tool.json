@@ -1,0 +1,98 @@
+{
+  "meta": {
+    "platform": "kiro-cli",
+    "surface": "cli",
+    "toolVersion": "3.10.2",
+    "capturedOn": "2026-12-10",
+    "scenario": "mcp-tool",
+    "description": "Call the echo tool of a local stdio MCP server (Kiro agent engine v3)",
+    "hookLabelSource": "payload"
+  },
+  "hookEnvNames": [
+    "KIRO_CHAT_LOG_FILE",
+    "KIRO_CONTENT_COLLECTION_ENABLED",
+    "KIRO_CUSTOM_USER_AGENT",
+    "KIRO_REMOTE_SESSIONS_ENDPOINT",
+    "KIRO_SESSION_ID",
+    "KIRO_TELEMETRY_IS_ENTERPRISE",
+    "KIRO_TELEMETRY_IS_INTERNAL_AMAZON"
+  ],
+  "events": [
+    {
+      "hook": "UserPromptSubmit",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "UserPromptSubmit",
+        "cwd": "/work/project",
+        "prompt": "Call the echo tool from the echo MCP server with text 'hello mcp' and report its reply in one sentence."
+      }
+    },
+    {
+      "hook": "SessionStart",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "SessionStart",
+        "cwd": "/work/project"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "PreToolUse",
+        "cwd": "/work/project",
+        "tool_name": "tool_load",
+        "tool_input": {
+          "tool_ids": ["echo::echo"]
+        }
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "PostToolUse",
+        "cwd": "/work/project",
+        "tool_name": "tool_load",
+        "tool_input": {
+          "tool_ids": ["echo::echo"]
+        },
+        "tool_response": "{\n  \"loaded\": [\n    {\n      \"tool_id\": \"tool::echo::echo\",\n      \"resource_identity\": {\n        \"kind\": \"mcp\",\n        \"serverName\": \"echo\",\n        \"toolName\": \"echo\"\n      },\n      \"description\": \"Echo the text back\",\n      \"input_schema\": {\n        \"type\": \"object\",\n        \"properties\": {\n          \"text\": {\n            \"type\": \"string\"\n          }\n        },\n        \"required\": [\n          \"text\"\n        ]\n      }\n    }\n  ],\n  \"not_found\": [],\n  \"tool_id_format\": \"resource-v2\",\n  \"note\": \"Call tool_call with the same tool_id and arguments matching its input_schema. Load it again only if the schema is no longer in context.\"\n}"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "PreToolUse",
+        "cwd": "/work/project",
+        "tool_name": "mcp_echo_echo",
+        "tool_input": {
+          "text": "hello mcp"
+        }
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "PostToolUse",
+        "cwd": "/work/project",
+        "tool_name": "mcp_echo_echo",
+        "tool_input": {
+          "text": "hello mcp"
+        },
+        "tool_response": "echo: hello mcp"
+      }
+    },
+    {
+      "hook": "Stop",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "Stop",
+        "cwd": "/work/project",
+        "running_jobs": []
+      }
+    }
+  ]
+}
