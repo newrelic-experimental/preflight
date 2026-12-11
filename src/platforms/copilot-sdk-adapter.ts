@@ -29,9 +29,16 @@ import { canonicalPlatformName } from './platform-names.js';
  * variants (list_bash/read_bash/stop_bash/write_bash and their powershell
  * equivalents — these manage a *background* shell session rather than
  * running a command, unlike bash/powershell itself), list_agents,
- * read_agent, write_agent, skill. This mirrors the VS Code CopilotAdapter's
+ * read_agent, write_agent. This mirrors the VS Code CopilotAdapter's
  * COPILOT_TOOL_MAP precedent of leaving introspection tools unmapped rather
  * than guessing.
+ *
+ * `skill` is the one exception to "the CLI canonicalizes tool_name": the
+ * reference's table gives it no Claude equivalent, and a captured PreToolUse
+ * payload from GitHub Copilot CLI 1.0.124 confirms it arrives as
+ * `tool_name: "skill"` with `tool_input: {"skill": "<name>"}`, the same input
+ * shape as Claude Code's `Skill` tool. The entry below maps it so skill runs
+ * open on Copilot.
  *
  * Exported for reuse by `CopilotAppAdapter`: the GitHub Copilot desktop app
  * runs this exact CLI as a pooled stdio process (empirically verified —
@@ -71,6 +78,8 @@ export const COPILOT_SDK_TOOL_MAP: Record<string, string> = {
   web_search: 'WebSearch',
   ask_user: 'AskUserQuestion',
   update_todo: 'TodoWrite',
+  // The name the CLI really delivers under PascalCase hooks (see module doc).
+  skill: 'Skill',
 };
 
 interface CopilotSdkToolCallEvent {

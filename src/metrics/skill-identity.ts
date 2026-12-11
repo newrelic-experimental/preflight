@@ -3,6 +3,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 
+import { canonicalPlatformName } from '../platforms/platform-names.js';
 import { redactSecrets } from '../redaction-patterns.js';
 
 /** Where a skill's file lives: a plugin's install, the project's `.claude/skills`, or `~/.claude/skills`. */
@@ -206,9 +207,15 @@ export function resolveSkillIdentity(
 export function createSkillIdentityResolver(options: {
   readonly isHighSecurity: () => boolean;
   readonly homeDir?: string;
-}): (name: string, cwd: string | undefined) => SkillIdentity | undefined {
-  return (name, cwd) => {
+}): (name: string, cwd: string | undefined, platform?: string) => SkillIdentity | undefined {
+  return (name, cwd, platform) => {
     if (options.isHighSecurity()) return undefined;
+    // The lookup follows Claude Code's skill directories. GitHub Copilot loads
+    // skills from its own (`.github/skills`, `~/.copilot/skills`, ...), so a
+    // same-named Claude skill would give its run the wrong hash.
+    if (platform !== undefined && canonicalPlatformName(platform)?.startsWith('copilot')) {
+      return undefined;
+    }
     const identity = resolveSkillIdentity(name, {
       ...(cwd !== undefined && { cwd }),
       ...(options.homeDir !== undefined && { homeDir: options.homeDir }),
