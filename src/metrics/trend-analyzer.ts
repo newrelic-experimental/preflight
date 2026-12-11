@@ -240,7 +240,7 @@ function aggregateWeek(sessions: readonly WindowedSession[]): WeekAggregates {
     toolCallsPerTask: totalTasks > 0 ? round(totalToolCalls / totalTasks, 1) : 0,
     antiPatterns: Object.fromEntries(
       Object.entries(antiPatterns)
-        .map(([type, n]) => [type, Math.round(n)] as const)
+        .map(([type, n]) => [type, round(n, 2)] as const)
         .filter(([, n]) => n > 0),
     ),
   };

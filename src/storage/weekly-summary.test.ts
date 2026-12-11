@@ -667,9 +667,9 @@ describe('WeeklySummaryGenerator and resumed sessions', () => {
       antiPatterns: Array.from({ length: 10 }, () => ({ type: 'thrashing' })),
     });
 
-    // 10 × 1/21 rounds to none in W16, and 10 × 20/21 to 10 in W15.
-    expect(generator.generate('2026-W16').antiPatternCounts).toEqual({});
-    expect(generator.generate('2026-W15').antiPatternCounts).toEqual({ thrashing: 10 });
+    // 10 × 1/21 and 10 × 20/21.
+    expect(generator.generate('2026-W16').antiPatternCounts).toEqual({ thrashing: 0.48 });
+    expect(generator.generate('2026-W15').antiPatternCounts).toEqual({ thrashing: 9.52 });
   });
 
   it('gives a session resumed twice each week only its own part', () => {

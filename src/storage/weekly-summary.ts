@@ -343,7 +343,7 @@ function aggregateDeveloperSessions(sessions: readonly WindowedSession[]): Devel
     toolBreakdown[tool] = Math.round(toolBreakdown[tool]!);
   }
   for (const type of Object.keys(antiPatternCounts)) {
-    antiPatternCounts[type] = Math.round(antiPatternCounts[type]!);
+    antiPatternCounts[type] = round(antiPatternCounts[type]!, 2);
     if (antiPatternCounts[type] === 0) delete antiPatternCounts[type];
   }
 

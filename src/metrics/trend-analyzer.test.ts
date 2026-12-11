@@ -993,11 +993,11 @@ describe('TrendAnalyzer and resumed sessions', () => {
     expect(w16(trends.weeklyTaskSuccessTrend)).toBe(0.5);
     // 400 × 0.25 cache reads over those, 400 × 0.25 cache writes and 400 × 0.25 + 100 input.
     expect(w16(trends.weeklyCacheHitRateTrend)).toBe(0.25);
-    // 0.2 × 0.25 + 0.75 × 1 over 1.25; 4 × 0.25 thrashing, and 0.25 retries round to none.
+    // 0.2 × 0.25 + 0.75 × 1 over 1.25; 4 thrashing and 1 retry, split 0.75 and 0.25.
     expect(w16(trends.weeklyEfficiencyTrend)).toBe(0.64);
     expect(trends.weeklyAntiPatternTrend.map((p) => p.counts)).toEqual([
-      { thrashing: 3, retry: 1 },
-      { thrashing: 1 },
+      { thrashing: 3, retry: 0.75 },
+      { thrashing: 1, retry: 0.25 },
     ]);
     expect(analyzer.compareWeeks('2026-W15', '2026-W16').costDelta).toBe(-1);
     const comparison = analyzer.compareDeveloperToTeam('alice', '2026-W16');
@@ -1052,8 +1052,10 @@ describe('trends and the weekly summary split a session the same way', () => {
   const calls = (...at: number[]) =>
     at.map((timestamp) => ({ timestamp, toolName: 'Read', durationMs: null, success: true }));
 
-  // Each week's cost from both views, for every week within 8 days of the session.
-  function weekCosts(s: FullSessionSummary): Record<string, [number, number]> {
+  const addUp = (counts: Record<string, number>) =>
+    Object.values(counts).reduce((a, b) => a + b, 0);
+  // Each week's cost, or anti-pattern count, from both views, for every week within 8 days of it.
+  function weekCosts(s: FullSessionSummary, antiPatterns = false) {
     const trend = new TrendAnalyzer({ sessionStore: storeOf([s]) }).computeTrends();
     const weekly = new WeeklySummaryGenerator({ storagePath: tmpDir, sessionStore: storeOf([s]) });
     const last = Math.max(s.startTime, s.endTime, ...(s.timeline ?? []).map((t) => t.timestamp));
@@ -1063,8 +1065,11 @@ describe('trends and the weekly summary split a session the same way', () => {
     }
     const costs: Record<string, [number, number]> = {};
     for (const week of weeks) {
-      const trendCost = trend.weeklyCostTrend.find((p) => p.week === week)?.value ?? 0;
-      const weeklyCost = weekly.generate(week, { persist: false }).totalCostUsd;
+      const summary = weekly.generate(week, { persist: false });
+      const trendCost = antiPatterns
+        ? addUp(trend.weeklyAntiPatternTrend.find((p) => p.week === week)?.counts ?? {})
+        : (trend.weeklyCostTrend.find((p) => p.week === week)?.value ?? 0);
+      const weeklyCost = antiPatterns ? addUp(summary.antiPatternCounts) : summary.totalCostUsd;
       if (trendCost !== 0 || weeklyCost !== 0) costs[week] = [trendCost, weeklyCost];
     }
     return costs;
@@ -1108,7 +1113,21 @@ describe('trends and the weekly summary split a session the same way', () => {
     for (const [trend, weekly] of Object.values(costs)) expect(trend).toBe(weekly);
   });
 
-  it("adds each session's week totals up to its lifetime cost", () => {
+  it('keeps an anti-pattern spread over three equal weeks', () => {
+    const days = [2, 9, 16].map((d) => Date.UTC(2026, 11, d, 12));
+    const s = makeSummary({
+      startTime: days[0],
+      endTime: days[2],
+      estimatedCostUsd: 3,
+      costByDayUsd: Object.fromEntries(days.map((t) => [localDateKey(t), 1])),
+      antiPatterns: [{ type: 'thrashing' }],
+    } as Partial<FullSessionSummary>);
+
+    const third = [0.33, 0.33];
+    expect(weekCosts(s, true)).toEqual({ '2026-W49': third, '2026-W50': third, '2026-W51': third });
+  });
+
+  it("adds each session's week totals up to its lifetime cost and anti-patterns", () => {
     // A seeded generator, so a failure names a session that reproduces.
     let seed = 1023;
     const rand = () => {
@@ -1140,6 +1159,7 @@ describe('trends and the weekly summary split a session the same way', () => {
         ...(kind === 0 ? { costByDayUsd } : {}),
         toolCallCount: kind === 3 ? 0 : at.length + (i % 3),
         timeline: kind === 3 ? [] : calls(...at),
+        antiPatterns: Array.from({ length: i % 4 }, () => ({ type: 'thrashing' })),
       });
       const total = Object.values(weekCosts(s)).reduce((sum, [trend, weekly]) => {
         if (Math.abs(trend - weekly) > 1e-4)
@@ -1149,6 +1169,11 @@ describe('trends and the weekly summary split a session the same way', () => {
       if (Math.abs(total - lifetime) > 1e-3) {
         mismatches.push(`${s.sessionId} kind ${kind}: ${total} of ${lifetime}`);
       }
+      // Each week rounds its count to 2 places.
+      const weeks = Object.values(weekCosts(s, true));
+      const count = weeks.reduce((n, [trend, weekly]) => (trend === weekly ? n + trend : NaN), 0);
+      if (!(Math.abs(count - (i % 4)) <= 0.005 * weeks.length + 1e-9))
+        mismatches.push(`${s.sessionId} kind ${kind}: ${count} of ${i % 4} anti-patterns`);
     }
 
     expect(mismatches).toEqual([]);
