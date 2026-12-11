@@ -47,8 +47,8 @@ describe('AlertSnapshotCollector — empty deps', () => {
 describe('AlertSnapshotCollector — buffers', () => {
   it('recordToolCall pushes into the buffer', () => {
     const collector = new AlertSnapshotCollector();
-    collector.recordToolCall({ toolName: 'Read', success: true, ts: NOW });
-    collector.recordToolCall({ toolName: 'Edit', success: false, ts: NOW + 1 });
+    collector.recordToolCall({ id: 'c1', toolName: 'Read', success: true, ts: NOW });
+    collector.recordToolCall({ id: 'c2', toolName: 'Edit', success: false, ts: NOW + 1 });
     expect(collector.bufferSizes()).toEqual({ toolCalls: 2, antiPatterns: 0 });
   });
 
@@ -62,7 +62,7 @@ describe('AlertSnapshotCollector — buffers', () => {
   it('caps each buffer at 5000 entries (drops oldest)', () => {
     const collector = new AlertSnapshotCollector();
     for (let i = 0; i < 5500; i++) {
-      collector.recordToolCall({ toolName: 'Read', success: true, ts: NOW + i });
+      collector.recordToolCall({ id: 'c3', toolName: 'Read', success: true, ts: NOW + i });
     }
     expect(collector.bufferSizes().toolCalls).toBe(5000);
   });
@@ -71,8 +71,8 @@ describe('AlertSnapshotCollector — buffers', () => {
     const collector = new AlertSnapshotCollector();
     const veryOld = NOW - 31 * 60 * 1000;
     const fresh = NOW - 60 * 1000;
-    collector.recordToolCall({ toolName: 'Read', success: true, ts: veryOld });
-    collector.recordToolCall({ toolName: 'Read', success: true, ts: fresh });
+    collector.recordToolCall({ id: 'c4', toolName: 'Read', success: true, ts: veryOld });
+    collector.recordToolCall({ id: 'c5', toolName: 'Read', success: true, ts: fresh });
     collector.snapshot(NOW, []);
     expect(collector.bufferSizes().toolCalls).toBe(1);
   });
@@ -130,10 +130,30 @@ describe('AlertSnapshotCollector — snapshot windowing', () => {
   it('computes per-tool failure percentages', () => {
     const collector = new AlertSnapshotCollector();
     // 3 successes, 1 failure for `Bash` in last 5 min => 25%
-    collector.recordToolCall({ toolName: 'Bash', success: true, ts: NOW - 4 * 60 * 1000 });
-    collector.recordToolCall({ toolName: 'Bash', success: true, ts: NOW - 3 * 60 * 1000 });
-    collector.recordToolCall({ toolName: 'Bash', success: true, ts: NOW - 2 * 60 * 1000 });
-    collector.recordToolCall({ toolName: 'Bash', success: false, ts: NOW - 1 * 60 * 1000 });
+    collector.recordToolCall({
+      id: 'c6',
+      toolName: 'Bash',
+      success: true,
+      ts: NOW - 4 * 60 * 1000,
+    });
+    collector.recordToolCall({
+      id: 'c7',
+      toolName: 'Bash',
+      success: true,
+      ts: NOW - 3 * 60 * 1000,
+    });
+    collector.recordToolCall({
+      id: 'c8',
+      toolName: 'Bash',
+      success: true,
+      ts: NOW - 2 * 60 * 1000,
+    });
+    collector.recordToolCall({
+      id: 'c9',
+      toolName: 'Bash',
+      success: false,
+      ts: NOW - 1 * 60 * 1000,
+    });
 
     const windows: SnapshotWindowSpec[] = [
       { kind: 'tool-failure', key: 'Bash', windowMs: 5 * 60 * 1000 },
@@ -314,5 +334,22 @@ describe('AlertSnapshotCollector — tracker reads', () => {
     };
     const collector = new AlertSnapshotCollector(deps);
     expect(collector.snapshot(NOW, []).cost).toBeNull();
+  });
+});
+
+describe('AlertSnapshotCollector — amended calls', () => {
+  const bashFailurePct = (collector: AlertSnapshotCollector) =>
+    collector.snapshot(NOW, [{ kind: 'tool-failure', key: 'Bash', windowMs: 60_000 }])
+      .toolFailures[0]!.failurePct;
+
+  it('counts a buffered call with its final outcome, once', () => {
+    const collector = new AlertSnapshotCollector();
+    collector.recordToolCall({ id: 'a', toolName: 'Bash', success: true, ts: NOW - 2 });
+    collector.recordToolCall({ id: 'b', toolName: 'Bash', success: true, ts: NOW - 1 });
+    collector.amendToolCall({ id: 'a', success: false });
+    collector.amendToolCall({ id: 'a', success: false });
+    collector.amendToolCall({ id: 'gone', success: false });
+
+    expect(bashFailurePct(collector)).toBe(50);
   });
 });

@@ -223,6 +223,7 @@ export interface BoundaryFrame {
   readonly timestamp: number;
   readonly sessionId: string | null;
   readonly slashCommand?: string;
+  readonly cwd?: string;
 }
 
 function numAttr(v: unknown): number {
@@ -1388,6 +1389,7 @@ export class HookEventProcessor {
           : Date.now(),
       sessionId: event.sessionId ?? null,
       ...(slashCommand !== undefined ? { slashCommand } : {}),
+      ...(typeof event.cwd === 'string' ? { cwd: event.cwd } : {}),
     };
     try {
       callback(frame);

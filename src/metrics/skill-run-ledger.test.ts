@@ -789,3 +789,22 @@ describe('SkillRunLedger reported outcome', () => {
     expect(byRun('run-2').outcomeSource).toBe('inferred');
   });
 });
+
+describe('SkillRunLedger identity', () => {
+  it('carries the identity given at open to the closed run and its summary', () => {
+    const summaries: ClosedSkillRun[] = [];
+    const closed: ClosedSkillRun[] = [];
+    const ledger = new SkillRunLedger(
+      (run) => closed.push(run),
+      (run) => summaries.push(run),
+    );
+    const identity = { hash: 'abc123def456', origin: 'user' as const };
+    ledger.recordRunOpened(makeStamp('run-1'), { sessionId: SESSION, timestamp: 1_000 }, identity);
+    ledger.recordRunOpened(makeStamp('run-2', 'other'), { sessionId: SESSION, timestamp: 2_000 });
+    ledger.flush();
+
+    expect(closed.find((r) => r.stamp.runId === 'run-1')?.identity).toEqual(identity);
+    expect(summaries.find((r) => r.stamp.runId === 'run-1')?.identity).toEqual(identity);
+    expect(closed.find((r) => r.stamp.runId === 'run-2')).not.toHaveProperty('identity');
+  });
+});
