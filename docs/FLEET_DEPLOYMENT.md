@@ -289,9 +289,20 @@ Preflight reads one `config.json` per user, so a tier added this way is a defaul
   MCP server at user scope. A real Claude Code session then sent identical events
   to the developer's account and the org account. Pilot users who skipped the
   user-scope registration sent no data until it was added.
-- **Not yet tested.** Linux. A machine with no Node.js installed at all. Delivery
-  as a macOS configuration profile through Jamf (the script route above is the
-  tested one). Whether the managed `env` reaches hook processes. Whether Claude Code installs
+- **Tested.** On the same Mac, which had Node.js only through nvm (a root-run
+  script cannot see that), `--install-node` verified and installed Node.js 22.23.5
+  system-wide and the run completed. That run was on Preflight 1.79.0, before the
+  script's current 1.81.0 minimum.
+- **Tested.** On Linux, in a `node:22-bookworm-slim` container against Preflight
+  1.81.0, the root-run script worked for root, with `--target-user`, with the
+  Claude Code CLI missing and installed (including only under `~/.local/bin`), on a
+  repeat run, with the tier first and last, and with Jamf-style arguments.
+  `--install-node` is macOS-only, so a Linux machine without Node.js 22 or later
+  is told to install it with its package manager.
+- **Not yet tested.** A Mac with no Node.js and no version manager. A second Mac,
+  and the script on macOS with Preflight 1.81.0 or later. Delivery as a macOS
+  configuration profile through Jamf (the script route above is the tested
+  one). Whether the managed `env` reaches hook processes. Whether Claude Code installs
   the plugin without a prompt on first launch, as opposed to an admin running
   `claude plugin install`. Whether changing `ref` moves a machine that already
   has the plugin to the new tag without `claude plugin marketplace update`.
