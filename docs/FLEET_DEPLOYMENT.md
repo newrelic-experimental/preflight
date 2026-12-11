@@ -294,12 +294,12 @@ Preflight reads one `config.json` per user, so a tier added this way is a defaul
   system-wide and the run completed. That run was on Preflight 1.79.0, before the
   script's current 1.81.0 minimum.
 - **Tested.** On Linux, in a `node:22-bookworm-slim` container against Preflight
-  1.81.0, the root-run script worked for root, with `--target-user`, with the
+  1.81.0, the root-run script worked for root, with `--user`, with the
   Claude Code CLI missing and installed (including only under `~/.local/bin`), on a
   repeat run, with the tier first and last, and with Jamf-style arguments.
-  `--install-node` is macOS-only, so a Linux machine without Node.js 22 or later
-  is told to install it with its package manager.
-- **Not yet tested.** A Mac with no Node.js and no version manager. A second Mac,
+  `--install-node` is macOS-only. On Linux, install Node.js 22 or later first.
+- **Not yet tested.** A Linux machine with no Node.js. A Mac with no Node.js and
+  no version manager. A second Mac,
   and the script on macOS with Preflight 1.81.0 or later. Delivery as a macOS
   configuration profile through Jamf (the script route above is the tested
   one). Whether the managed `env` reaches hook processes. Whether Claude Code installs
