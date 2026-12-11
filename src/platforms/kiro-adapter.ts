@@ -73,6 +73,8 @@ const KIRO_TOOL_MAP: Record<string, string> = {
   use_aws: 'Bash',
   aws: 'Bash',
   web_fetch: 'WebFetch', // OBSERVED
+  invoke_sub_agent: 'Agent', // OBSERVED on Kiro CLI 3.10.2, agent engine v3
+  subagent: 'Agent', // OBSERVED on Kiro CLI 3.10.2, agent engine v2
 };
 
 interface KiroToolCallEvent {

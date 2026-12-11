@@ -19,7 +19,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { SecretCommandSchema } from '../config.js';
 import { validateSsrfUrl } from '../security/index.js';
 import { stagingHost } from '../core/transport/http-client.js';
-import type { SessionStore } from '../storage/session-store.js';
+import type { LoadSessionsOptions, SessionStore } from '../storage/session-store.js';
 import { digestPlainText, formatSlackDigest } from '../digest/digest-formatter.js';
 import { sendSlackDigest } from '../digest/digest-sender.js';
 import type { WeeklySummaryGenerator, WeeklySummary } from '../storage/weekly-summary.js';
@@ -29,6 +29,7 @@ import type { CollaborationProfiler } from '../metrics/collaboration-profile.js'
 import type { ClaudeMdTracker } from '../metrics/claudemd-tracker.js';
 import { summarizeAgentTeams } from '../metrics/agent-team-cost.js';
 import { attributeSessionCosts } from '../metrics/cost-per-outcome.js';
+import { inWindowCost, loadSessionsActiveSince } from '../storage/session-window.js';
 import type { CostPerOutcomeAnalyzer } from '../metrics/cost-per-outcome.js';
 import type { TaskDetector } from '../metrics/task-detector.js';
 import type { RecommendationEngine } from '../metrics/recommendation-engine.js';
@@ -176,7 +177,7 @@ export const COST_PER_OUTCOME_TOOL = {
       since: {
         type: 'string',
         description:
-          'ISO date string to filter from (e.g., "2026-04-01"). Saved sessions are filtered by start date, not time of day.',
+          'ISO date string to filter from (e.g., "2026-04-01"). Sessions active at or after this time are included, each counted from that time on.',
       },
     },
   },
@@ -342,10 +343,9 @@ export function handleGetSessionHistory(
     };
   }
   const developer = typeof args.developer === 'string' ? args.developer.slice(0, 256) : undefined;
-  const sessions = sessionStore.loadAllSessions({
-    since,
-    developer,
-  });
+  // A session resumed after `since` is listed whole, though its file carries its start date.
+  const load = (o: LoadSessionsOptions) => sessionStore.loadAllSessions({ ...o, developer });
+  const sessions = loadSessionsActiveSince(load, since).map((w) => w.session);
 
   const limit = Math.max(1, Math.min(Math.floor(args.limit ?? 20), 500));
   const limited = sessions.slice(-limit);
@@ -653,7 +653,9 @@ export function handleGetCostPerOutcome(
         };
       }
     }
-    const attribution = attributeSessionCosts(sessionStore.loadAllSessions({ since }));
+    const attribution = attributeSessionCosts(
+      loadSessionsActiveSince((o) => sessionStore.loadAllSessions(o), since).map(inWindowCost),
+    );
     const roi = costPerOutcomeAnalyzer.estimateROI(attribution, 75); // default $75/hr
     return {
       content: [

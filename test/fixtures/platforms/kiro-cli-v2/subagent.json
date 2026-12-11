@@ -1,0 +1,81 @@
+{
+  "meta": {
+    "platform": "kiro-cli-v2",
+    "surface": "cli",
+    "toolVersion": "3.10.2",
+    "capturedOn": "2026-12-10",
+    "scenario": "subagent",
+    "description": "Delegate a directory listing to a subagent (Kiro agent engine v2)",
+    "hookLabelSource": "payload"
+  },
+  "hookEnvNames": ["KIRO_CLI_ACP_CLIENT_NAME", "KIRO_CLI_IS_CHILD_PROCESS", "KIRO_SESSION_ID"],
+  "events": [
+    {
+      "hook": "userPromptSubmit",
+      "payload": {
+        "hook_event_name": "userPromptSubmit",
+        "cwd": "/work/project",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt": "Use a subagent to list the files in this directory, then report what it found in one sentence."
+      }
+    },
+    {
+      "hook": "preToolUse",
+      "payload": {
+        "hook_event_name": "preToolUse",
+        "cwd": "/work/project",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "tool_name": "subagent",
+        "tool_tags": ["subagent", "@builtin"],
+        "tool_input": {
+          "__tool_use_purpose": "Listing files in the current directory",
+          "task": "List the files in the current directory",
+          "stages": [
+            {
+              "name": "list_files",
+              "role": "kiro_default",
+              "prompt_template": "List the files in the current working directory and report what you find."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "hook": "postToolUse",
+      "payload": {
+        "hook_event_name": "postToolUse",
+        "cwd": "/work/project",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "tool_name": "subagent",
+        "tool_tags": ["subagent", "@builtin"],
+        "tool_input": {
+          "__tool_use_purpose": "Listing files in the current directory",
+          "task": "List the files in the current directory",
+          "stages": [
+            {
+              "name": "list_files",
+              "role": "kiro_default",
+              "prompt_template": "List the files in the current working directory and report what you find."
+            }
+          ]
+        },
+        "tool_response": {
+          "items": [
+            {
+              "Text": "Pipeline completed: 1 stages finished.\n\n## list_files\n\nThe current working directory (/work/project) contains two items:\n\n1. **notes.txt** — a regular file (11 bytes), last modified Jan 15 08:00.\n2. **.kiro/** — a hidden directory, last modified Jan 15 08:00. It contains at least one subdirectory (depth 3, 96 bytes)."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "hook": "stop",
+      "payload": {
+        "hook_event_name": "stop",
+        "cwd": "/work/project",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "assistant_response": "The directory contains two items: a file called `notes.txt` and a hidden `.kiro/` directory."
+      }
+    }
+  ]
+}

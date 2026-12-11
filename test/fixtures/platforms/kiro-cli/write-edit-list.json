@@ -1,0 +1,139 @@
+{
+  "meta": {
+    "platform": "kiro-cli",
+    "surface": "cli",
+    "toolVersion": "3.10.2",
+    "capturedOn": "2026-12-10",
+    "scenario": "write-edit-list",
+    "description": "Create a file, edit it by replacing a word, then list the directory (Kiro agent engine v3)",
+    "hookLabelSource": "payload"
+  },
+  "hookEnvNames": [
+    "KIRO_CHAT_LOG_FILE",
+    "KIRO_CONTENT_COLLECTION_ENABLED",
+    "KIRO_CUSTOM_USER_AGENT",
+    "KIRO_REMOTE_SESSIONS_ENDPOINT",
+    "KIRO_SESSION_ID",
+    "KIRO_TELEMETRY_IS_ENTERPRISE",
+    "KIRO_TELEMETRY_IS_INTERNAL_AMAZON"
+  ],
+  "events": [
+    {
+      "hook": "UserPromptSubmit",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "UserPromptSubmit",
+        "cwd": "/work/project",
+        "prompt": "Create a file named greeting.txt containing 'hello world'. Then edit it, replacing 'world' with 'preflight'. Then list the files in this directory. One sentence report."
+      }
+    },
+    {
+      "hook": "SessionStart",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "SessionStart",
+        "cwd": "/work/project"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "PreToolUse",
+        "cwd": "/work/project",
+        "tool_name": "fs_write",
+        "tool_input": {
+          "path": "/work/project/greeting.txt",
+          "text": "hello world"
+        }
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "PostToolUse",
+        "cwd": "/work/project",
+        "tool_name": "fs_write",
+        "tool_input": {
+          "path": "/work/project/greeting.txt",
+          "text": "hello world"
+        },
+        "tool_response": "Created the /work/project/greeting.txt file."
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "PreToolUse",
+        "cwd": "/work/project",
+        "tool_name": "str_replace",
+        "tool_input": {
+          "path": "/work/project/greeting.txt",
+          "oldStr": "world",
+          "newStr": "preflight",
+          "replace_all": false
+        }
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "PostToolUse",
+        "cwd": "/work/project",
+        "tool_name": "str_replace",
+        "tool_input": {
+          "path": "/work/project/greeting.txt",
+          "oldStr": "world",
+          "newStr": "preflight",
+          "replace_all": false
+        },
+        "tool_response": "Replaced text in /work/project/greeting.txt"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "PreToolUse",
+        "cwd": "/work/project",
+        "tool_name": "execute_bash",
+        "tool_input": {
+          "command": "ls /work/project/",
+          "description": "List files in workspace",
+          "cwd": null,
+          "start_in_background": null,
+          "timeout": null
+        }
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "PostToolUse",
+        "cwd": "/work/project",
+        "tool_name": "execute_bash",
+        "tool_input": {
+          "command": "ls /work/project/",
+          "description": "List files in workspace",
+          "cwd": null,
+          "start_in_background": null,
+          "timeout": null
+        },
+        "tool_response": "Output:\ngreeting.txt\nnotes.txt\n\n\nExit Code: 0"
+      }
+    },
+    {
+      "hook": "Stop",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "Stop",
+        "cwd": "/work/project",
+        "running_jobs": []
+      }
+    }
+  ]
+}
