@@ -177,6 +177,31 @@ export function liveOwningEnginePid(storagePath: string, sessionId: string): num
   }
 }
 
+/**
+ * The session whose `active-<sessionId>.pid` heartbeat names `pid`, or null
+ * when none does. Reads every heartbeat in the store, one per engine.
+ */
+export function sessionHeldByPid(storagePath: string, pid: number): string | null {
+  let names: string[];
+  try {
+    names = readdirSync(storagePath);
+  } catch {
+    return null;
+  }
+  for (const name of names) {
+    if (!name.startsWith('active-') || !name.endsWith('.pid')) continue;
+    const sessionId = name.slice('active-'.length, -'.pid'.length);
+    if (!SESSION_ID_RE.test(sessionId)) continue;
+    try {
+      const raw = readFileSync(resolve(storagePath, name), 'utf-8').trim();
+      if (Number.parseInt(raw, 10) === pid) return sessionId;
+    } catch {
+      // Removed between the listing and the read: not held.
+    }
+  }
+  return null;
+}
+
 export class LocalStore {
   private readonly storagePath: string;
   private readonly bufferPath: string;
