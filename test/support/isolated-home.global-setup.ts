@@ -2,7 +2,11 @@ import { mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, parse } from 'node:path';
 // globalSetup loads without moduleNameMapper, so './x.js' would not resolve.
-import { INHERITED_SETTINGS_PATTERN, KEPT_CREDENTIALS } from './inherited-settings';
+import {
+  GIT_REPO_LOCAL_VARS,
+  INHERITED_SETTINGS_PATTERN,
+  KEPT_CREDENTIALS,
+} from './inherited-settings';
 
 export const ISOLATED_HOME_ENV = 'PREFLIGHT_TEST_ISOLATED_HOME';
 
@@ -23,7 +27,8 @@ export function isolateEnv(env: Env, home: string): Saved {
     if (!(key in saved)) saved[key] = env[key];
   };
   for (const key of Object.keys(env)) {
-    if (INHERITED_SETTINGS_PATTERN.test(key) && !KEPT_CREDENTIALS.has(key)) {
+    const inherited = INHERITED_SETTINGS_PATTERN.test(key) && !KEPT_CREDENTIALS.has(key);
+    if (inherited || GIT_REPO_LOCAL_VARS.has(key)) {
       remember(key);
       delete env[key];
     }
