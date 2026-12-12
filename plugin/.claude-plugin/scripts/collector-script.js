@@ -2241,6 +2241,30 @@ function getWindsurfToolInfo(data) {
   return data.tool_info !== null && typeof data.tool_info === "object" ? data.tool_info : {};
 }
 var stderrSinkInstalled = false;
+function normalizeCopilotCliPayload(data, isCopilotEngine) {
+  if (data.hook_event_name !== void 0 || data.agent_action_name !== void 0) return data;
+  const raw = data;
+  const hasTool = typeof raw.toolName === "string";
+  if (!hasTool && !(isCopilotEngine && typeof raw.sessionId === "string")) return data;
+  let hook;
+  if (hasTool) {
+    hook = "error" in raw ? "PostToolUseFailure" : "toolResult" in raw ? "PostToolUse" : "PreToolUse";
+  } else if ("prompt" in raw) hook = "UserPromptSubmit";
+  else if ("source" in raw) hook = "SessionStart";
+  else if ("reason" in raw) hook = "SessionEnd";
+  if (hook === void 0) return data;
+  return {
+    ...data,
+    hook_event_name: hook,
+    session_id: raw.sessionId,
+    ...hasTool && {
+      tool_name: raw.toolName,
+      tool_input: raw.toolArgs,
+      tool_result: raw.toolResult,
+      tool_use_id: raw.toolCallId
+    }
+  };
+}
 var POST_ONLY_EVENTS = /* @__PURE__ */ new Set(["beforereadfile", "afterfileedit"]);
 function processHook(raw, cliEvent) {
   let data;
@@ -2249,6 +2273,10 @@ function processHook(raw, cliEvent) {
   } catch {
     return;
   }
+  data = normalizeCopilotCliPayload(
+    data,
+    ENGINE_ENV_KEYS.some((key) => canonicalPlatformName(process.env[key]) === "copilot")
+  );
   const sessionId = data.session_id ?? data.conversation_id ?? data.trajectory_id ?? data.conversationId;
   if (typeof data.session_id === "string" && data.session_id.length > 0) {
     const writer = breadcrumbWriter(process.env, data.session_id);

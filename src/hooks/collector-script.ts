@@ -969,6 +969,41 @@ function getWindsurfToolInfo(data: HookInput): Record<string, unknown> {
 
 let stderrSinkInstalled = false;
 
+/**
+ * GitHub Copilot CLI sends a different payload from a hooks file in the
+ * repository (`.github/hooks/`) than from one in `~/.copilot/hooks/`: camelCase
+ * fields and no event name. Rewrites it onto the fields the shared pipeline
+ * reads and returns the event it infers from which fields are present. Returns
+ * `data` unchanged when the payload names its event or is not this shape.
+ * Session events carry no tool field, so they are read only when the engine
+ * stamp is `copilot`.
+ */
+function normalizeCopilotCliPayload(data: HookInput, isCopilotEngine: boolean): HookInput {
+  if (data.hook_event_name !== undefined || data.agent_action_name !== undefined) return data;
+  const raw = data as Record<string, unknown>;
+  const hasTool = typeof raw.toolName === 'string';
+  if (!hasTool && !(isCopilotEngine && typeof raw.sessionId === 'string')) return data;
+  let hook: string | undefined;
+  if (hasTool) {
+    hook =
+      'error' in raw ? 'PostToolUseFailure' : 'toolResult' in raw ? 'PostToolUse' : 'PreToolUse';
+  } else if ('prompt' in raw) hook = 'UserPromptSubmit';
+  else if ('source' in raw) hook = 'SessionStart';
+  else if ('reason' in raw) hook = 'SessionEnd';
+  if (hook === undefined) return data;
+  return {
+    ...data,
+    hook_event_name: hook,
+    session_id: raw.sessionId as string,
+    ...(hasTool && {
+      tool_name: raw.toolName as string,
+      tool_input: raw.toolArgs,
+      tool_result: raw.toolResult,
+      tool_use_id: raw.toolCallId as string | undefined,
+    }),
+  };
+}
+
 // Cursor fires no pre for these, so their post has no minted id to take.
 const POST_ONLY_EVENTS: ReadonlySet<string> = new Set(['beforereadfile', 'afterfileedit']);
 
@@ -985,6 +1020,10 @@ function processHook(raw: string, cliEvent?: string): void {
   } catch {
     return; // Malformed JSON — skip silently
   }
+  data = normalizeCopilotCliPayload(
+    data,
+    ENGINE_ENV_KEYS.some((key) => canonicalPlatformName(process.env[key]) === 'copilot'),
+  );
 
   // Cursor (https://cursor.com/docs/agent/hooks) never sends session_id —
   // conversation_id is its closest analog (one per chat, like a Claude Code
