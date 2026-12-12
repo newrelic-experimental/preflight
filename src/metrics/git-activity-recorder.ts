@@ -205,6 +205,13 @@ export class GitActivityRecorder {
     });
   }
 
+  /** Replaces what a counted call recorded with what its final outcome records. */
+  amendToolCall(record: ToolCallRecord): void {
+    const ofCall = this.makeRecordId(record, '');
+    this.store.remove((activity) => activity.recordId.startsWith(ofCall));
+    this.recordToolCall(record);
+  }
+
   private ingestActivity(activity: GitActivityRecord): void {
     this.store.ingest(activity);
   }

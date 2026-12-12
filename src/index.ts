@@ -2525,6 +2525,8 @@ async function main(): Promise<void> {
       turnTracker.amendToolCall(record);
       decisionTracker.amendToolCall(record);
       capturedAlertSnapshotCollector?.amendToolCall(record);
+      gitEfficiencyTracker.amendToolCall(record);
+      gitWorkspaceReporter.amendToolCall(record);
       const index = toolCallBuffer.findIndex((r) => r.id === record.id);
       if (index >= 0) {
         const amended = amendRecord(toolCallBuffer[index]!, record);
