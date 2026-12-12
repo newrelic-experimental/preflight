@@ -323,7 +323,7 @@ describe('createSkillIdentityResolver', () => {
     expect(resolve('missing', undefined)).toBeUndefined();
   });
 
-  it.each(['copilot', 'copilot-sdk', 'copilot-app', 'Copilot'])(
+  it.each(['copilot', 'copilot-sdk', 'copilot-app', 'Copilot', 'kiro', 'Kiro'])(
     'returns nothing for a %s run even when a same-named Claude skill exists',
     (platform) => {
       writeSkill(home, 'polish', 'hello');
@@ -333,18 +333,15 @@ describe('createSkillIdentityResolver', () => {
     },
   );
 
-  it.each([undefined, 'claude-code', 'kiro'])(
-    'still resolves the identity for platform %s',
-    (platform) => {
-      writeSkill(home, 'polish', 'hello');
-      const resolve = createSkillIdentityResolver({ isHighSecurity: () => false, homeDir: home });
+  it.each([undefined, 'claude-code'])('still resolves the identity for platform %s', (platform) => {
+    writeSkill(home, 'polish', 'hello');
+    const resolve = createSkillIdentityResolver({ isHighSecurity: () => false, homeDir: home });
 
-      expect(resolve('polish', undefined, platform)).toStrictEqual({
-        origin: 'user',
-        hash: HELLO_HASH,
-      });
-    },
-  );
+    expect(resolve('polish', undefined, platform)).toStrictEqual({
+      origin: 'user',
+      hash: HELLO_HASH,
+    });
+  });
 });
 
 describe('skillIdentityBlocked', () => {

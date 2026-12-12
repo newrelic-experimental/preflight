@@ -945,6 +945,14 @@ describe('SkillActivationTracker open context cwd', () => {
     expect(opened[0]!.ctx.platform).toBe('copilot');
   });
 
+  it.each(['kiro', 'Kiro'])('opens no run from a %s slash prompt', (platform) => {
+    const { tracker, opened } = makeTrackerWithOpenLog();
+
+    expect(tracker.recordPrompt('s1', 'capture-steer', 1000, '/work/app', platform)).toBeNull();
+    expect(opened).toEqual([]);
+    expect(tracker.openRun('s1')).toBeNull();
+  });
+
   it('leaves platform out of a slash run context when the prompt carried none', () => {
     const { tracker, opened } = makeTrackerWithOpenLog();
     tracker.recordPrompt('s1', 'polish', 1000);

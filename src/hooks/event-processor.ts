@@ -47,7 +47,11 @@ import type {
 import { DedupRingRegistry } from './dedup-ring.js';
 import { clampToken, MODEL_RE, reportKey } from './self-report.js';
 import { isMintedToolUseId } from './minted-tool-use-ids.js';
-import { parseToolSpecificFields } from './tool-parsers.js';
+import {
+  KIRO_CONTEXT_LOADER_TOOL,
+  parseToolSpecificFields,
+  skillCallName,
+} from './tool-parsers.js';
 
 const logger = createLogger('event-processor');
 
@@ -874,18 +878,22 @@ export class HookEventProcessor {
 
     if (preEvent) {
       // Matched pair
-      const toolFields = parseToolSpecificFields(
-        preEvent.tool,
-        preEvent.toolInput ?? event.toolInput,
-        event.toolOutput,
-      );
+      // Kiro's loader fires both pre-hooks before either post-hook and sends no
+      // call id, so pairing is by order. The post carries the same input as the
+      // response it is paired with, so its name is the one that stays right
+      // when the posts arrive in the other order.
+      const input =
+        preEvent.tool === KIRO_CONTEXT_LOADER_TOOL
+          ? (event.toolInput ?? preEvent.toolInput)
+          : (preEvent.toolInput ?? event.toolInput);
+      const toolFields = parseToolSpecificFields(preEvent.tool, input, event.toolOutput);
       const wallClockMs = Math.max(0, event.timestamp - preEvent.timestamp);
       const hasNativeDuration =
         typeof event.nativeDurationMs === 'number' && Number.isFinite(event.nativeDurationMs);
       const record: ToolCallRecord = {
         id: counted?.recordId ?? randomUUID(),
         sessionId: preEvent.sessionId ?? event.sessionId ?? null,
-        toolName: preEvent.tool,
+        toolName: skillCallName(preEvent.tool, toolFields),
         toolUseId: counted?.recordToolUseId ?? preEvent.toolUseId ?? key,
         timestamp: preEvent.timestamp,
         durationMs: hasNativeDuration ? (event.nativeDurationMs as number) : wallClockMs,
@@ -918,7 +926,7 @@ export class HookEventProcessor {
       const record: ToolCallRecord = {
         id: randomUUID(),
         sessionId: event.sessionId ?? null,
-        toolName: event.tool,
+        toolName: skillCallName(event.tool, toolFields),
         toolUseId: event.toolUseId ?? key,
         timestamp: event.timestamp - (nativeDurationMs ?? 0),
         durationMs: nativeDurationMs,
