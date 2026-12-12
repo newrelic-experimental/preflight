@@ -5,7 +5,6 @@ import {
   loadPlatformFixture,
 } from '../../test/fixtures/platforms/platform-fixture.js';
 import { CopilotAdapter } from './copilot-adapter.js';
-import { CopilotSdkAdapter } from './copilot-sdk-adapter.js';
 import { KiroAdapter } from './kiro-adapter.js';
 import type { PlatformAdapter } from './types.js';
 
@@ -39,8 +38,8 @@ const EXPECTED_RECORDED_NAME: Record<string, Record<string, string>> = {
     Glob: 'Glob',
     Agent: 'Agent',
   },
-  // The collector does not read this shape yet. These are the names its
-  // adapter must map once it does.
+  // The repository-level file sends Copilot CLI's own names, which the
+  // adapter maps.
   'copilot-cli': {
     view: 'Read',
     bash: 'Bash',
@@ -76,12 +75,11 @@ const UNMAPPED_ON_PURPOSE: Record<string, Record<string, string>> = {
 /**
  * The adapter the collector's platform stamp resolves for each recording. The
  * Copilot installer stamps `copilot`, so the user-level recordings go through
- * `CopilotAdapter`. The repository-level shape is checked against
- * `CopilotSdkAdapter`, the adapter documented for the Copilot CLI's raw names.
+ * `CopilotAdapter`, and so do the repository-level ones.
  */
 function adapterFor(platform: string): PlatformAdapter {
   if (platform.startsWith('kiro')) return new KiroAdapter();
-  return platform === 'copilot-cli-pascal' ? new CopilotAdapter() : new CopilotSdkAdapter();
+  return new CopilotAdapter();
 }
 
 /** What the event processor records: the adapter's name, or the platform's own when the adapter has none. */

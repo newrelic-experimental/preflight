@@ -2107,6 +2107,8 @@ function extractInputMeta(toolName, input) {
     // /setup, /env-vars) — same command/description/timeout/run_in_background
     // input shape as Bash.
     case "Bash":
+    case "bash":
+    // Copilot CLI repository-level hooks send the raw name
     case "PowerShell":
       if (typeof obj.command === "string") Object.assign(meta, bashCommandInput(obj.command));
       if (typeof obj.description === "string") meta.description = redact(obj.description);
@@ -2120,10 +2122,12 @@ function extractInputMeta(toolName, input) {
       if (typeof obj.output_mode === "string") meta.output_mode = obj.output_mode;
       break;
     case "Glob":
+    case "glob":
       if (typeof obj.pattern === "string") meta.pattern = obj.pattern;
       if (typeof obj.path === "string") meta.path = obj.path;
       break;
     case "Agent":
+    case "task":
       if (typeof obj.description === "string") meta.description = obj.description;
       if (typeof obj.subagent_type === "string") meta.subagent_type = obj.subagent_type;
       if (typeof obj.prompt === "string") meta.promptLength = obj.prompt.length;
@@ -2252,6 +2256,30 @@ function getWindsurfToolInfo(data) {
   return data.tool_info !== null && typeof data.tool_info === "object" ? data.tool_info : {};
 }
 var stderrSinkInstalled = false;
+function normalizeCopilotCliPayload(data, isCopilotEngine) {
+  if (data.hook_event_name !== void 0 || data.agent_action_name !== void 0) return data;
+  const raw = data;
+  const hasTool = typeof raw.toolName === "string";
+  if (!hasTool && !(isCopilotEngine && typeof raw.sessionId === "string")) return data;
+  let hook;
+  if (hasTool) {
+    hook = "error" in raw ? "PostToolUseFailure" : "toolResult" in raw ? "PostToolUse" : "PreToolUse";
+  } else if ("prompt" in raw) hook = "UserPromptSubmit";
+  else if ("source" in raw) hook = "SessionStart";
+  else if ("reason" in raw) hook = "SessionEnd";
+  if (hook === void 0) return data;
+  return {
+    ...data,
+    hook_event_name: hook,
+    session_id: raw.sessionId,
+    ...hasTool && {
+      tool_name: raw.toolName,
+      tool_input: raw.toolArgs,
+      tool_result: raw.toolResult,
+      tool_use_id: raw.toolCallId
+    }
+  };
+}
 var POST_ONLY_EVENTS = /* @__PURE__ */ new Set(["beforereadfile", "afterfileedit"]);
 function processHook(raw, cliEvent) {
   let data;
@@ -2260,6 +2288,10 @@ function processHook(raw, cliEvent) {
   } catch {
     return;
   }
+  data = normalizeCopilotCliPayload(
+    data,
+    ENGINE_ENV_KEYS.some((key) => canonicalPlatformName(process.env[key]) === "copilot")
+  );
   const sessionId = data.session_id ?? data.conversation_id ?? data.trajectory_id ?? data.conversationId;
   if (typeof data.session_id === "string" && data.session_id.length > 0) {
     const writer = breadcrumbWriter(process.env, data.session_id);
