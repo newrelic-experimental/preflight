@@ -28,11 +28,54 @@ describe('findLeaks', () => {
     expect(findLeaks(JSON.stringify({ path }), HOME)).toContain('a user home path');
   });
 
+  it.each([
+    ['/tmp/pf-capture/chome/session-state/x/events.jsonl'],
+    ['/private/tmp/pf-capture/proj'],
+    ['/var/folders/ab/cd/T/session'],
+  ])('finds a temporary directory path %s', (path) => {
+    expect(findLeaks(JSON.stringify({ path }), HOME)).toContain('a temporary directory path');
+  });
+
+  it('does not take a path that merely contains "tmp" for a temp directory', () => {
+    expect(findLeaks('/work/project/tmp/out.txt and /work/scratch/tmpfile', HOME)).toEqual([]);
+  });
+
   it('finds an email address', () => {
     expect(findLeaks('git config user.email a@b.com', HOME)).toContain('an email address');
   });
 
   it('reads a stray percent sign as text instead of throwing', () => {
     expect(findLeaks('100% done in /work/project', HOME)).toEqual([]);
+  });
+});
+
+describe('findLeaks capture-time values', () => {
+  it('finds an ISO time that is not the fixed fixture time, in any key or string', () => {
+    const text = JSON.stringify({
+      meta: { at: '2026-12-11T02:44:38.831Z' },
+      note: 'ran 2026-12-10T15:15:00Z',
+    });
+    expect(findLeaks(text, HOME)).toContain('a capture-time timestamp');
+  });
+
+  it('accepts the fixed fixture time', () => {
+    expect(findLeaks('2027-01-15T08:00:00.100Z', HOME)).toEqual([]);
+  });
+
+  it.each([['Dec 11 01:44'], ['Dec 11 at 01:45'], ['Dec  9  2025'], ['Sep 3 12:00']])(
+    'finds the file date %s',
+    (date) => {
+      expect(findLeaks(`-rw-r--r-- 1 501 0 15 ${date} greeting.txt`, HOME)).toContain(
+        'a capture-time file date',
+      );
+    },
+  );
+
+  it('accepts the fixed file date', () => {
+    expect(findLeaks('-rw-r--r-- 1 user 0 15 Jan 15 08:00 greeting.txt', HOME)).toEqual([]);
+  });
+
+  it.each([['User id: 501'], ['uid=501(someone)']])('finds the user id in %s', (text) => {
+    expect(findLeaks(text, HOME)).toContain('a user id');
   });
 });
