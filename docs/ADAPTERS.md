@@ -299,6 +299,8 @@ Each `MCP_CLIENT === '<name>'` or `NEW_RELIC_AI_PLATFORM === '<name>'` check bel
 
 **Remaining gap:** `bash_calls_by_category` is still empty on Kiro. It needs the command string, which lives in `tool_input.command` on `execute_bash` (engine v3) and on `shell` (engine v2) — both shapes are now recorded from Kiro CLI, but the collector has no case that reads them yet. `bash_commands_run` is unaffected (it keys on the mapped name alone). The same applies to `read_files`, `list_directory`, `grep_search` and any write/delete tool: they map correctly for counting, but contribute no structured metadata until their input shapes are observed.
 
+**Subagent calls.** The collector keeps agent metadata for both subagent tools. Engine v3 `invoke_sub_agent` records `name`, the length of `prompt` as `promptLength`, and `explanation` as `description`; engine v2 `subagent` records the length of `task` as `promptLength` and `__tool_use_purpose` as `description`, with no `name` because v2 sends none. Neither engine sends a `description`, so the statement of purpose stands in for it (redacted like a shell description). The prompt and task text, `contextFiles` and `stages` are not kept. The output side records nothing: Kiro answers with a plain string (v3) or `{items: [{Text}]}` (v2), neither of which carries the completed, interrupted or result fields the Claude Code branch reads.
+
 **Setup:**
 
 1. Open your Kiro MCP config (`~/.kiro/settings/mcp.json` user-level, or `.kiro/settings/mcp.json` workspace-level), add to `mcpServers`:
