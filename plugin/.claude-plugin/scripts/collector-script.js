@@ -2107,6 +2107,8 @@ function extractInputMeta(toolName, input) {
     // /setup, /env-vars) — same command/description/timeout/run_in_background
     // input shape as Bash.
     case "Bash":
+    case "bash":
+    // Copilot CLI repository-level hooks send the raw name
     case "PowerShell":
       if (typeof obj.command === "string") Object.assign(meta, bashCommandInput(obj.command));
       if (typeof obj.description === "string") meta.description = redact(obj.description);
@@ -2120,10 +2122,12 @@ function extractInputMeta(toolName, input) {
       if (typeof obj.output_mode === "string") meta.output_mode = obj.output_mode;
       break;
     case "Glob":
+    case "glob":
       if (typeof obj.pattern === "string") meta.pattern = obj.pattern;
       if (typeof obj.path === "string") meta.path = obj.path;
       break;
     case "Agent":
+    case "task":
       if (typeof obj.description === "string") meta.description = obj.description;
       if (typeof obj.subagent_type === "string") meta.subagent_type = obj.subagent_type;
       if (typeof obj.prompt === "string") meta.promptLength = obj.prompt.length;

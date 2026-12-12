@@ -199,4 +199,34 @@ describe('collector reading a camelCase payload', () => {
     processHook(JSON.stringify({ sessionId: 's-1', prompt: 'hello' }));
     expect(existsSync(bufferPath)).toBe(false);
   });
+
+  it.each([
+    [{ prompt: '/review this' }, 'user_prompt_submit', { slashCommand: 'review' }],
+    [{ source: 'new' }, 'session_start', { source: 'new' }],
+  ])('reads %j as a session event when the engine is Copilot', (fields, mode, extra) => {
+    process.env.NEW_RELIC_AI_PLATFORM = 'copilot';
+    processHook(JSON.stringify({ sessionId: 's-1', cwd: '/w', ...fields }));
+    const lines = readFileSync(bufferPath, 'utf8').split('\n').filter(Boolean);
+    expect(lines).toHaveLength(1);
+    expect(JSON.parse(lines[0]!)).toMatchObject({ mode, sessionId: 's-1', ...extra });
+  });
+
+  it('records the input and output a repository-level call carries', () => {
+    const fixture = loadPlatformFixture('copilot-cli', 'read-shell-failed-read');
+    const lines = replay(fixture, 'copilot');
+    const shellId = 'toolu_fixture-call-0002';
+    const pre = toolLines(lines, 'pre').find((l) => l.toolUseId === shellId)!;
+    const post = toolLines(lines, 'post').find((l) => l.toolUseId === shellId)!;
+    expect(pre.inputSize).toBeGreaterThan(0);
+    expect(pre.toolInput).toMatchObject({ bashDestructive: false, bashNetwork: false });
+    expect(post.outputSize).toBeGreaterThan(0);
+  });
+
+  it('records the pattern of a glob', () => {
+    const glob = toolLines(
+      replay(loadPlatformFixture('copilot-cli', 'write-edit-list'), 'copilot'),
+      'pre',
+    ).find((l) => l.tool === 'glob')!;
+    expect(glob.toolInput).toMatchObject({ pattern: '*' });
+  });
 });
