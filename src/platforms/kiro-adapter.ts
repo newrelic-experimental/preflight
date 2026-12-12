@@ -32,6 +32,10 @@ import { canonicalPlatformName } from './platform-names.js';
  * a file verb would inflate file metrics with activity that never touched a
  * file. They fall through to 'Unknown' with the original name preserved in
  * telemetry, which is the intended behavior for unrecognized tools.
+ *
+ * `disclose_context` (Kiro CLI 3.10.2, captured live) is unmapped for the same
+ * reason: it loads auto-included steering files as well as skills. The event
+ * processor records it as `Skill` only once the response confirms a skill.
  */
 const KIRO_TOOL_MAP: Record<string, string> = {
   fsRead: 'Read',

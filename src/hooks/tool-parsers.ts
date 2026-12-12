@@ -293,8 +293,31 @@ export function parseToolSpecificFields(
       if (typeof prNumber === 'string' && /^\d{1,9}$/.test(prNumber)) fields.mcpPrNumber = prNumber;
     }
 
+    // Kiro's `disclose_context` also loads steering files, so the collector
+    // marks a skill load from the response and the name counts only then.
+    if (toolName === KIRO_CONTEXT_LOADER_TOOL && input !== null && typeof input === 'object') {
+      const { skill } = input as Record<string, unknown>;
+      const { skillLoaded } =
+        output !== null && typeof output === 'object' ? (output as Record<string, unknown>) : {};
+      if (skillLoaded === true && typeof skill === 'string' && skill !== '') {
+        fields.skillName = skill;
+      }
+    }
+
     return fields;
   } catch {
     return {};
   }
+}
+
+/**
+ * Kiro CLI's context loader: it loads a skill and an auto-included steering
+ * file alike, so it is recorded as a `Skill` call only once a skill load is
+ * confirmed (see `skillCallName`).
+ */
+export const KIRO_CONTEXT_LOADER_TOOL = 'disclose_context';
+
+/** The tool name a record carries: Kiro's confirmed skill loads are `Skill` calls. */
+export function skillCallName(tool: string, fields: ToolFields): string {
+  return tool === KIRO_CONTEXT_LOADER_TOOL && fields.skillName !== undefined ? 'Skill' : tool;
 }
