@@ -2,7 +2,7 @@
   "mcpServers": {
     "newrelic-preflight": {
       "command": "npx",
-      "args": ["-y", "@newrelic/preflight@1.81.0", "--stdio"]
+      "args": ["-y", "@newrelic/preflight@1.82.0", "--stdio"]
     }
   }
 }
