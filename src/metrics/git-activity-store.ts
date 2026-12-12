@@ -63,6 +63,16 @@ export class ActivityStore<T extends KeyedRecord> {
     bucket.push(record);
   }
 
+  /** Deletes every record `isGone` picks, so its ids can be ingested again. */
+  remove(isGone: (record: T) => boolean): void {
+    for (const [key, bucket] of this.buckets) {
+      const kept = bucket.filter((record) => !isGone(record));
+      if (kept.length === bucket.length) continue;
+      this.buckets.set(key, kept);
+      this.dedup.set(key, new Set(kept.map((record) => record.recordId)));
+    }
+  }
+
   /**
    * Every stored record whose timestamp falls in [since, until), across the
    * given keys (or every known key if `keys` is omitted/empty), returned

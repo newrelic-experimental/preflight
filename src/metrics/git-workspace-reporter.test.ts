@@ -98,6 +98,27 @@ describe('GitWorkspaceReporter', () => {
     expect(report.rows[0].metrics.commitCount).toBe(1);
   });
 
+  it('reports an amended call with its final outcome, however often the amend arrives', () => {
+    const repoDir = join(tmpDir, 'repo-amend');
+    execSync(`mkdir -p "${repoDir}"`);
+    initGitRepo(repoDir);
+    const one = makeRecord({ id: 'c1', toolUseId: 'tu-1', command: 'git commit -m "one"' });
+    const push = makeRecord({ id: 'p', toolUseId: 'tu-2', command: 'git push', timestamp: 2000 });
+    const two = makeRecord({ id: 'c2', toolUseId: 'tu-3', command: 'git commit -m "two"' });
+
+    const reporter = new GitWorkspaceReporter();
+    reporter.recordToolCall({ ...one, cwd: repoDir });
+    reporter.recordToolCall({ ...push, cwd: repoDir, success: false, errorType: 'timeout' });
+    reporter.recordToolCall({ ...two, cwd: repoDir, timestamp: 3000 });
+    for (let i = 0; i < 2; i++) {
+      reporter.amendToolCall({ ...one, cwd: repoDir, success: false });
+      reporter.amendToolCall({ ...push, cwd: repoDir, success: true });
+    }
+
+    const { metrics } = reporter.report({ scope: { kind: 'all' }, since: 0, until: 10_000 });
+    expect([metrics.commitCount, metrics.pushCount, metrics.totalGitCommands]).toEqual([1, 1, 3]);
+  });
+
   it("report() caps velocityMetrics.longestGapMs at the window's own `until`, not real now", () => {
     const repoDir = join(tmpDir, 'repo-past-window');
     execSync(`mkdir -p "${repoDir}"`);
