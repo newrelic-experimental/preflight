@@ -239,6 +239,12 @@ describe('classifyBash', () => {
       expect(r.leading).toBe('curl');
     });
 
+    it('strips a sudo flag value that another flag follows', () => {
+      const r = classifyBash('sudo -u root -E npm test');
+      expect(r.category).toBe('test-runner');
+      expect(r.leading).toBe('npm');
+    });
+
     it('strips repeated sudo', () => {
       const r = classifyBash('sudo sudo ls');
       expect(r.category).toBe('fs-op');
@@ -626,6 +632,17 @@ describe('classifyBash', () => {
       for (const cmd of ['{' + ','.repeat(131_072), deepEvals, 'x=1;'.repeat(40_000)]) {
         const start = performance.now();
         expect(classifyBash(cmd).isDestructive).toBe(false);
+        expect(performance.now() - start).toBeLessThan(2000);
+      }
+    });
+
+    it('strips long runs of leading assignments and sudo prefixes in linear time', () => {
+      for (const [cmd, leading] of [
+        ['x=1 '.repeat(300_000), ''],
+        ['sudo -n '.repeat(200_000) + 'ls', 'ls'],
+      ] as const) {
+        const start = performance.now();
+        expect(classifyBash(cmd).leading).toBe(leading);
         expect(performance.now() - start).toBeLessThan(2000);
       }
     });

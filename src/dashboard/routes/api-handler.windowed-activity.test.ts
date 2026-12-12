@@ -180,6 +180,13 @@ describe('windowed dashboard views and resumed sessions', () => {
     expect(result.attributionRate).toBeCloseTo(0.5 / 3, 10);
   });
 
+  it('cost per outcome counts only the in-window part of a resumed session', async () => {
+    const result = await get(store, '/api/cost-per-outcome?days=7');
+    // The fresh session, and $1 of $4 of the resumed one.
+    expect(result.totalTasks).toBe(1.25);
+    expect(result.totalCost).toBeCloseTo(3, 10);
+  });
+
   it('rounds counts once, after summing every session’s share', async () => {
     const [started, resumed] = [noonDaysAgo(20), noonDaysAgo(2)];
     const breakdown = {

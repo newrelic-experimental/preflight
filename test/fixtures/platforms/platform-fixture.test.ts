@@ -12,8 +12,8 @@ import {
 } from './platform-fixture.js';
 import {
   CALL_PLACEHOLDER_PATTERN,
-  FIXTURE_EPOCH_MS,
-  FIXTURE_TIMESTAMP_STEP_MS,
+  fixtureTimestamp,
+  fixtureTimestampIso,
   SESSION_PLACEHOLDER_PATTERN,
 } from './sanitize-capture.js';
 
@@ -65,11 +65,14 @@ describe.each(listPlatformFixtures())('corpus fixture %s/%s', (platform, scenari
     }
   });
 
-  it('keeps one session id across every event', () => {
-    const ids = new Set(
-      fixture.events.map((e) => (e.payload.session_id ?? e.payload.sessionId) as string),
-    );
-    expect(ids.size).toBe(1);
+  // A subagent can run in a session of its own, so a capture holds one session
+  // id or several. The ids are numbered from 1 in the order they first appear.
+  it('numbers its session ids consecutively from the first event', () => {
+    const ids = [
+      ...new Set(fixture.events.map((e) => String(e.payload.session_id ?? e.payload.sessionId))),
+    ];
+    expect(ids[0]).toMatch(/00000000-0000-4000-8000-000000000001$/);
+    ids.forEach((id, i) => expect(id).toMatch(new RegExp(`${String(i + 1).padStart(12, '0')}$`)));
   });
 
   // The capture script writes these placeholders. A fixture edited by hand, or
@@ -77,12 +80,16 @@ describe.each(listPlatformFixtures())('corpus fixture %s/%s', (platform, scenari
   it('holds only the placeholder ids and timestamps the capture script writes', () => {
     fixture.events.forEach((event, index) => {
       const { payload } = event;
-      expect(String(payload.session_id ?? payload.sessionId)).toMatch(SESSION_PLACEHOLDER_PATTERN);
+      for (const key of ['session_id', 'sessionId', 'agent_id', 'parent_agent_id']) {
+        if (key in payload) expect(String(payload[key])).toMatch(SESSION_PLACEHOLDER_PATTERN);
+      }
       for (const key of ['tool_use_id', 'toolCallId']) {
         if (key in payload) expect(String(payload[key])).toMatch(CALL_PLACEHOLDER_PATTERN);
       }
-      if ('timestamp' in payload) {
-        expect(payload.timestamp).toBe(FIXTURE_EPOCH_MS + index * FIXTURE_TIMESTAMP_STEP_MS);
+      if (typeof payload.timestamp === 'number') {
+        expect(payload.timestamp).toBe(fixtureTimestamp(index));
+      } else if (typeof payload.timestamp === 'string') {
+        expect(payload.timestamp).toBe(fixtureTimestampIso(index));
       }
     });
   });

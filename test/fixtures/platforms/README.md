@@ -4,19 +4,29 @@ Real hook payloads captured from each platform's own hook runner, sanitized, and
 
 `<platform>/<scenario>.json` holds `meta` (tool version, surface, capture date), `hookEnvNames` (names only) and the ordered `events`, each a `{hook, payload}`. Load one with `loadPlatformFixture()` from `platform-fixture.ts`. `hookStdin(event)` returns the exact text a hook runner pipes to `preflight-collector`.
 
-| Fixture                              | Tool                | Captured   |
-| ------------------------------------ | ------------------- | ---------- |
-| `kiro-cli/read-shell-failed-read`    | Kiro CLI 3.8.1      | 2026-12-10 |
-| `copilot-cli/read-shell-failed-read` | Copilot CLI 1.0.118 | 2026-12-10 |
-| `kiro-cli/skill-and-steering-load`   | Kiro CLI 3.10.2     | 2026-12-11 |
-| `kiro-cli/skill-slash-command`       | Kiro CLI 3.10.2     | 2026-12-11 |
+Kiro CLI runs one of two agent engines, and their hook payloads differ, so they are filed apart: `kiro-cli` holds engine v3 (`PascalCase` events) and `kiro-cli-v2` holds engine v2 (`camelCase` events). Headless, `--trust-all-tools` selects v3 and `--agent-engine v2` selects v2.
 
-The first two run one prompt that reads a file, appends a line with a shell command, then reads a file that does not exist. The two skill fixtures use the V3 engine (`--v3`), which is the only one that fired hooks, with hooks from a workspace `.kiro/hooks/*.json` file.
+Copilot CLI sends one of two payload shapes depending on where its hooks file lives, so those are filed apart too: `copilot-cli-pascal` is a user-level hooks file (`$COPILOT_HOME/hooks/`) with `PascalCase` event names, which is what `preflight install --copilot` writes by default, and `copilot-cli` is a repository-level file (`.github/hooks/`).
+
+| Scenario                                         | `kiro-cli` (v3) | `kiro-cli-v2` | `copilot-cli-pascal` | `copilot-cli` |
+| ------------------------------------------------ | --------------- | ------------- | -------------------- | ------------- |
+| `read-shell-failed-read` (read, shell, missing)  | 3.8.1           |               | 1.0.124              | 1.0.118       |
+| `read-shell` (read, shell)                       |                 | 3.10.2        |                      |               |
+| `write-edit-list` (create, edit, list)           | 3.10.2          | 3.10.2        | 1.0.124              | 1.0.124       |
+| `mcp-tool` (local stdio MCP server)              | 3.10.2          | 3.10.2        | 1.0.124              | 1.0.124       |
+| `subagent` (delegated directory listing)         | 3.10.2          | 3.10.2        | 1.0.124              | 1.0.124       |
+| `denied` (shell command refused by a deny rule)  |                 |               | 1.0.124              | 1.0.124       |
+| `skill-and-steering-load` (steering, then skill) | 3.10.2          |               |                      |               |
+| `skill-slash-command` (skill run with `/<name>`) | 3.10.2          |               |                      |               |
+
+Every capture is dated 2026-12-10 except the two skill scenarios, which are dated 2026-12-11. The tools update themselves, so each capture run checked the tool version before and after and the file records the version it ran on. Kiro v2 would not attempt the missing-file read, so it has no failed-read fixture. Kiro ran an untrusted shell command without refusing it in headless mode, so Kiro has no denied fixture. The two skill scenarios were recorded on engine v3 only, from a workspace `.kiro/hooks/*.json` file; engine v2 was not recorded loading a skill.
 
 ## What the captures show
 
-- **Kiro CLI** sends the same `session_id`/`hook_event_name`/`tool_name`/`tool_input`/`tool_response` shape as Kiro IDE, with `PascalCase` event names and no `tool_use_id`. A failed read arrives as an ordinary `PostToolUse` whose `tool_response` is the error text, so Kiro has no failure hook. The hook process sees `KIRO_SESSION_ID`. `execute_bash` carries `{command, description, cwd, run_in_background, timeout}`.
-- **Copilot CLI** sends `camelCase` fields (`sessionId`, `toolCallId`, `toolName`, `toolArgs`, then `toolResult` or `error`) and its payload does not name its own event. The `hook` label in these files is inferred from which fields are present (`hookLabelSource: inferred-from-payload-shape`). A failed call arrives as `postToolUseFailure` with an `error` string. Parallel tool calls fire their pre-hooks before any post-hook.
+- **Kiro CLI v3** sends the same `session_id`/`hook_event_name`/`tool_name`/`tool_input`/`tool_response` shape as Kiro IDE, with `PascalCase` event names and no `tool_use_id`. A failed read arrives as an ordinary `PostToolUse` whose `tool_response` is the error text, so Kiro has no failure hook. The hook process sees `KIRO_SESSION_ID`. `execute_bash` carries `run_in_background` on 3.8.1, but on 3.10.2 the main agent sends `start_in_background` while a subagent still sends `run_in_background`, so one release sends both names. MCP tools are named `mcp_<server>_<tool>`, and a `tool_load` meta call comes first. A subagent call (`invoke_sub_agent`) nests its own `SessionStart` and `UserPromptSubmit` events under the parent session id.
+- **Kiro CLI v2** names events in `camelCase` (`preToolUse`) and adds `tool_tags`. Tools are `read` (with an `operations` array), `write`, `shell` and `subagent`, each `tool_input` holds a `__tool_use_purpose` field, and `tool_response` is `{items: [...]}`. MCP tools are named `@<server>/<tool>`.
+- **Copilot CLI with a user-level hooks file** (`copilot-cli-pascal`) sends the Claude-shaped envelope: `hook_event_name`, `session_id`, `tool_use_id`, `tool_name` already canonical (`Read`, `Bash`, `Write`, `Edit`, `Glob`, `Agent`), `tool_input`, and `tool_result` or `error`. MCP tools keep their own name, `<server>-<tool>`. A subagent runs under its own `session_id` and adds `agent_id`, `agent_type` and `parent_agent_id`. `Stop` carries a `transcript_path`. A call a deny rule refuses fires `PreToolUse` and never a post event.
+- **Copilot CLI with a repository-level hooks file** (`copilot-cli`) sent `camelCase` fields, whatever the casing of the event names in the file. A `PascalCase` repository-level file was also tried on 1.0.124 and sent the same `camelCase` payload. The payload has `camelCase` fields (`sessionId`, `toolCallId`, `toolName`, `toolArgs`, then `toolResult` or `error`) and its payload does not name its own event. The `hook` label in these files is inferred from which fields are present (`hookLabelSource: inferred-from-payload-shape`). A failed call arrives as `postToolUseFailure` with an `error` string. A call a deny rule refuses fires `preToolUse` and never a post event. MCP tools are named `<server>-<tool>`, and a subagent is the `task` tool. Parallel tool calls fire their pre-hooks before any post-hook.
 - `COPILOT_ALLOW_ALL` in the Copilot env list came from the capture run, not from Copilot. Copilot skips repository hooks in a folder it does not trust, and that variable trusts the folder for one run.
 
 ## Recording a new fixture
@@ -35,7 +45,7 @@ The first two run one prompt that reads a file, appends a line with a shell comm
    );
    ```
 
-2. Register it as the hook command in a scratch project, outside this repo, so your real config stays untouched. For Kiro CLI that is a `.kiro/agents/<name>.json` with `hooks` for `agentSpawn`, `userPromptSubmit`, `preToolUse`, `postToolUse` and `stop`, run with `kiro-cli chat --no-interactive --trust-all-tools --agent <name> "<prompt>"`. For Copilot CLI it is `.github/hooks/<name>.json` with `{"version":1,"hooks":{"preToolUse":[{"type":"command","bash":"<recorder>"}], ...}}`, run with `COPILOT_ALLOW_ALL=true copilot -p "<prompt>"`.
+2. Register it as the hook command in a scratch project, outside this repo, so your real config stays untouched. For Kiro CLI that is a `.kiro/agents/<name>.json` with `hooks` for `agentSpawn`, `userPromptSubmit`, `preToolUse`, `postToolUse` and `stop`, run with `kiro-cli chat --no-interactive --trust-all-tools --agent <name> "<prompt>"`. For the user-level Copilot CLI shape, set `COPILOT_HOME` to a scratch directory (auth survives) and put the hooks file in its `hooks/` directory, with `PascalCase` event names and `"type": "command"` entries. For the repository-level shape it is `.github/hooks/<name>.json` with `{"version":1,"hooks":{"preToolUse":[{"type":"command","bash":"<recorder>"}], ...}}`, run with `COPILOT_ALLOW_ALL=true copilot -p "<prompt>"`.
 3. Build the fixture:
 
    ```bash
