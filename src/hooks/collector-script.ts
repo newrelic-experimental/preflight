@@ -835,6 +835,14 @@ function extractInputMeta(toolName: string, input: unknown): Record<string, unkn
       if (typeof obj.skill === 'string') meta.skill = obj.skill.slice(0, 128);
       if (typeof obj.args === 'string') meta.argsLength = obj.args.length;
       break;
+    // Kiro CLI 3.10.2 (V3 engine) loads a skill, and an auto-included steering
+    // file, through `disclose_context` with `tool_input: {"name": "<name>"}`
+    // (hook payloads captured live; https://kiro.dev/docs/skills/). The name
+    // alone cannot tell the two apart, so it is kept as `skill` here and only
+    // becomes a skill name when the response confirms a skill load.
+    case 'disclose_context':
+      if (typeof obj.name === 'string') meta.skill = obj.name.slice(0, 128);
+      break;
   }
 
   return Object.keys(meta).length > 0 ? meta : undefined;
@@ -885,6 +893,12 @@ function extractOutputMeta(
   output: unknown,
   input?: unknown,
 ): Record<string, unknown> | undefined {
+  // Kiro answers a skill load with a plain string that begins `Skill
+  // directory: <path>`; a steering load's string has no such line. Only that
+  // yes/no leaves here, never the text, which is the skill's body.
+  if (toolName === 'disclose_context' && typeof output === 'string') {
+    return output.startsWith('Skill directory: ') ? { skillLoaded: true } : undefined;
+  }
   if (output === null || output === undefined || typeof output !== 'object') return undefined;
   const obj = output as Record<string, unknown>;
 
