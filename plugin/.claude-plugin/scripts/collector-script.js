@@ -2106,8 +2106,15 @@ function extractInputMeta(toolName, input) {
     // auto-enabled without Git Bash (code.claude.com/docs/en/tools-reference,
     // /setup, /env-vars) — same command/description/timeout/run_in_background
     // input shape as Bash.
+    //
+    // Kiro's shell tools send the same `command` string: `execute_bash` on
+    // engine v3 and `shell` on engine v2 (recorded in test/fixtures/platforms/
+    // kiro-cli and kiro-cli-v2). Only `command` is read; the background-run
+    // field is named differently across Kiro versions, so it is not depended on.
     case "Bash":
     case "PowerShell":
+    case "execute_bash":
+    case "shell":
       if (typeof obj.command === "string") Object.assign(meta, bashCommandInput(obj.command));
       if (typeof obj.description === "string") meta.description = redact(obj.description);
       if (typeof obj.timeout === "number") meta.timeout = obj.timeout;

@@ -297,7 +297,9 @@ Each `MCP_CLIENT === '<name>'` or `NEW_RELIC_AI_PLATFORM === '<name>'` check bel
 
 `collector-script.ts` has explicit `read_file` and `str_replace` cases for this, which is what makes `unique_files_read` / `unique_files_modified` non-zero on Kiro. They are separate cases rather than a generic `path` → `file_path` promotion because Grep/Glob also send `path`, where it means a search root — promoting that would misreport searches as file access on every platform. Also note Kiro's `path` is **sometimes workspace-relative and sometimes absolute** — both forms were observed in the same session (`cloudformation/export-env.sh` from `str_replace`, a full `/Users/...` path from `read_file`). Don't assume either; anything comparing paths across calls has to normalize first, or the same file counts twice.
 
-**Remaining gap:** `bash_calls_by_category` is still empty on Kiro. It needs the command string, which lives in `tool_input.command` on `execute_bash` (engine v3) and on `shell` (engine v2) — both shapes are now recorded from Kiro CLI, but the collector has no case that reads them yet. `bash_commands_run` is unaffected (it keys on the mapped name alone). The same applies to `read_files`, `list_directory`, `grep_search` and any write/delete tool: they map correctly for counting, but contribute no structured metadata until their input shapes are observed.
+**Shell commands:** the collector reads `tool_input.command` on `execute_bash` (engine v3) and `shell` (engine v2), so a Kiro shell call is classified as destructive or network-reaching and counted in `bash_calls_by_category` the way Claude Code's `Bash` is. Only `command` is read; the background-run field is `run_in_background` on some versions and `start_in_background` on others. Kiro's shell result does not carry an `exitCode` field, so no exit code is recorded.
+
+**Remaining gap:** `read_files`, `list_directory`, `grep_search` and any write/delete tool map correctly for counting, but contribute no structured metadata until their input shapes are observed.
 
 **Setup:**
 
