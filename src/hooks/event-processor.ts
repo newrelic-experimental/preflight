@@ -376,6 +376,8 @@ const LONG_RUNNING_TOOL_TTL_MS: ReadonlyMap<string, number> = new Map([
   ['Task', 30 * 60_000],
 ]);
 const FALLBACK_LATE_POST_WINDOW_MS = DEFAULT_ORPHAN_TIMEOUT_MS;
+const KIRO_PLATFORM_NAME = 'kiro';
+const SUBAGENT_TOOL = 'Agent';
 
 /**
  * Lifecycle of a pre event awaiting its completion. `awaiting_post` is the
@@ -440,6 +442,15 @@ export class HookEventProcessor {
   private readonly onUserPromptSubmit: ((event: BoundaryFrame) => void) | null;
   private readonly onStop: ((event: BoundaryFrame) => void) | null;
   private readonly platformAdapter: PlatformAdapter;
+  /**
+   * Kiro CLI engine v3 runs a subagent as a nested session under the parent's
+   * session id, so its `SessionStart` and `UserPromptSubmit` look like a new
+   * session and a new user prompt. Per session, the start time of each open
+   * subagent call (pre seen, post not yet); the nested boundary events that
+   * arrive while one is open are dropped. A call that never returns stops
+   * counting after the subagent TTL, and a `Stop` ends the turn.
+   */
+  private readonly openSubagentCalls = new Map<string, number[]>();
   /**
    * Set from a non-generic `platform` value carried on a pre/post event (see
    * `applyStampedPlatform`) — overrides `platformAdapter` once a hook-time
@@ -706,7 +717,9 @@ export class HookEventProcessor {
           this.handleSelfReportEvent(event);
         } else if (event.mode === 'pre') {
           this.handlePreEvent(event);
+          this.openSubagentCall(event);
         } else if (event.mode === 'post') {
+          this.closeSubagentCall(event);
           this.handlePostEvent(event);
         } else if (event.mode === 'permission_request') {
           this.handlePermissionRequestEvent(event);
@@ -721,14 +734,17 @@ export class HookEventProcessor {
         } else if (event.mode === 'api_failure') {
           this.handleApiFailureEvent(event);
         } else if (event.mode === 'session_start') {
+          if (this.isInsideSubagentCall(event)) continue;
           this.handleSessionStartEvent(event);
         } else if (event.mode === 'instructions_loaded') {
           this.handleInstructionsLoadedEvent(event);
         } else if (event.mode === 'model_switch') {
           this.handleModelSwitchEvent(event);
         } else if (event.mode === 'user_prompt_submit') {
+          if (this.isInsideSubagentCall(event)) continue;
           this.handleBoundaryEvent(event, this.onUserPromptSubmit, 'onUserPromptSubmit');
         } else if (event.mode === 'stop') {
+          if (event.sessionId !== undefined) this.openSubagentCalls.delete(event.sessionId);
           this.handleBoundaryEvent(event, this.onStop, 'onStop');
         }
       } catch (err) {
@@ -738,6 +754,42 @@ export class HookEventProcessor {
         });
       }
     }
+  }
+
+  private isKiroSubagentCall(event: PreHookEvent | PostHookEvent): boolean {
+    return (
+      event.tool === SUBAGENT_TOOL &&
+      event.sessionId !== undefined &&
+      this.adapterForSession(event.sessionId).platformName === KIRO_PLATFORM_NAME
+    );
+  }
+
+  private openSubagentCall(event: PreHookEvent): void {
+    if (!this.isKiroSubagentCall(event) || event.sessionId === undefined) return;
+    const open = this.openSubagentCalls.get(event.sessionId) ?? [];
+    open.push(event.timestamp);
+    this.openSubagentCalls.set(event.sessionId, open);
+  }
+
+  private closeSubagentCall(event: PostHookEvent): void {
+    if (!this.isKiroSubagentCall(event) || event.sessionId === undefined) return;
+    const open = this.openSubagentCalls.get(event.sessionId);
+    open?.shift();
+    if (open?.length === 0) this.openSubagentCalls.delete(event.sessionId);
+  }
+
+  /** True for a boundary event a Kiro subagent raised while its call was open. */
+  private isInsideSubagentCall(event: SessionStartHookEvent | UserPromptSubmitHookEvent): boolean {
+    if (event.sessionId === undefined) return false;
+    const open = this.openSubagentCalls.get(event.sessionId);
+    if (open === undefined) return false;
+    const live = open.filter(
+      (startedAt) =>
+        event.timestamp - startedAt < (LONG_RUNNING_TOOL_TTL_MS.get(SUBAGENT_TOOL) ?? 0),
+    );
+    if (live.length === 0) this.openSubagentCalls.delete(event.sessionId);
+    else this.openSubagentCalls.set(event.sessionId, live);
+    return live.length > 0;
   }
 
   /** Number of pre events awaiting a matching post. */
