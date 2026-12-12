@@ -6,8 +6,10 @@ import {
   isPeriodKind,
   isValidReportedAmountUsd,
   parseStoredReportedSpend,
+  resolveReportedSpend,
   type ReportedSpend,
 } from '../../lib/reported-spend.js';
+import { readReportedSpendFile } from '../../lib/reported-spend-file.js';
 import {
   digestWebhookUrlOverrideSource,
   digestWebhookUrlOverride,
@@ -3486,6 +3488,13 @@ export function createApiHandler(
 
     const diskAlerts = (disk.alerts ?? {}) as Record<string, unknown>;
     const diskPersonal = (diskAlerts['personal'] ?? {}) as Record<string, unknown>;
+    const reportedSpendFile =
+      typeof disk.reportedSpendFile === 'string' ? disk.reportedSpendFile : null;
+    const spendFile = reportedSpendFile
+      ? readReportedSpendFile(reportedSpendFile)
+      : { entries: [] };
+    const fileEntries = 'entries' in spendFile ? spendFile.entries : [];
+    const reportedSpendFileError = 'error' in spendFile ? spendFile.error : null;
 
     jsonOk(res, {
       // Editable fields: prefer disk, fall back to startup config
@@ -3501,7 +3510,12 @@ export function createApiHandler(
         'retainSessionsDays' in disk
           ? (disk.retainSessionsDays as number | null)
           : c.retainSessionsDays,
-      reportedSpend: parseStoredReportedSpend(disk.reportedSpend),
+      reportedSpend: resolveReportedSpend(
+        parseStoredReportedSpend(disk.reportedSpend),
+        fileEntries,
+      ),
+      reportedSpendFile,
+      reportedSpendFileError,
       digestWebhookUrl: fileWebhookUrl,
       // Where sends actually read the URL from. The value above is only the
       // file's; env or a command outranks it, and its value is never returned.
@@ -3652,6 +3666,9 @@ export function createApiHandler(
         existing.weeklyBudgetUsd = body.weeklyBudgetUsd;
         digestUrlOnly = false;
       }
+    }
+    if ('reportedSpendFile' in body) {
+      errors.push('reportedSpendFile can only be set in the config file');
     }
     if ('reportedSpend' in body) {
       const rs = body.reportedSpend as Record<string, unknown> | null;
