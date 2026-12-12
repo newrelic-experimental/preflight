@@ -164,6 +164,25 @@ Similarly, Preflight cannot detect the data-residency premium per-response the w
 
 An entry that breaks these rules fails config load, like any other invalid config field. The daily value shows on Today's daily budget tile, and both show in Settings. A daily value saved before today, or a weekly value saved before this week's Monday, in local time, is labeled stale. The reported value never feeds the estimate, `BudgetTracker` or budget alerts.
 
+**`reportedSpendFile`** is the absolute path of a JSON file that holds reported spend in the same shape, `asOf` included, so a script or export job can keep it current. It is config-file only too: `PATCH /api/settings` rejects it, so the dashboard API can never point the server at another file.
+
+```json
+{ "reportedSpendFile": "/srv/finance/preflight-spend.json" }
+```
+
+```json
+{
+  "reportedSpend": [
+    { "periodKind": "daily", "amountUsd": 412.5, "asOf": "2026-11-20T15:00:00.000Z" }
+  ]
+}
+```
+
+- The file is read on each `GET /api/settings`, so a rewrite shows the next time a dashboard page loads settings, such as on a reload or a move to another page.
+- The writer sets `asOf`, the time its figure is current as of. The server keeps it as written, so billing lag shows up as stale.
+- For each period, a file entry replaces the typed-in one, and Settings shows it read-only. Typed-in values for periods the file leaves out keep working.
+- A missing, unreadable or invalid file, or one over 64 KiB, is ignored as a whole. An entry that breaks the rules above makes the file invalid. `GET /api/settings` still returns 200, with the reason in `reportedSpendFileError`, and Settings shows it.
+
 ---
 
 ## allowHeadlessInstall

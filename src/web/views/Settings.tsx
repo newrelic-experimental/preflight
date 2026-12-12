@@ -14,7 +14,7 @@ import {
 import type { SettingsPatch } from '../api/client';
 import { EmptyState } from '../components/EmptyState';
 import { ReportedSpendField } from '../components/ReportedSpendField';
-import { findReportedSpend, type ReportedSpend } from '../../lib/reported-spend.js';
+import { findReportedSpend, type ResolvedReportedSpend } from '../../lib/reported-spend.js';
 import { UsageReportsPanel } from '../components/UsageReportsPanel';
 import { Button, Card, Eyebrow, SectionHeader } from '../components/ui';
 
@@ -31,7 +31,9 @@ interface SettingsData {
   readonly dailyBudgetUsd: number | null;
   readonly weeklyBudgetUsd: number | null;
   readonly retainSessionsDays: number | null;
-  readonly reportedSpend: readonly ReportedSpend[];
+  readonly reportedSpend: readonly ResolvedReportedSpend[];
+  readonly reportedSpendFile: string | null;
+  readonly reportedSpendFileError: string | null;
 }
 
 function ReadOnlyField({ label, value }: { label: string; value: string | null | undefined }) {
@@ -366,6 +368,12 @@ export function Settings(): JSX.Element {
             mutation.mutate({ reportedSpend: { periodKind: 'weekly', amountUsd } })
           }
         />
+        {data.reportedSpendFileError && (
+          <p role="alert" className="mt-2 text-xs text-accent-red">
+            Reported spend file {data.reportedSpendFile} {data.reportedSpendFileError}. Showing
+            typed-in values only.
+          </p>
+        )}
       </Card>
 
       <UsageReportsPanel />
