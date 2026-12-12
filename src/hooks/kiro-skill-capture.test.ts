@@ -114,6 +114,17 @@ describe('Kiro CLI skill loads (recorded payloads)', () => {
     expect(opened.map((s) => s.name)).toEqual(['capture-probe']);
   });
 
+  it('opens a run when the skill post arrives without its pre', () => {
+    const fixture = loadPlatformFixture('kiro-cli', 'skill-and-steering-load');
+    const { records, opened } = replay(fixture.events.filter((e) => e.hook === 'PostToolUse'));
+
+    expect(records.map((r) => [r.toolName, r.skillName])).toEqual([
+      ['disclose_context', undefined],
+      ['Skill', 'capture-probe'],
+    ]);
+    expect(opened.map((s) => [s.name, s.source])).toEqual([['capture-probe', 'tool']]);
+  });
+
   it('opens no run when the skill load is rejected', () => {
     const fixture = loadPlatformFixture('kiro-cli', 'skill-and-steering-load');
     const denied = fixture.events.map((event) =>
