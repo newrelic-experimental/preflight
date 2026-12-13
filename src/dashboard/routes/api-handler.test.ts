@@ -3482,7 +3482,7 @@ describe('api-handler GET /api/sessions/live', () => {
 });
 
 describe('api-handler GET /api/sessions/today/aggregate', () => {
-  const LATEST_FIXTURE_OFFSET_MS = 20_000;
+  const LATEST_FIXTURE_OFFSET_MS = 30_000;
   const MIDNIGHT_GUARD_MS = 1_000;
   beforeEach(
     async () => {
@@ -5304,7 +5304,13 @@ describe('api-handler GET /api/sessions/today/aggregate', () => {
     };
   };
 
-  const statusFor = async (sessions: unknown[]): Promise<SessionStatusPayload> => {
+  const statusFor = async (
+    sessions: { timeline: { timestamp: number }[] }[],
+  ): Promise<SessionStatusPayload> => {
+    const latest = Math.max(...sessions.flatMap((s) => s.timeline.map((e) => e.timestamp)));
+    if (latest > localStartOfDay() + LATEST_FIXTURE_OFFSET_MS) {
+      throw new Error('A fixture sits past LATEST_FIXTURE_OFFSET_MS: raise it.');
+    }
     const handler = createApiHandler({
       localStore: { peekAllBuffers: () => [] },
       sessionStore: {
@@ -9238,6 +9244,10 @@ describe('api-handler GET /api/model-usage', () => {
 });
 
 describe('api-handler GET /api/git-efficiency', () => {
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
   it('returns 503 when gitWorkspaceReporter is missing', async () => {
     const handler = createApiHandler({});
     const req = { method: 'GET', url: '/api/git-efficiency' } as IncomingMessage;
@@ -9550,7 +9560,6 @@ describe('api-handler GET /api/git-efficiency', () => {
     const handler = createApiHandler({ gitWorkspaceReporter: reporter });
     const { res, status, body } = fakeRes();
     await handler({ method: 'GET', url: '/api/git-efficiency' } as IncomingMessage, res);
-    jest.useRealTimers();
 
     expect(status()).toBe(200);
     const { prMetrics } = (JSON.parse(body()) as GitWorkspaceReportWithWindow).metrics;
