@@ -9519,8 +9519,12 @@ describe('api-handler GET /api/git-efficiency', () => {
   });
 
   it('lists in PR activity only the closes, reopens and merges that happened', async () => {
+    const now = new Date(2026, 9, 29, 12).getTime();
+    jest.useFakeTimers({
+      now,
+      doNotFake: ['setTimeout', 'setInterval', 'setImmediate', 'nextTick', 'queueMicrotask'],
+    });
     const reporter = new GitWorkspaceReporter();
-    const now = Date.now();
     const steps: [string, Partial<ToolCallRecord>][] = [
       ['gh pr close 5', { success: false }],
       ['gh pr merge 6', { success: false }],
@@ -9546,6 +9550,7 @@ describe('api-handler GET /api/git-efficiency', () => {
     const handler = createApiHandler({ gitWorkspaceReporter: reporter });
     const { res, status, body } = fakeRes();
     await handler({ method: 'GET', url: '/api/git-efficiency' } as IncomingMessage, res);
+    jest.useRealTimers();
 
     expect(status()).toBe(200);
     const { prMetrics } = (JSON.parse(body()) as GitWorkspaceReportWithWindow).metrics;
