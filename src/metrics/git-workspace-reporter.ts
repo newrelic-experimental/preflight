@@ -109,6 +109,10 @@ export class GitWorkspaceReporter {
     }
   }
 
+  amendToolCall(record: ToolCallRecord): void {
+    this.recorder.amendToolCall(record);
+  }
+
   /**
    * Ingest already-classified records directly (bypassing the
    * classify-from-ToolCallRecord path `recordToolCall` uses) — for replayed

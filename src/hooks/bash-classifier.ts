@@ -497,26 +497,28 @@ function tokenize(command: string): string[] {
 }
 
 function stripEnvTokens(tokens: string[]): void {
-  while (tokens.length > 0 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0] ?? '')) {
-    tokens.shift();
-  }
+  let i = 0;
+  while (i < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i] ?? '')) i++;
+  tokens.splice(0, i);
 }
 
 function stripSudoTokens(tokens: string[]): void {
-  while (tokens.length > 0 && tokens[0] === 'sudo') {
-    tokens.shift();
+  let i = 0;
+  while (i < tokens.length && tokens[i] === 'sudo') {
+    i++;
     // Consume sudo's own flags (which precede the wrapped command).
-    while (tokens.length > 0) {
-      const flag = tokens[0] ?? '';
+    while (i < tokens.length) {
+      const flag = tokens[i] ?? '';
       if (!flag.startsWith('-')) break;
-      tokens.shift();
-      const next = tokens[0];
+      i++;
+      const next = tokens[i];
       if (next === undefined || next.startsWith('-')) continue;
       if (SUDO_VALUE_SHORT_FLAG.test(flag) || SUDO_VALUE_LONG_FLAGS.has(flag)) {
-        tokens.shift();
+        i++;
       }
     }
   }
+  tokens.splice(0, i);
 }
 
 function firstSegment(command: string): string {

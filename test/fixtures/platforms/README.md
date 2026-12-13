@@ -8,16 +8,18 @@ Kiro CLI runs one of two agent engines, and their hook payloads differ, so they 
 
 Copilot CLI sends one of two payload shapes depending on where its hooks file lives, so those are filed apart too: `copilot-cli-pascal` is a user-level hooks file (`$COPILOT_HOME/hooks/`) with `PascalCase` event names, which is what `preflight install --copilot` writes by default, and `copilot-cli` is a repository-level file (`.github/hooks/`).
 
-| Scenario                                        | `kiro-cli` (v3) | `kiro-cli-v2` | `copilot-cli-pascal` | `copilot-cli` |
-| ----------------------------------------------- | --------------- | ------------- | -------------------- | ------------- |
-| `read-shell-failed-read` (read, shell, missing) | 3.8.1           |               | 1.0.124              | 1.0.118       |
-| `read-shell` (read, shell)                      |                 | 3.10.2        |                      |               |
-| `write-edit-list` (create, edit, list)          | 3.10.2          | 3.10.2        | 1.0.124              | 1.0.124       |
-| `mcp-tool` (local stdio MCP server)             | 3.10.2          | 3.10.2        | 1.0.124              | 1.0.124       |
-| `subagent` (delegated directory listing)        | 3.10.2          | 3.10.2        | 1.0.124              | 1.0.124       |
-| `denied` (shell command refused by a deny rule) |                 |               | 1.0.124              | 1.0.124       |
+| Scenario                                         | `kiro-cli` (v3) | `kiro-cli-v2` | `copilot-cli-pascal` | `copilot-cli` |
+| ------------------------------------------------ | --------------- | ------------- | -------------------- | ------------- |
+| `read-shell-failed-read` (read, shell, missing)  | 3.8.1           |               | 1.0.124              | 1.0.118       |
+| `read-shell` (read, shell)                       |                 | 3.10.2        |                      |               |
+| `write-edit-list` (create, edit, list)           | 3.10.2          | 3.10.2        | 1.0.124              | 1.0.124       |
+| `mcp-tool` (local stdio MCP server)              | 3.10.2          | 3.10.2        | 1.0.124              | 1.0.124       |
+| `subagent` (delegated directory listing)         | 3.10.2          | 3.10.2        | 1.0.124              | 1.0.124       |
+| `denied` (shell command refused by a deny rule)  |                 |               | 1.0.124              | 1.0.124       |
+| `skill-and-steering-load` (steering, then skill) | 3.10.2          |               |                      |               |
+| `skill-slash-command` (skill run with `/<name>`) | 3.10.2          |               |                      |               |
 
-Every capture is dated 2026-12-10. The tools update themselves, so each capture run checked the tool version before and after and the file records the version it ran on. Kiro v2 would not attempt the missing-file read, so it has no failed-read fixture. Kiro ran an untrusted shell command without refusing it in headless mode, so Kiro has no denied fixture.
+Every capture is dated 2026-12-10 except the two skill scenarios, which are dated 2026-12-11. The tools update themselves, so each capture run checked the tool version before and after and the file records the version it ran on. Kiro v2 would not attempt the missing-file read, so it has no failed-read fixture. Kiro ran an untrusted shell command without refusing it in headless mode, so Kiro has no denied fixture. The two skill scenarios were recorded on engine v3 only, from a workspace `.kiro/hooks/*.json` file; engine v2 was not recorded loading a skill.
 
 ## What the captures show
 

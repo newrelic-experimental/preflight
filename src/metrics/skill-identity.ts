@@ -212,8 +212,11 @@ export function createSkillIdentityResolver(options: {
     if (options.isHighSecurity()) return undefined;
     // The lookup follows Claude Code's skill directories. GitHub Copilot loads
     // skills from its own (`.github/skills`, `~/.copilot/skills`, ...), so a
-    // same-named Claude skill would give its run the wrong hash.
-    if (platform !== undefined && canonicalPlatformName(platform)?.startsWith('copilot')) {
+    // same-named Claude skill would give its run the wrong hash. Kiro loads
+    // from `.kiro/skills` and `~/.kiro/skills` (kiro.dev/docs/skills/), so the
+    // same applies to it.
+    const canonical = canonicalPlatformName(platform);
+    if (canonical !== undefined && (canonical.startsWith('copilot') || canonical === 'kiro')) {
       return undefined;
     }
     const identity = resolveSkillIdentity(name, {

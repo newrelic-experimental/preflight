@@ -1449,24 +1449,26 @@ function tokenize(command) {
   return command.split(/\s+/).filter((t) => t.length > 0);
 }
 function stripEnvTokens(tokens) {
-  while (tokens.length > 0 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0] ?? "")) {
-    tokens.shift();
-  }
+  let i = 0;
+  while (i < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i] ?? "")) i++;
+  tokens.splice(0, i);
 }
 function stripSudoTokens(tokens) {
-  while (tokens.length > 0 && tokens[0] === "sudo") {
-    tokens.shift();
-    while (tokens.length > 0) {
-      const flag = tokens[0] ?? "";
+  let i = 0;
+  while (i < tokens.length && tokens[i] === "sudo") {
+    i++;
+    while (i < tokens.length) {
+      const flag = tokens[i] ?? "";
       if (!flag.startsWith("-")) break;
-      tokens.shift();
-      const next = tokens[0];
+      i++;
+      const next = tokens[i];
       if (next === void 0 || next.startsWith("-")) continue;
       if (SUDO_VALUE_SHORT_FLAG.test(flag) || SUDO_VALUE_LONG_FLAGS.has(flag)) {
-        tokens.shift();
+        i++;
       }
     }
   }
+  tokens.splice(0, i);
 }
 function firstSegment(command) {
   const idx = command.search(SEGMENT_SPLIT_RE);
@@ -2147,6 +2149,14 @@ function extractInputMeta(toolName, input) {
       if (typeof obj.skill === "string") meta.skill = obj.skill.slice(0, 128);
       if (typeof obj.args === "string") meta.argsLength = obj.args.length;
       break;
+    // Kiro CLI 3.10.2 (V3 engine) loads a skill, and an auto-included steering
+    // file, through `disclose_context` with `tool_input: {"name": "<name>"}`
+    // (hook payloads captured live; https://kiro.dev/docs/skills/). The name
+    // alone cannot tell the two apart, so it is kept as `skill` here and only
+    // becomes a skill name when the response confirms a skill load.
+    case "disclose_context":
+      if (typeof obj.name === "string") meta.skill = obj.name.slice(0, 128);
+      break;
   }
   return Object.keys(meta).length > 0 ? meta : void 0;
 }
@@ -2173,6 +2183,9 @@ function findCreatedPr(output) {
   return prs.size === 1 ? [...prs.values()][0] : void 0;
 }
 function extractOutputMeta(toolName, output, input) {
+  if (toolName === "disclose_context" && typeof output === "string") {
+    return output.startsWith("Skill directory: ") ? { skillLoaded: true } : void 0;
+  }
   if (output === null || output === void 0 || typeof output !== "object") return void 0;
   const obj = output;
   if (mcpPrToolAction(toolName) === "create") {
