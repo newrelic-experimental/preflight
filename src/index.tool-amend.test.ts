@@ -432,6 +432,7 @@ describe('git efficiency after counted git calls are amended', () => {
     mkdirSync(join(root, 'job'), { recursive: true });
     mkdirSync(repo);
     execFileSync('git', ['-C', repo, 'init', '-q', '-b', 'main']);
+    expect(existsSync(join(repo, '.git'))).toBe(true);
     writeFileSync(
       join(root, 'job', 'state.json'),
       JSON.stringify({ linkScanPath: join(home, '.claude', 'projects', '-r', `${sid}.jsonl`) }),
