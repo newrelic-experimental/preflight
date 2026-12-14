@@ -327,6 +327,14 @@ export type PlatformTarget = 'native' | 'wsl-windows-cc' | 'wsl-linux-cc';
 // Preflight never interprets, since the command runs without a shell.
 export const SecretCommandSchema = z.array(z.string().min(1)).min(1);
 
+export const ReportedSpendEntrySchema = z.object({
+  periodKind: z.string().refine(isPeriodKind, "must be 'daily' or 'weekly'"),
+  amountUsd: z
+    .number()
+    .refine(isValidReportedAmountUsd, `must be from 0 to ${MAX_REPORTED_SPEND_USD}`),
+  asOf: z.string().refine((v) => !Number.isNaN(Date.parse(v)), 'must be a timestamp'),
+});
+
 export const ConfigFileSchema = z
   .object({
     configVersion: z.number().int().optional(),
@@ -374,17 +382,8 @@ export const ConfigFileSchema = z
     digestWebhookUrl: z.string().nullable().optional(),
     retainSessionsDays: z.number().nullable().optional(),
     retentionPolicy: z.string().optional(),
-    reportedSpend: z
-      .array(
-        z.object({
-          periodKind: z.string().refine(isPeriodKind, "must be 'daily' or 'weekly'"),
-          amountUsd: z
-            .number()
-            .refine(isValidReportedAmountUsd, `must be from 0 to ${MAX_REPORTED_SPEND_USD}`),
-          asOf: z.string().refine((v) => !Number.isNaN(Date.parse(v)), 'must be a timestamp'),
-        }),
-      )
-      .optional(),
+    reportedSpend: z.array(ReportedSpendEntrySchema).optional(),
+    reportedSpendFile: z.string().nullable().optional(),
     // Legacy flat OTLP fields — deprecated in favor of the nested `otlp`
     // object below, but still accepted for backward compatibility (using
     // one logs a deprecation warning; see pickOtlpValue() in loadMcpConfig).

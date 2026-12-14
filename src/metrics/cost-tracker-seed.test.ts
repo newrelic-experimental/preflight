@@ -84,6 +84,16 @@ function makeSummary(overrides?: Partial<FullSessionSummary>): FullSessionSummar
 }
 
 describe('buildCostTrackerSeed', () => {
+  beforeEach(() => {
+    jest.useFakeTimers({
+      now: new Date(2026, 9, 29, 12, 0, 0).getTime(),
+      doNotFake: ['setTimeout', 'setInterval', 'setImmediate', 'nextTick', 'queueMicrotask'],
+    });
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
   it('maps every FullSessionSummary field onto the seed correctly, entirely-today session', () => {
     const summary = makeSummary();
     const seed = buildCostTrackerSeed(summary);
