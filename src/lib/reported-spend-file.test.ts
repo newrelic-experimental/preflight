@@ -32,6 +32,29 @@ describe('readReportedSpendFile', () => {
     expect(readReportedSpendFile(file)).toEqual({ error: 'was not found' });
   });
 
+  it('rejects a relative path even when it resolves to a valid file', () => {
+    fs.writeFileSync(file, JSON.stringify({ reportedSpend: [] }));
+
+    expect(readReportedSpendFile(path.relative(process.cwd(), file))).toEqual({
+      error: 'must be an absolute path',
+    });
+  });
+
+  it('reads a file that starts with a UTF-8 BOM', () => {
+    const reportedSpend = [
+      { periodKind: 'daily', amountUsd: 412.5, asOf: '2026-11-20T15:00:00.000Z' },
+    ];
+    fs.writeFileSync(
+      file,
+      Buffer.concat([
+        Buffer.from([0xef, 0xbb, 0xbf]),
+        Buffer.from(JSON.stringify({ reportedSpend })),
+      ]),
+    );
+
+    expect(readReportedSpendFile(file)).toEqual({ entries: reportedSpend });
+  });
+
   it('reports a file that is not JSON', () => {
     fs.writeFileSync(file, '{"reportedSpend": [');
 

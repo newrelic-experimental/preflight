@@ -181,7 +181,8 @@ An entry that breaks these rules fails config load, like any other invalid confi
 - The file is read on each `GET /api/settings`, so a rewrite shows the next time a dashboard page loads settings, such as on a reload or a move to another page.
 - The writer sets `asOf`, the time its figure is current as of. The server keeps it as written, so billing lag shows up as stale.
 - For each period, a file entry replaces the typed-in one, and Settings shows it read-only. Typed-in values for periods the file leaves out keep working.
-- A missing, unreadable or invalid file, or one over 64 KiB, is ignored as a whole. An entry that breaks the rules above makes the file invalid. `GET /api/settings` still returns 200, with the reason in `reportedSpendFileError`, and Settings shows it.
+- A leading UTF-8 byte order mark, which Windows PowerShell 5 writes, is skipped.
+- A relative path, a missing, unreadable or invalid file, or a file over 64 KiB is ignored as a whole. A relative path is never resolved against the server's working directory; it reports `must be an absolute path`. An entry that breaks the rules above makes the file invalid. `GET /api/settings` still returns 200, with the reason in `reportedSpendFileError`, and Settings shows it.
 
 ---
 

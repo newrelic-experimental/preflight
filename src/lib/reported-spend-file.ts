@@ -1,4 +1,5 @@
 import { closeSync, fstatSync, openSync, readFileSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
 import { z } from 'zod';
 
 import { ReportedSpendEntrySchema } from '../config.js';
@@ -12,6 +13,7 @@ export type ReportedSpendFileRead =
   { readonly entries: readonly ReportedSpend[] } | { readonly error: string };
 
 export function readReportedSpendFile(path: string): ReportedSpendFileRead {
+  if (!isAbsolute(path)) return { error: 'must be an absolute path' };
   let text: string;
   let fd: number | undefined;
   try {
@@ -30,7 +32,7 @@ export function readReportedSpendFile(path: string): ReportedSpendFileRead {
   }
   let json: unknown;
   try {
-    json = JSON.parse(text);
+    json = JSON.parse(text.replace(/^\uFEFF/, ''));
   } catch {
     return { error: 'is not valid JSON' };
   }
