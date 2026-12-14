@@ -77,3 +77,14 @@ When it reports real drift, record a new fixture as below and update the adapter
    The script swaps paths, session ids, tool-call ids and timestamps for fixed values, runs `redactSecrets()` over every string, and fails if a home path or email address is still there. Read the output before committing it. Redaction is pattern-based, and a prompt or file the model read could hold anything.
 
 `platform-fixture.test.ts` checks every committed fixture for leaked paths, leaked addresses, anything `redactSecrets()` would still change, a single session id, and a detector-only env list.
+
+## Live hook smoke test
+
+The corpus proves what each tool sends. To prove the built collector turns it into a session, run, with Kiro CLI and Copilot CLI installed and logged in:
+
+```bash
+npm run build:server
+npm run smoke:platforms
+```
+
+It starts a local Preflight under a throwaway `HOME` and storage directory with no New Relic key, runs one real turn per tool that creates, edits and lists a file with the built collector as the hook command, and checks the persisted session: the platform stamp, the three calls, the written file recorded as modified, and no harvest or ingest log lines. The tools themselves run under your real `HOME` so their logins work, and only the hook commands see the throwaway one. Pass `--only kiro` or `--only copilot` for one tool, and `--port` if 7795 is taken. It exits 1 if any check fails.
