@@ -209,6 +209,25 @@ describe('SkillActivationTracker', () => {
     expect(stamp?.name).toBe('eslint');
   });
 
+  it('evicts the least recently recorded session, and reads do not count as a use', () => {
+    const t = new SkillActivationTracker();
+    t.recordPrompt('kept', 'lint', 1000);
+    t.recordPrompt('read-only', 'deploy', 1000);
+    for (let i = 0; i < 48; i++) t.recordToolCall(makeRecord({ sessionId: `other-${i}` }));
+    t.recordToolCall(makeRecord({ sessionId: 'kept', toolUseId: 'u2' }));
+    t.openRun('read-only');
+    t.hasAgent('read-only', 'a1');
+    t.runAt('read-only', 1000);
+    t.getMetrics('read-only');
+
+    t.recordToolCall(makeRecord({ sessionId: 'new' }));
+
+    expect(t.openRun('kept')?.name).toBe('lint');
+    expect(t.openRun('read-only')).toBeNull();
+    expect(t.runAt('read-only', 1000)).toBeNull();
+    expect(t.getMetrics().openRuns.map((run) => run.name)).toEqual(['lint']);
+  });
+
   it('returns an evicted prompted session to gap mode when it reappears', () => {
     const t = new SkillActivationTracker();
     t.recordPrompt('s1', null);
@@ -230,6 +249,18 @@ describe('SkillActivationTracker', () => {
     const stamp = t.recordToolCall(
       makeRecord({ toolUseId: 'u2', timestamp: 1000 + DEFAULT_IDLE_TIMEOUT_MS * 2 }),
     );
+
+    expect(stamp?.name).toBe('lint');
+  });
+
+  it('keeps a prompted run for a call that starts after a long wait', () => {
+    const t = new SkillActivationTracker();
+    t.recordToolCall(makeRecord({ timestamp: 1000 }));
+    t.recordPrompt('s1', 'lint', 2000);
+    const later = 2000 + DEFAULT_IDLE_TIMEOUT_MS * 2;
+    t.recordToolStart('s1', 'u2', later);
+
+    const stamp = t.recordToolCall(makeRecord({ toolUseId: 'u2', timestamp: later }));
 
     expect(stamp?.name).toBe('lint');
   });
