@@ -1097,6 +1097,21 @@ describe('TurnCostAttributor', () => {
       expect(attributor.getMetrics().costBySkill.loop.attributedCallCount).toBe(0);
     });
 
+    it('a run that never makes a tool call gets a zeroed costBySkill row', () => {
+      const attributor = new TurnCostAttributor();
+
+      attributor.recordSkillRun('sess-001', { name: 'loop', source: 'slash', runId: 'run-1' });
+
+      expect(attributor.getMetrics().costBySkill.loop).toMatchObject({
+        callCount: 1,
+        attributedCallCount: 0,
+        totalCost: 0,
+        avgCost: 0,
+        totalDurationMs: 0,
+        tokens: 0,
+      });
+    });
+
     it('a call outside any run belongs to no skill', () => {
       const attributor = new TurnCostAttributor();
 
