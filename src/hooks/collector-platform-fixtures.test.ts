@@ -91,6 +91,26 @@ describe.each([
   });
 });
 
+describe.each([
+  ['kiro-cli', 'read-shell-failed-read', 'execute_bash'],
+  ['kiro-cli-v2', 'read-shell', 'shell'],
+])('collector replaying a %s shell call', (platform, scenario, shellTool) => {
+  it('records the command and its classification on the pre and the post', () => {
+    const fixture = loadPlatformFixture(platform, scenario);
+    const sent = fixture.events.find((e) => e.payload.tool_name === shellTool)!;
+    const command = (sent.payload.tool_input as { command: string }).command;
+    const lines = replay(fixture, 'kiro').filter((l) => l.tool === shellTool);
+    expect(lines.map((l) => l.mode)).toEqual(['pre', 'post']);
+    for (const line of lines) {
+      expect(line.toolInput).toMatchObject({
+        command,
+        bashDestructive: false,
+        bashNetwork: false,
+      });
+    }
+  });
+});
+
 describe('collector replaying a Kiro read that fails', () => {
   it('records the failed read as a successful post, because Kiro sends no failure hook', () => {
     const fixture = loadPlatformFixture('kiro-cli', 'read-shell-failed-read');
@@ -169,14 +189,91 @@ describe('collector replaying a Copilot call a deny rule refused', () => {
   });
 });
 
-describe('collector replaying a repository-level Copilot CLI hooks file', () => {
-  // A repository-level hooks file makes Copilot CLI send camelCase fields with no
-  // event name and no tool_name, so the collector finds nothing to record. This
-  // is the behavior to fix. `it.failing` passes while the gap exists and fails
-  // once the collector records these calls, which is the cue to make it `it`.
-  it.failing('records the tool calls it is sent', () => {
-    const fixture = loadPlatformFixture('copilot-cli', 'write-edit-list');
+describe.each([
+  ['read-shell-failed-read'],
+  ['write-edit-list'],
+  ['mcp-tool'],
+  ['subagent'],
+  ['denied'],
+])('collector replaying copilot-cli/%s', (scenario) => {
+  const fixture = loadPlatformFixture('copilot-cli', scenario);
+  const sentPre = fixture.events.filter((e) => e.hook === 'preToolUse');
+  const sentPost = fixture.events.filter(
+    (e) => e.hook === 'postToolUse' || e.hook === 'postToolUseFailure',
+  );
+
+  it('records every tool call under the name and id Copilot sent', () => {
     const lines = replay(fixture, 'copilot');
-    expect(toolLines(lines, 'pre').length).toBeGreaterThan(0);
+    expect(toolLines(lines, 'pre').map((l) => [l.tool, l.toolUseId])).toEqual(
+      sentPre.map((e) => [e.payload.toolName, e.payload.toolCallId]),
+    );
+    expect(toolLines(lines, 'post').map((l) => [l.tool, l.toolUseId])).toEqual(
+      sentPost.map((e) => [e.payload.toolName, e.payload.toolCallId]),
+    );
+  });
+
+  it('records each session under the id the payload names', () => {
+    const lines = replay(fixture, 'copilot');
+    expect(new Set(lines.map((l) => l.sessionId))).toEqual(
+      new Set(fixture.events.map((e) => e.payload.sessionId)),
+    );
+  });
+});
+
+describe('collector replaying a repository-level Copilot call that fails', () => {
+  it('records the failure as a post with success false and the error text', () => {
+    const fixture = loadPlatformFixture('copilot-cli', 'read-shell-failed-read');
+    const failed = fixture.events.find((e) => e.hook === 'postToolUseFailure')!;
+    const posts = toolLines(replay(fixture, 'copilot'), 'post');
+    const post = posts.find((l) => l.toolUseId === failed.payload.toolCallId)!;
+    expect(post.success).toBe(false);
+    expect(post.error).toBe(failed.payload.error);
+    expect(posts.filter((l) => l.success === true)).toHaveLength(2);
+  });
+});
+
+describe('collector replaying a repository-level Copilot call a deny rule refused', () => {
+  it('records the pre and no post, because Copilot never sends one', () => {
+    const lines = replay(loadPlatformFixture('copilot-cli', 'denied'), 'copilot');
+    expect(toolLines(lines, 'pre')).toHaveLength(1);
+    expect(toolLines(lines, 'post')).toHaveLength(0);
+  });
+});
+
+describe('collector reading a camelCase payload', () => {
+  it('leaves a payload with no tool field alone unless the engine is Copilot', () => {
+    process.env.NEW_RELIC_AI_PLATFORM = 'kiro';
+    processHook(JSON.stringify({ sessionId: 's-1', prompt: 'hello' }));
+    expect(existsSync(bufferPath)).toBe(false);
+  });
+
+  it.each([
+    [{ prompt: '/review this' }, 'user_prompt_submit', { slashCommand: 'review' }],
+    [{ source: 'new' }, 'session_start', { source: 'new' }],
+  ])('reads %j as a session event when the engine is Copilot', (fields, mode, extra) => {
+    process.env.NEW_RELIC_AI_PLATFORM = 'copilot';
+    processHook(JSON.stringify({ sessionId: 's-1', cwd: '/w', ...fields }));
+    const lines = readFileSync(bufferPath, 'utf8').split('\n').filter(Boolean);
+    expect(lines).toHaveLength(1);
+    expect(JSON.parse(lines[0]!)).toMatchObject({ mode, sessionId: 's-1', ...extra });
+  });
+
+  it('records the input and output a repository-level call carries', () => {
+    const fixture = loadPlatformFixture('copilot-cli', 'read-shell-failed-read');
+    const lines = replay(fixture, 'copilot');
+    const shellId = 'toolu_fixture-call-0002';
+    const pre = toolLines(lines, 'pre').find((l) => l.toolUseId === shellId)!;
+    const post = toolLines(lines, 'post').find((l) => l.toolUseId === shellId)!;
+    expect(pre.inputSize).toBeGreaterThan(0);
+    expect(pre.toolInput).toMatchObject({ bashDestructive: false, bashNetwork: false });
+    expect(post.outputSize).toBeGreaterThan(0);
+  });
+
+  it('records the pattern of a glob', () => {
+    const glob = toolLines(
+      replay(loadPlatformFixture('copilot-cli', 'write-edit-list'), 'copilot'),
+      'pre',
+    ).find((l) => l.tool === 'glob')!;
+    expect(glob.toolInput).toMatchObject({ pattern: '*' });
   });
 });
