@@ -198,6 +198,14 @@ const BUCKET_COUNTERS = [
   'totalDurationMs',
 ] as const;
 
+type BucketCounters = Pick<AttributionBucket, (typeof BUCKET_COUNTERS)[number]>;
+
+function zeroCounters(): BucketCounters {
+  const counters = {} as BucketCounters;
+  for (const counter of BUCKET_COUNTERS) counters[counter] = 0;
+  return counters;
+}
+
 interface PendingTurn {
   turnId: string;
   startTime: number;
@@ -279,22 +287,7 @@ function bucketKeyOf(id: BucketIdentity): string {
 }
 
 function createBucket(id: BucketIdentity): AttributionBucket {
-  return {
-    toolName: id.toolName,
-    skillName: id.skillName,
-    callCount: 0,
-    attributedCallCount: 0,
-    totalCost: 0,
-    inputTokens: 0,
-    outputTokens: 0,
-    cacheReadTokens: 0,
-    cacheCreationTokens: 0,
-    inputUsd: 0,
-    outputUsd: 0,
-    cacheReadUsd: 0,
-    cacheCreationUsd: 0,
-    totalDurationMs: 0,
-  };
+  return { toolName: id.toolName, skillName: id.skillName, ...zeroCounters() };
 }
 
 function getOrCreateBucket(
@@ -653,7 +646,7 @@ export class TurnCostAttributor {
         cacheCreationTokens: number;
       }
     >();
-    const skillAccum = new Map<string, Pick<AttributionBucket, (typeof BUCKET_COUNTERS)[number]>>();
+    const skillAccum = new Map<string, BucketCounters>();
 
     for (const bucket of state.buckets.values()) {
       // costByToolType predates the buckets table and only ever listed tools
@@ -682,8 +675,7 @@ export class TurnCostAttributor {
       if (bucket.skillName !== null) {
         let entry = skillAccum.get(bucket.skillName);
         if (entry === undefined) {
-          entry = {} as Pick<AttributionBucket, (typeof BUCKET_COUNTERS)[number]>;
-          for (const counter of BUCKET_COUNTERS) entry[counter] = 0;
+          entry = zeroCounters();
           skillAccum.set(bucket.skillName, entry);
         }
         for (const counter of BUCKET_COUNTERS) entry[counter] += bucket[counter];
@@ -695,10 +687,7 @@ export class TurnCostAttributor {
 
     // A run whose replies made no tool calls has no bucket but still counts.
     for (const skillName of state.skillRuns.keys()) {
-      if (skillAccum.has(skillName)) continue;
-      const entry = {} as Pick<AttributionBucket, (typeof BUCKET_COUNTERS)[number]>;
-      for (const counter of BUCKET_COUNTERS) entry[counter] = 0;
-      skillAccum.set(skillName, entry);
+      if (!skillAccum.has(skillName)) skillAccum.set(skillName, zeroCounters());
     }
 
     const costBySkill: Record<string, SkillCostEntry> = {};
