@@ -29,6 +29,24 @@ Every capture is dated 2026-12-10 except the two skill scenarios, which are date
 - **Copilot CLI with a repository-level hooks file** (`copilot-cli`) sent `camelCase` fields, whatever the casing of the event names in the file. A `PascalCase` repository-level file was also tried on 1.0.124 and sent the same `camelCase` payload. The payload has `camelCase` fields (`sessionId`, `toolCallId`, `toolName`, `toolArgs`, then `toolResult` or `error`) and its payload does not name its own event. The `hook` label in these files is inferred from which fields are present (`hookLabelSource: inferred-from-payload-shape`). A failed call arrives as `postToolUseFailure` with an `error` string. A call a deny rule refuses fires `preToolUse` and never a post event. MCP tools are named `<server>-<tool>`, and a subagent is the `task` tool. Parallel tool calls fire their pre-hooks before any post-hook.
 - `COPILOT_ALLOW_ALL` in the Copilot env list came from the capture run, not from Copilot. Copilot skips repository hooks in a folder it does not trust, and that variable trusts the folder for one run.
 
+## Checking for drift
+
+The tools update themselves, so the corpus can go stale. With Kiro CLI and Copilot CLI installed and logged in, run:
+
+```bash
+npm run capture:platforms -- --check
+```
+
+It runs one real turn per surface (Kiro engine v3, Kiro engine v2, Copilot with a user-level hooks file, Copilot with a repository-level `bash` hooks file) that creates, edits and lists a file, records the hook payloads in a scratch directory, sanitizes them, and compares their shape with that surface's `write-edit-list` fixture. Shape means field paths and value types, never values. It is manual because it needs both tools, a login and real model calls. Each turn can take a minute or two.
+
+- `OK` means the shape matches. `DRIFT` lists each hook and tool whose fields changed, and a tool that vanished or appeared. `FAILED` means no hook fired or the sanitizer found a leak. `SKIPPED` means the tool is not installed. Exit code is 1 on drift or failure, 2 when only skips, 0 otherwise.
+- The output shows the tool version before and after the turn, since a tool can update mid-run.
+- A tool argument the model leaves out, or sets to null in one run, is not drift. A renamed argument is.
+- `--only <label>` runs one surface (`kiro-v3`, `kiro-v2`, `copilot-user`, `copilot-repo`). `--corpus <dir>` compares against another copy of the corpus, which is how to confirm the check fails when a recorded shape is altered.
+- The model picks the tools, so a run that took a different path can report a tool as missing or new. Run it again before treating that as drift. Real drift repeats.
+
+When it reports real drift, record a new fixture as below and update the adapter.
+
 ## Recording a new fixture
 
 1. Make a hook command that writes `{argv, envNames, stdin}` to one file per call, named `<epoch-ms>-<pid>.json`. The recorder used for these captures:
