@@ -485,6 +485,22 @@ describe('loadMcpConfig()', () => {
     expect(stderrOutput).not.toMatch(/Unknown keys in config file/);
   });
 
+  it('does not warn about reportedSpendFile and leaves it out of the loaded config', () => {
+    process.env.NEW_RELIC_LICENSE_KEY = 'test-key';
+    process.env.NEW_RELIC_ACCOUNT_ID = '12345';
+    const path = resolve(tmpDir, 'reported-spend-file.json');
+    writeFileSync(path, JSON.stringify({ dailyBudgetUsd: 10 }));
+    const without = loadMcpConfig({ config: path });
+    writeFileSync(
+      path,
+      JSON.stringify({ dailyBudgetUsd: 10, reportedSpendFile: '/srv/spend.json' }),
+    );
+
+    expect(loadMcpConfig({ config: path })).toEqual(without);
+    const stderrOutput = stderrSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('');
+    expect(stderrOutput).not.toMatch(/Unknown keys in config file/);
+  });
+
   it('loads the same config, budgets included, with or without a saved reportedSpend', () => {
     process.env.NEW_RELIC_LICENSE_KEY = 'test-key';
     process.env.NEW_RELIC_ACCOUNT_ID = '12345';

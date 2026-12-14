@@ -127,6 +127,7 @@ describe.each([
   ['mcp-tool'],
   ['subagent'],
   ['denied'],
+  ['installed-project-file'],
 ])('collector replaying copilot-cli-pascal/%s', (scenario) => {
   const fixture = loadPlatformFixture('copilot-cli-pascal', scenario);
 

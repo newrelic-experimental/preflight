@@ -1,0 +1,11 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Lint on write",
+      "trigger": "PostToolUse",
+      "action": { "type": "command", "command": "npm run lint" },
+      "timeout": 30
+    }
+  ]
+}

@@ -1,0 +1,90 @@
+{
+  "meta": {
+    "platform": "copilot-cli-pascal",
+    "surface": "cli",
+    "toolVersion": "1.0.124",
+    "capturedOn": "2026-12-13",
+    "scenario": "installed-project-file",
+    "description": "Read a file and run a shell command under the hooks file preflight install --copilot --project writes (command entries, PascalCase event names)",
+    "hookLabelSource": "payload"
+  },
+  "hookEnvNames": [
+    "COPILOT_ALLOW_ALL",
+    "COPILOT_CLI",
+    "COPILOT_CLI_BINARY_VERSION",
+    "COPILOT_CLI_PATH",
+    "COPILOT_CLI_RESOLVED_DIST_DIR",
+    "COPILOT_HOOK_DEPTH",
+    "COPILOT_HOOK_DIR",
+    "COPILOT_PROJECT_DIR",
+    "NEW_RELIC_AI_PLATFORM"
+  ],
+  "events": [
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "hook_event_name": "PreToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:00.000Z",
+        "cwd": "/work/project",
+        "tool_use_id": "toolu_fixture-call-0001",
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "echo hi",
+          "description": "Echo hi"
+        }
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "hook_event_name": "PreToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:00.100Z",
+        "cwd": "/work/project",
+        "tool_use_id": "toolu_fixture-call-0002",
+        "tool_name": "Read",
+        "tool_input": {
+          "path": "/work/project/hello.txt"
+        }
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "hook_event_name": "PostToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:00.200Z",
+        "cwd": "/work/project",
+        "tool_use_id": "toolu_fixture-call-0002",
+        "tool_name": "Read",
+        "tool_input": {
+          "path": "/work/project/hello.txt"
+        },
+        "tool_result": {
+          "result_type": "success",
+          "text_result_for_llm": "hello world\n"
+        }
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "hook_event_name": "PostToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:00.300Z",
+        "cwd": "/work/project",
+        "tool_use_id": "toolu_fixture-call-0001",
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "echo hi",
+          "description": "Echo hi"
+        },
+        "tool_result": {
+          "result_type": "success",
+          "text_result_for_llm": "hi\n<shellId: 0 completed with exit code 0>"
+        }
+      }
+    }
+  ]
+}

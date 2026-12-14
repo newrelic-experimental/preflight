@@ -5,14 +5,14 @@ import {
   MAX_REPORTED_SPEND_USD,
   isReportedSpendStale,
   isValidReportedAmountUsd,
-  type ReportedSpend,
+  type ResolvedReportedSpend,
 } from '../../lib/reported-spend.js';
 import { fmtReportedAsOf, formatUsd } from '../lib/format';
 import { Button } from './ui';
 
 export interface ReportedSpendFieldProps {
   readonly label: string;
-  readonly entry: ReportedSpend | null;
+  readonly entry: ResolvedReportedSpend | null;
   readonly pending: boolean;
   readonly onSave: (amountUsd: number | null) => void;
 }
@@ -28,6 +28,7 @@ export function ReportedSpendField({
   const amount = draft.trim() === '' ? null : Number(draft);
   const valid = isValidReportedAmountUsd(amount);
   const stale = entry !== null && isReportedSpendStale(entry);
+  const fromFile = entry?.source === 'file';
 
   return (
     <div className="py-1.5">
@@ -35,38 +36,44 @@ export function ReportedSpendField({
         <label htmlFor={inputId} className="text-xs text-ink-muted w-36 shrink-0">
           {label}
         </label>
-        <input
-          id={inputId}
-          type="number"
-          min={0}
-          max={MAX_REPORTED_SPEND_USD}
-          step="any"
-          value={draft}
-          placeholder={entry ? entry.amountUsd.toFixed(2) : 'none'}
-          onChange={(e) => setDraft(e.target.value)}
-          className="text-xs bg-surface-3 border border-border-subtle rounded-md px-2 py-1 w-48 focus:outline-none focus:border-accent-green text-ink-base placeholder:text-ink-muted"
-        />
-        <Button
-          variant="primary"
-          size="md"
-          disabled={pending || !valid}
-          onClick={() => {
-            onSave(amount);
-            setDraft('');
-          }}
-        >
-          Save
-        </Button>
-        {entry && (
-          <Button
-            variant="secondary"
-            size="md"
-            disabled={pending}
-            onClick={() => onSave(null)}
-            aria-label={`Clear ${label}`}
-          >
-            Clear
-          </Button>
+        {fromFile ? (
+          <span className="text-xs text-ink-muted">from file, edit the file to change it</span>
+        ) : (
+          <>
+            <input
+              id={inputId}
+              type="number"
+              min={0}
+              max={MAX_REPORTED_SPEND_USD}
+              step="any"
+              value={draft}
+              placeholder={entry ? entry.amountUsd.toFixed(2) : 'none'}
+              onChange={(e) => setDraft(e.target.value)}
+              className="text-xs bg-surface-3 border border-border-subtle rounded-md px-2 py-1 w-48 focus:outline-none focus:border-accent-green text-ink-base placeholder:text-ink-muted"
+            />
+            <Button
+              variant="primary"
+              size="md"
+              disabled={pending || !valid}
+              onClick={() => {
+                onSave(amount);
+                setDraft('');
+              }}
+            >
+              Save
+            </Button>
+            {entry && (
+              <Button
+                variant="secondary"
+                size="md"
+                disabled={pending}
+                onClick={() => onSave(null)}
+                aria-label={`Clear ${label}`}
+              >
+                Clear
+              </Button>
+            )}
+          </>
         )}
       </div>
       {entry && (
