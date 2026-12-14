@@ -162,6 +162,37 @@ describe('collector replaying a Copilot call a deny rule refused', () => {
   });
 });
 
+describe('collector replaying Copilot file tools that send the file as path', () => {
+  it('records the file and the sizes of a create and an edit, and no file for a glob', () => {
+    const pre = toolLines(
+      replay(loadPlatformFixture('copilot-cli-pascal', 'write-edit-list'), 'copilot'),
+      'pre',
+    );
+    const input = (tool: string) => pre.find((l) => l.tool === tool)!.toolInput;
+    expect(input('Write')).toMatchObject({
+      file_path: '/work/project/greeting.txt',
+      contentLength: 12,
+    });
+    expect(input('Edit')).toMatchObject({
+      file_path: '/work/project/greeting.txt',
+      oldStringLength: 5,
+      newStringLength: 9,
+      isDelete: false,
+    });
+    expect(input('Glob')).not.toHaveProperty('file_path');
+  });
+
+  it('records the file a read opened', () => {
+    const pre = toolLines(
+      replay(loadPlatformFixture('copilot-cli-pascal', 'read-shell-failed-read'), 'copilot'),
+      'pre',
+    );
+    expect(pre.find((l) => l.tool === 'Read')!.toolInput).toMatchObject({
+      file_path: '/work/project/notes.txt',
+    });
+  });
+});
+
 describe.each([
   ['read-shell-failed-read'],
   ['write-edit-list'],
