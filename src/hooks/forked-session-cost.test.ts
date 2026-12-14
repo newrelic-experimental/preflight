@@ -20,8 +20,10 @@ const FORK_SID = '5634b9b2-8fa1-42c8-aff0-a4b50a704343';
 const MODEL = 'claude-sonnet-4-5';
 
 // The recorded offsets between lines, replayed from a moment shortly before
-// now: CostTracker drops token events older than 48 hours.
-const RUN_START_MS = Date.now() - 60_000;
+// the pinned clock: CostTracker drops token events older than 48 hours. Noon
+// keeps every turn on one local day.
+const NOW_MS = new Date(2026, 9, 29, 12, 0, 0).getTime();
+const RUN_START_MS = NOW_MS - 60_000;
 const at = (offsetMs: number): string => new Date(RUN_START_MS + offsetMs).toISOString();
 
 const TURN_A = { id: 'msg_011CgXKYDaTjjpaQ19vpq5o3', ts: at(1_900) };
@@ -69,6 +71,10 @@ describe('forked session transcript cost accounting', () => {
   let projectsDir: string;
 
   beforeEach(() => {
+    jest.useFakeTimers({
+      now: NOW_MS,
+      doNotFake: ['setTimeout', 'setInterval', 'setImmediate', 'nextTick', 'queueMicrotask'],
+    });
     jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
     storagePath = mkdtempSync(join(tmpdir(), 'fork-cost-storage-'));
     projectsDir = mkdtempSync(join(tmpdir(), 'fork-cost-projects-'));
@@ -97,6 +103,7 @@ describe('forked session transcript cost accounting', () => {
   });
 
   afterEach(() => {
+    jest.useRealTimers();
     jest.restoreAllMocks();
     rmSync(storagePath, { recursive: true, force: true });
     rmSync(projectsDir, { recursive: true, force: true });
