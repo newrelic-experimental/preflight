@@ -78,6 +78,22 @@ describe('diffShapes', () => {
     expect(diffShapes(setArg, objectArg).map((d) => d.kind)).toEqual(['type-new']);
   });
 
+  it('applies the same tolerance to toolArgs, and to an argument that becomes null', () => {
+    const withArgs = payloadShape([
+      makeEvent({ toolName: 'view', toolArgs: { path: 'x', paths: ['a'] } }),
+    ]);
+    const withoutArgs = payloadShape([makeEvent({ toolName: 'view', toolArgs: { path: 'x' } })]);
+    expect(diffShapes(withArgs, withoutArgs)).toEqual([]);
+    const renamed = payloadShape([makeEvent({ toolName: 'view', toolArgs: { file: 'x' } })]);
+    expect(diffShapes(withArgs, renamed).map((d) => [d.kind, d.path])).toEqual([
+      ['path-new', 'toolArgs.file'],
+    ]);
+
+    const setArg = payloadShape([makeEvent({ tool_name: 'Bash', tool_input: { cwd: '/p' } })]);
+    const nullArg = payloadShape([makeEvent({ tool_name: 'Bash', tool_input: { cwd: null } })]);
+    expect(diffShapes(setArg, nullArg)).toEqual([]);
+  });
+
   it('reports a new key and a new value type', () => {
     const recorded = payloadShape([
       makeEvent({ tool_name: 'Read', tool_input: { path: 4 }, cwd: 'y', added: true }),
