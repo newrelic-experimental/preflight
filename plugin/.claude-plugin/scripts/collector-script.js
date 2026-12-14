@@ -2023,12 +2023,14 @@ function extractInputMeta(toolName, input) {
   if (prAction !== void 0) Object.assign(meta, mcpPrInputMeta(obj, prAction));
   switch (toolName) {
     case "Read":
+    case "view":
       fileKeyFallback(meta, obj);
       if (typeof obj.offset === "number") meta.offset = obj.offset;
       if (typeof obj.limit === "number") meta.limit = obj.limit;
       break;
     case "Write":
-    case "create_file": {
+    case "create_file":
+    case "create": {
       fileKeyFallback(meta, obj);
       const content = typeof obj.content === "string" ? obj.content : obj.file_text;
       if (typeof content === "string") {
@@ -2062,7 +2064,8 @@ function extractInputMeta(toolName, input) {
       if (typeof obj.explanation === "string") meta.description = redact(obj.explanation);
       if (typeof obj.isBackground === "boolean") meta.run_in_background = obj.isBackground;
       break;
-    case "Edit": {
+    case "Edit":
+    case "edit": {
       fileKeyFallback(meta, obj);
       const oldString = typeof obj.old_string === "string" ? obj.old_string : obj.old_str;
       const newString = typeof obj.new_string === "string" ? obj.new_string : obj.new_str;

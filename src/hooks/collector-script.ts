@@ -714,12 +714,14 @@ function extractInputMeta(toolName: string, input: unknown): Record<string, unkn
 
   switch (toolName) {
     case 'Read':
+    case 'view': // Copilot CLI repository-level hooks send the raw name
       fileKeyFallback(meta, obj);
       if (typeof obj.offset === 'number') meta.offset = obj.offset;
       if (typeof obj.limit === 'number') meta.limit = obj.limit;
       break;
     case 'Write':
-    case 'create_file': {
+    case 'create_file':
+    case 'create': {
       // VS Code Copilot — same `content` field shape. Copilot CLI sends `file_text`.
       fileKeyFallback(meta, obj);
       const content = typeof obj.content === 'string' ? obj.content : obj.file_text;
@@ -754,7 +756,8 @@ function extractInputMeta(toolName: string, input: unknown): Record<string, unkn
       if (typeof obj.explanation === 'string') meta.description = redact(obj.explanation);
       if (typeof obj.isBackground === 'boolean') meta.run_in_background = obj.isBackground;
       break;
-    case 'Edit': {
+    case 'Edit':
+    case 'edit': {
       // Copilot CLI names the strings `old_str`/`new_str`.
       fileKeyFallback(meta, obj);
       const oldString = typeof obj.old_string === 'string' ? obj.old_string : obj.old_str;

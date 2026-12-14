@@ -193,6 +193,36 @@ describe('collector replaying Copilot file tools that send the file as path', ()
   });
 });
 
+describe('collector replaying repository-level Copilot file tools', () => {
+  it('records the file and the sizes of a create and an edit, and no file for a glob', () => {
+    const pre = toolLines(
+      replay(loadPlatformFixture('copilot-cli', 'write-edit-list'), 'copilot'),
+      'pre',
+    );
+    const input = (tool: string) => pre.find((l) => l.tool === tool)!.toolInput;
+    expect(input('create')).toMatchObject({
+      file_path: '/work/project/greeting.txt',
+      contentLength: 12,
+    });
+    expect(input('edit')).toMatchObject({
+      file_path: '/work/project/greeting.txt',
+      oldStringLength: 5,
+      newStringLength: 9,
+    });
+    expect(input('glob')).not.toHaveProperty('file_path');
+  });
+
+  it('records the file a view opened', () => {
+    const pre = toolLines(
+      replay(loadPlatformFixture('copilot-cli', 'read-shell-failed-read'), 'copilot'),
+      'pre',
+    );
+    expect(pre.find((l) => l.tool === 'view')!.toolInput).toMatchObject({
+      file_path: '/work/project/notes.txt',
+    });
+  });
+});
+
 describe.each([
   ['read-shell-failed-read'],
   ['write-edit-list'],
