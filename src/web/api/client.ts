@@ -1,4 +1,4 @@
-import type { ReportedSpend, ReportedSpendPeriod } from '../../lib/reported-spend.js';
+import type { ReportedSpendPeriod, ResolvedReportedSpend } from '../../lib/reported-spend.js';
 
 // Distinct error class for 404 responses so callers can treat
 // "feature unavailable" differently from a real server error. Used by the
@@ -1497,7 +1497,9 @@ export interface SettingsResponse {
   readonly dailyBudgetUsd: number | null;
   readonly weeklyBudgetUsd: number | null;
   readonly retainSessionsDays: number | null;
-  readonly reportedSpend: readonly ReportedSpend[];
+  readonly reportedSpend: readonly ResolvedReportedSpend[];
+  readonly reportedSpendFile: string | null;
+  readonly reportedSpendFileError: string | null;
   readonly digestWebhookUrl: string | null;
   readonly digestWebhookUrlSource: 'env' | 'command' | 'file' | 'unset';
   readonly alerts: {
