@@ -113,6 +113,22 @@ describe('BoundedMap', () => {
     expect(map.has('a')).toBe(false);
   });
 
+  it('peek() and values() do not refresh an entry or change eviction order', () => {
+    const clock = makeClock();
+    const map = new BoundedMap<string, number>({ maxEntries: 2, ttlMs: 1000, now: clock.now });
+    map.set('a', 1);
+    clock.advance(100);
+    map.set('b', 2);
+    expect(map.peek('a')).toBe(1);
+    expect([...map.values()]).toEqual([1, 2]);
+    clock.advance(950);
+    expect(map.peek('a')).toBeUndefined();
+    expect([...map.values()]).toEqual([2]);
+    map.set('c', 3);
+    expect(map.peek('b')).toBe(2);
+    expect(map.peek('missing')).toBeUndefined();
+  });
+
   it('does not expire entries when ttlMs is omitted', () => {
     const clock = makeClock();
     const map = new BoundedMap<string, number>({ maxEntries: 10, now: clock.now });
