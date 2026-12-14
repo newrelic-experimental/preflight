@@ -91,6 +91,26 @@ describe.each([
   });
 });
 
+describe.each([
+  ['kiro-cli', 'read-shell-failed-read', 'execute_bash'],
+  ['kiro-cli-v2', 'read-shell', 'shell'],
+])('collector replaying a %s shell call', (platform, scenario, shellTool) => {
+  it('records the command and its classification on the pre and the post', () => {
+    const fixture = loadPlatformFixture(platform, scenario);
+    const sent = fixture.events.find((e) => e.payload.tool_name === shellTool)!;
+    const command = (sent.payload.tool_input as { command: string }).command;
+    const lines = replay(fixture, 'kiro').filter((l) => l.tool === shellTool);
+    expect(lines.map((l) => l.mode)).toEqual(['pre', 'post']);
+    for (const line of lines) {
+      expect(line.toolInput).toMatchObject({
+        command,
+        bashDestructive: false,
+        bashNetwork: false,
+      });
+    }
+  });
+});
+
 describe('collector replaying a Kiro read that fails', () => {
   it('records the failed read as a successful post, because Kiro sends no failure hook', () => {
     const fixture = loadPlatformFixture('kiro-cli', 'read-shell-failed-read');
