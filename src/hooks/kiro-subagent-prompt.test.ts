@@ -148,4 +148,28 @@ describe('Kiro CLI subagent (recorded payloads)', () => {
 
     expect(prompts.map((p) => p.timestamp)).toEqual([1_000 + 31 * 60_000]);
   });
+  it('keeps suppressing until the last of two parallel subagent calls returns, whichever returns first', () => {
+    const sessionId = 'sess-parallel';
+    const store = new LocalStore(tmpDir);
+    const prompts: BoundaryFrame[] = [];
+    const processor = new HookEventProcessor({
+      store,
+      onRecord: () => undefined,
+      onUserPromptSubmit: (frame) => prompts.push(frame),
+    });
+    const at = (timestamp: number) => ({ sessionId, timestamp, platform: 'kiro' });
+    const prompt = (timestamp: number) =>
+      ({ mode: 'user_prompt_submit', tool: 'user_prompt_submit', ...at(timestamp) }) as const;
+    processor.processEvents([
+      { mode: 'pre', tool: 'invoke_sub_agent', toolUseId: 'first', ...at(1_000) },
+      { mode: 'pre', tool: 'invoke_sub_agent', toolUseId: 'second', ...at(1_100) },
+      prompt(1_200),
+      { mode: 'post', tool: 'invoke_sub_agent', toolUseId: 'second', success: true, ...at(2_000) },
+      prompt(2_100),
+      { mode: 'post', tool: 'invoke_sub_agent', toolUseId: 'first', success: true, ...at(3_000) },
+      prompt(3_100),
+    ]);
+
+    expect(prompts.map((p) => p.timestamp)).toEqual([3_100]);
+  });
 });
