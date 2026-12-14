@@ -127,6 +127,7 @@ describe.each([
   ['mcp-tool'],
   ['subagent'],
   ['denied'],
+  ['installed-project-file'],
 ])('collector replaying copilot-cli-pascal/%s', (scenario) => {
   const fixture = loadPlatformFixture('copilot-cli-pascal', scenario);
 
@@ -138,6 +139,33 @@ describe.each([
     ]);
     expect(toolLines(lines, 'pre').map((l) => [l.tool, l.toolUseId])).toEqual(sentPre);
     expect(new Set(lines.map((l) => l.platform))).toEqual(new Set(['copilot']));
+  });
+});
+
+describe.each([
+  [
+    'kiro-cli',
+    'invoke_sub_agent',
+    {
+      description: 'Using a sub-agent to list the files in the workspace directory as requested.',
+      promptLength: 'List the files in the directory /work/project and return the result.'.length,
+      name: 'semantic_reviewer',
+    },
+  ],
+  [
+    'kiro-cli-v2',
+    'subagent',
+    {
+      description: 'Listing files in the current directory',
+      promptLength: 'List the files in the current directory'.length,
+    },
+  ],
+])('collector replaying a %s subagent call', (platform, tool, expected) => {
+  it(`records the metadata of ${tool} on its pre and its post, and no prompt text`, () => {
+    const lines = replay(loadPlatformFixture(platform, 'subagent'), 'kiro');
+    const calls = lines.filter((l) => l.tool === tool);
+    expect(calls.map((l) => l.mode)).toEqual(['pre', 'post']);
+    for (const call of calls) expect(call.toolInput).toEqual(expected);
   });
 });
 

@@ -56,6 +56,18 @@ export class BoundedMap<K, V> {
     return entry.value;
   }
 
+  /** Returns the value without counting as a use; `undefined` if absent or expired. */
+  peek(key: K): V | undefined {
+    const entry = this.entries.get(key);
+    return entry === undefined || this.isExpired(entry, this.now()) ? undefined : entry.value;
+  }
+
+  /** Unexpired values, least-recently-used first, without counting as a use. */
+  *values(): IterableIterator<V> {
+    const now = this.now();
+    for (const entry of this.entries.values()) if (!this.isExpired(entry, now)) yield entry.value;
+  }
+
   /** Presence check that does not count as a use. */
   has(key: K): boolean {
     const entry = this.entries.get(key);

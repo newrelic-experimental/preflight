@@ -829,6 +829,21 @@ function extractInputMeta(toolName: string, input: unknown): Record<string, unkn
       if (typeof obj.isolation === 'string') meta.isolation = obj.isolation;
       if (typeof obj.model === 'string') meta.model = obj.model;
       break;
+    // Kiro's subagent tools, recorded from live hook payloads. Neither sends a
+    // `description`; the short statement of what the call is for stands in
+    // (`explanation` on the V3 engine, `__tool_use_purpose` on V2). The prompt
+    // or task text is not kept in the metadata, only its length. With content
+    // recording on, the whole tool_input is stored as inputContent regardless.
+    case 'invoke_sub_agent':
+      if (typeof obj.explanation === 'string') meta.description = redact(obj.explanation);
+      if (typeof obj.prompt === 'string') meta.promptLength = obj.prompt.length;
+      if (typeof obj.name === 'string') meta.name = obj.name;
+      break;
+    case 'subagent':
+      if (typeof obj.__tool_use_purpose === 'string')
+        meta.description = redact(obj.__tool_use_purpose);
+      if (typeof obj.task === 'string') meta.promptLength = obj.task.length;
+      break;
     case 'AskUserQuestion':
       if (Array.isArray(obj.questions)) meta.questions = new Array(obj.questions.length);
       break;
