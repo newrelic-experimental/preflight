@@ -621,10 +621,11 @@ interface HookInput {
   // Cursor (https://cursor.com/docs/agent/hooks) sends a different field
   // vocabulary per hook type instead of the uniform tool_name/tool_input
   // Claude Code and Kiro use. conversation_id is Cursor's closest analog to
-  // session_id — Cursor never sends session_id. command/file_path/content/
-  // edits are confirmed via a real JSON example from Cursor's own team:
-  // https://blog.gitbutler.com/cursor-hooks-deep-dive
+  // session_id, which Cursor sends only on sessionStart and sessionEnd.
+  // command/file_path/content/edits are confirmed via a real JSON example from
+  // Cursor's own team: https://blog.gitbutler.com/cursor-hooks-deep-dive
   conversation_id?: string;
+  cursor_version?: string;
   command?: string;
   file_path?: string;
   content?: string;
@@ -1105,10 +1106,9 @@ function processHook(raw: string, cliEvent?: string): void {
     ENGINE_ENV_KEYS.some((key) => canonicalPlatformName(process.env[key]) === 'copilot'),
   );
 
-  // Cursor (https://cursor.com/docs/agent/hooks) never sends session_id —
-  // conversation_id is its closest analog (one per chat, like a Claude Code
-  // session). Claude Code and Kiro always send session_id, so this only
-  // takes effect for Cursor events.
+  // Cursor (https://cursor.com/docs/agent/hooks) sends session_id only on
+  // sessionStart and sessionEnd, equal to conversation_id, its closest analog
+  // (one per chat, like a Claude Code session).
   // Windsurf (https://docs.windsurf.com/de/windsurf/cascade/hooks) never sends
   // session_id either — trajectory_id is its closest analog, the same role
   // conversation_id plays for Cursor.
@@ -1127,7 +1127,7 @@ function processHook(raw: string, cliEvent?: string): void {
   // ancestry-based session-resolution model, so extending this to
   // conversation_id would be a guess, not a fix.
   if (typeof data.session_id === 'string' && data.session_id.length > 0) {
-    const writer = breadcrumbWriter(process.env, data.session_id);
+    const writer = breadcrumbWriter(process.env, data.session_id, data.cursor_version);
     const storageDir = process.env.NEW_RELIC_AI_MCP_STORAGE_PATH ?? DEFAULT_STORAGE_DIR;
     if (writer === UNATTRIBUTED_BREADCRUMB_WRITER) {
       const unknownNames = ENGINE_ENV_KEYS.filter(
