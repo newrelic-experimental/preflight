@@ -69,7 +69,7 @@ const SURFACES: readonly Surface[] = [
       }),
   },
   {
-    label: 'copilot',
+    label: 'copilot-user',
     binary: 'copilot',
     platform: 'copilot',
     // The entries `preflight install --copilot` writes: a user-level file with PascalCase event names.
@@ -78,6 +78,18 @@ const SURFACES: readonly Surface[] = [
         PreToolUse: hookCommand('pre-tool'),
         PostToolUse: hookCommand('post-tool'),
         PostToolUseFailure: hookCommand('post-tool-failure'),
+      }),
+  },
+  {
+    label: 'copilot-repo',
+    binary: 'copilot',
+    platform: 'copilot',
+    // The entries `preflight install --copilot --project` writes: a repository-level file, which sends camelCase payloads and raw tool names.
+    prepare: (root, project, hookCommand): Run =>
+      prepareCopilot(root, project, 'pf-smoke', 'repo', {
+        preToolUse: hookCommand('pre-tool'),
+        postToolUse: hookCommand('post-tool'),
+        postToolUseFailure: hookCommand('post-tool-failure'),
       }),
   },
 ];
@@ -201,7 +213,12 @@ async function smokeSurface(surface: Surface, root: string, store: string): Prom
     .map(([k, v]) => `${k}=${v}`)
     .join(' ');
   const collector = join(REPO, 'dist/hooks/collector-script.js');
-  const run = surface.prepare(root, project, (sub) => `${hookEnv} node ${collector} ${sub}`);
+  // Each surface gets its own scratch root, so one Copilot hooks file never fires during the other's turn.
+  const run = surface.prepare(
+    join(root, surface.label),
+    project,
+    (sub) => `${hookEnv} node ${collector} ${sub}`,
+  );
   const known = new Set(readSessions(store).map((s) => s.sessionId));
 
   const turn = spawnSync(surface.binary, [...run.args], {
@@ -235,7 +252,10 @@ async function main(): Promise<number> {
     options: { only: { type: 'string' }, port: { type: 'string', default: '7795' } },
   });
   const port = Number(values.port);
-  const surfaces = SURFACES.filter((s) => values.only === undefined || s.label === values.only);
+  const surfaces = SURFACES.filter(
+    (s) =>
+      values.only === undefined || s.label === values.only || s.label.startsWith(`${values.only}-`),
+  );
   if (surfaces.length === 0) throw new Error(`Unknown --only ${values.only}`);
   for (const file of ['dist/index.js', 'dist/hooks/collector-script.js']) {
     if (!existsSync(join(REPO, file)))
