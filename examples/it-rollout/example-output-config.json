@@ -21,16 +21,6 @@
   "platformTarget": "native",
   "tiers": [
     {
-      "name": "nr-it",
-      "destination": {
-        "type": "nr",
-        "licenseKeyCommand": ["/usr/local/libexec/nr-preflight-key"],
-        "accountId": "1234567",
-        "collectorHost": "us"
-      },
-      "eventTypes": ["*"]
-    },
-    {
       "name": "default",
       "destination": {
         "type": "nr",
@@ -39,6 +29,30 @@
       },
       "eventTypes": ["*"],
       "metrics": true
+    },
+    {
+      "name": "nr-it",
+      "destination": {
+        "type": "nr",
+        "licenseKeyCommand": ["/usr/local/libexec/nr-preflight-key"],
+        "accountId": "1234567",
+        "collectorHost": "us"
+      },
+      "eventTypes": [
+        "AiProxyRequest",
+        "AiCodingTask",
+        "AiSubagentTurn",
+        "AiRetryAlert",
+        "AiTurnCost",
+        "AiSkillRun",
+        "AiWorkUnit",
+        "AiSkillRunSummary",
+        "AiContextSnapshot",
+        "AiBudgetWarning",
+        "AiObservabilityHealth"
+      ],
+      "metrics": true,
+      "logs": false
     }
   ]
 }

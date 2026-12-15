@@ -3,9 +3,10 @@ Preflight IT rollout: example files
 
 Quick start: install-preflight.sh
 ---------------------------------
-Minimum Preflight version: 1.81.0 (the first release where `preflight install` registers the MCP
-server at user scope, on top of `--tier-file` and the per-tier `collectorHost`). The script
-refuses a lower --version before installing anything.
+Minimum Preflight version: 1.82.0 (the first release with the per-tier "logs": false setting that
+it-tier.json uses, on top of what 1.81.0 added: `preflight install` registers the MCP server at
+user scope, plus `--tier-file` and the per-tier `collectorHost`). The script refuses a lower
+--version before installing anything.
 
 Keep these files together in one folder (your MDM package): install-preflight.sh,
 it-tier.json, nr-preflight-key. Run it as root, once per machine.
@@ -19,14 +20,15 @@ What it does, in order: checks the OS, the logged-in user, Node.js >= 22, npm, j
 @newrelic/preflight@X.Y.Z exists on the npm registry, and that the key file is a real
 ingest key (not the placeholder, not an NRAK- user API key). Then it installs the package
 globally at exactly that version (with --ignore-scripts, so root runs no dependency install
-scripts), installs the helper and the key file, backs up the user's config, runs
-`preflight install --target-user --tier-file --tier-position first`, which merges the nr-it
+scripts), installs the helper and the key file, backs up the user's config, updates an nr-it
+tier that is already in it, runs
+`preflight install --target-user --tier-file --tier-position last`, which merges the nr-it
 tier into the config and registers the MCP server at user scope, proves the helper prints a key
 when run as that user, and runs `preflight validate` and `preflight doctor`. The license key
 is never printed or logged.
 
-  --version      exact version, no ranges, or the word `latest`. Use 1.81.0 or later (it registers
-                 the MCP server at user scope during install). `latest` is looked up once
+  --version      exact version, no ranges, or the word `latest`. Use 1.82.0 or later (it has the
+                 "logs": false setting and registers the MCP server at user scope during install). `latest` is looked up once
                  per run and logged as the exact version it resolved to (see "Keeping machines
                  up to date" below).
   --account-id   the IT account ID (replaces the placeholder in it-tier.json).
@@ -36,10 +38,16 @@ is never printed or logged.
   --install-node macOS only, needs root. Installs Node.js when it is missing or older than 22
                  (see "Node.js" below). Off by default.
   --tier-position first|last
-                 where the IT tier goes. Default first: nr-it becomes the primary tier, so the IT
-                 account also receives the audit log (tool names, file paths, commands) for every
-                 developer. last keeps a developer's own account primary. A machine with no key
-                 of its own ends up with nr-it as primary either way.
+                 where the IT tier goes. Default last: a developer's own account stays primary, so
+                 the audit log (tool names, file paths, commands) goes to their account and not to
+                 the IT account. first makes nr-it the primary tier, so the IT account also
+                 receives that audit log for every developer.
+                 A machine with no New Relic account of its own has nr-it as its primary tier even
+                 at last. it-tier.json sets "logs": false, so nr-it does not receive the audit log
+                 there, and the script installs it with a NOTE. If you remove "logs": false from
+                 it-tier.json, a new install on such a machine is refused (FAIL, nothing is
+                 changed), and an nr-it already in its config is still updated, with a WARN,
+                 because the audit log then flows to the IT account on that machine.
   --libexec-dir / --key-dir / --log   override the install locations (see below).
 
 A Jamf Scripts payload passes the mount point, computer name and user name as $1 to $3 before
@@ -124,7 +132,7 @@ it-tier.json             not installed; input to `preflight install --tier-file`
 example-input-config.json / example-output-config.json
                          not installed; show what the merge does to a real-shaped config. Every key
                          and ID in them is fake (account 999). The output is what the real merge
-                         (`preflight install --tier-file --tier-position first`) produces from the
+                         (`preflight install --tier-file --tier-position last`) produces from the
                          input, not written by hand.
 
 The merged result is each user's own ~/.newrelic-preflight/config.json (0600, owned by
@@ -139,30 +147,51 @@ Order of operations
 2. Install nr-preflight-key. It reads it-license-key and prints only the key.
 3. Merge it-tier.json into each user's config. Edit "accountId" in it-tier.json
    (1234567 is a placeholder) to the IT account's ID, then run, as root:
-     preflight install --target-user USER --tier-file /abs/path/it-tier.json --tier-position first
+     preflight install --target-user USER --tier-file /abs/path/it-tier.json --tier-position last
    The path must be absolute and readable by USER: the install reads it as that user.
-   --tier-position first makes nr-it the primary tier; without it the tier is appended
-   and the user's own account stays primary. install-preflight.sh does this step, with
-   first as its default and --tier-position last to append instead.
+   --tier-position first makes nr-it the primary tier; last appends it and the user's own
+   account stays primary. install-preflight.sh does this step, with last as its default and
+   --tier-position first to make nr-it primary. The merge leaves a tier of the same name as
+   it is, so the script first updates an nr-it that is already in the config (see below).
 4. Restart the user's AI tool so Preflight reloads the config.
 
 What the merge produces
 -----------------------
-nr-it is the primary tier (logs, OTLP, send-health, gauges). The user's old account stays
-as the "default" tier with every event type and metrics: true, so it also gets the gauges
-and the FROM Metric dashboards work there. Running the install twice changes nothing: a tier with the same name is left as is.
+The user's own account stays the primary tier (audit log, OTLP, send-health, gauges) and
+keeps every event type. nr-it is added after it, with the safe-shared event types and
+metrics: true, so the FROM Metric dashboards work in the IT account too.
 Users who already have their own `tiers` array keep it as-is; only nr-it is added.
 A user whose mode is "local" or unset ends up in "both".
 
+Updating an nr-it that is already in a config
+---------------------------------------------
+Running the install twice changes nothing, and the merge leaves a tier of the same name as
+it is. So an nr-it written by an earlier run, for example with event types ["*"] and in first
+position, would never change. install-preflight.sh therefore compares the nr-it tier in the
+user's config with it-tier.json (account, helper path, region, event types, metrics, logs) and with
+--tier-position. When they differ it backs the config up, then rewrites only that tier: the
+body comes from it-tier.json, and the tier moves to the end (or the start with first). When
+nr-it is the user's only New Relic tier it stays where it is. The file is written as the user,
+mode 600, and replaced in one step. When nothing differs there is no backup and no change, so
+a scheduled re-run is safe.
+
 Event types and collectorHost in it-tier.json
 ---------------------------------------------
-eventTypes is ["*"], so the IT account receives every event type, including the personal-only
-ones that carry bash commands and file paths (AiToolCall, AiAuditEvent and the like). Because
-nr-it is the primary tier, Preflight does not log its usual wildcard warning for it. The
-primary tier also alone receives the audit log entries, so with the default --tier-position
-first the IT account sees tool names, file paths and commands whatever eventTypes lists.
-Change eventTypes to an explicit list of safe-shared types and pass --tier-position last if
-IT should only see aggregates.
+eventTypes lists the 11 safe-shared event types: AiProxyRequest, AiCodingTask, AiSubagentTurn,
+AiRetryAlert, AiTurnCost, AiSkillRun, AiWorkUnit, AiSkillRunSummary, AiContextSnapshot,
+AiBudgetWarning and AiObservabilityHealth. They carry counts, durations and costs, with no
+file paths or commands. The personal-only types (AiToolCall, AiMcpToolCall, AiWorkflowRun,
+AiAntiPattern, AiAuditEvent, AiSkillRunNote) are left out, so the IT dashboards that read them
+(security audit, file lists, command log) stay empty. A dashboard built on the aggregated
+gauges still works, because metrics is true. The gauges carry developer and session_id.
+
+The primary tier alone receives the audit log entries (tool names, file paths, commands),
+whatever eventTypes lists. "logs": false in it-tier.json (Preflight 1.82.0 and later) stops
+that log reaching nr-it, so it is safe on a machine where nr-it is the only New Relic tier,
+and the script accepts a new install there at the default position. nr-it still goes last by
+default so a developer's own account stays primary. "logs": false does not cover OTLP export,
+which is off unless a user turns it on, and the gauges still carry developer and session_id.
+Data sent before this setting was in place stays in the IT account until someone deletes it.
 
 collectorHost sits inside destination in it-tier.json and is set to "us". It is a per-tier
 setting: it applies to nr-it only, so the user's own "default" tier and any collectorHost the
@@ -198,8 +227,10 @@ rotate /var/log/nr-preflight-rollout.log if you run it often.
 
 Requirements
 ------------
-Needs Preflight 1.81.0 or later: `preflight install --tier-file`, the per-tier `metrics` flag, the
-per-tier `collectorHost` and the user-scope MCP registration all ship in it.
+Needs Preflight 1.82.0 or later: `preflight install --tier-file`, the per-tier `metrics` flag, the
+per-tier `collectorHost`, the user-scope MCP registration (all 1.81.0) and the per-tier `logs` flag
+(1.82.0) ship in it. A build older than 1.82.0 does not know `logs`, so it would keep sending
+the audit log.
 The script stops after the package install, before touching any config, if the installed version
 lacks --tier-file. Older builds ignore `metrics`, so the old account just keeps events only.
 
