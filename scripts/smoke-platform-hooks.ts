@@ -25,12 +25,17 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
-const PROMPT =
-  "Create a file named greeting.txt containing 'hello world'. Then edit it, replacing 'world' with 'preflight'. Then list the files in this directory. One sentence report.";
-const TURN_TIMEOUT_MS = 5 * 60_000;
+import {
+  prepareCopilot,
+  prepareKiro,
+  toolVersion,
+  TURN_TIMEOUT_MS,
+  type Run,
+} from './platform-cli-turn.js';
+
 const PERSIST_WAIT_MS = 30_000;
 const REPO = resolve(import.meta.dirname, '..');
 
@@ -52,63 +57,30 @@ interface Surface {
   readonly prepare: (root: string, project: string, hookCommand: (sub: string) => string) => Run;
 }
 
-interface Run {
-  readonly args: readonly string[];
-  readonly env: Readonly<Record<string, string>>;
-}
-
-function writeJson(path: string, value: unknown): void {
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
-}
-
 const SURFACES: readonly Surface[] = [
   {
     label: 'kiro',
     binary: 'kiro-cli',
     platform: 'kiro',
-    prepare: (_root, project, hookCommand) => {
-      writeJson(join(project, '.kiro', 'agents', 'pf-smoke.json'), {
-        name: 'pf-smoke',
-        tools: ['*'],
-        hooks: {
-          preToolUse: [{ command: hookCommand('pre-tool') }],
-          postToolUse: [{ command: hookCommand('post-tool') }],
-        },
-      });
-      return {
-        args: ['chat', '--no-interactive', '--trust-all-tools', '--agent', 'pf-smoke', PROMPT],
-        env: {},
-      };
-    },
+    prepare: (_root, project, hookCommand): Run =>
+      prepareKiro(project, 'pf-smoke', {
+        preToolUse: hookCommand('pre-tool'),
+        postToolUse: hookCommand('post-tool'),
+      }),
   },
   {
     label: 'copilot',
     binary: 'copilot',
     platform: 'copilot',
-    prepare: (root, _project, hookCommand) => {
-      // The entries `preflight install --copilot` writes: a user-level file with PascalCase event names.
-      const copilotHome = join(root, 'copilot-home');
-      writeJson(join(copilotHome, 'hooks', 'pf-smoke.json'), {
-        version: 1,
-        hooks: {
-          PreToolUse: [{ type: 'command', command: hookCommand('pre-tool') }],
-          PostToolUse: [{ type: 'command', command: hookCommand('post-tool') }],
-          PostToolUseFailure: [{ type: 'command', command: hookCommand('post-tool-failure') }],
-        },
-      });
-      return {
-        args: ['-p', PROMPT, '--no-ask-user'],
-        env: { COPILOT_HOME: copilotHome, COPILOT_ALLOW_ALL: 'true' },
-      };
-    },
+    // The entries `preflight install --copilot` writes: a user-level file with PascalCase event names.
+    prepare: (root, project, hookCommand): Run =>
+      prepareCopilot(root, project, 'pf-smoke', 'user', {
+        PreToolUse: hookCommand('pre-tool'),
+        PostToolUse: hookCommand('post-tool'),
+        PostToolUseFailure: hookCommand('post-tool-failure'),
+      }),
   },
 ];
-
-function toolVersion(binary: string): string {
-  const out = spawnSync(binary, ['--version'], { encoding: 'utf8', timeout: 30_000 });
-  return out.error || out.status !== 0 ? 'unavailable' : (out.stdout.split('\n')[0] ?? '').trim();
-}
 
 /** The environment of the server and of every hook command: isolated HOME and storage, no New Relic key. */
 function isolatedEnv(root: string, port: number): Record<string, string> {
