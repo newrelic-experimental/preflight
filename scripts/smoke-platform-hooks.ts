@@ -84,7 +84,8 @@ const SURFACES: readonly Surface[] = [
     label: 'copilot-repo',
     binary: 'copilot',
     platform: 'copilot',
-    // The entries `preflight install --copilot --project` writes: a repository-level file, which sends camelCase payloads and raw tool names.
+    // A repository-level file with camelCase `bash` entries, which sends camelCase payloads and raw tool names.
+    // The file `preflight install --copilot --project` writes uses `command` entries and gets the user-level payload.
     prepare: (root, project, hookCommand): Run =>
       prepareCopilot(root, project, 'pf-smoke', 'repo', {
         preToolUse: hookCommand('pre-tool'),
