@@ -1939,7 +1939,7 @@ describe('breadcrumbs filed by writer', () => {
     expect(kiro.ancestors([1, 424280, 424281])?.sessionId).toBe('sess-old-collector');
   });
 
-  it.each(['kiro', 'copilot', 'copilot-sdk'])(
+  it.each(['kiro', 'copilot', 'copilot-app', 'copilot-sdk'])(
     'hands a %s engine the breadcrumbs of hooks that stamp no engine',
     (platformName) => {
       writeCrumb('unattributed', 'cwd', '-projects-shared', 'sess-unstamped');
@@ -1948,6 +1948,30 @@ describe('breadcrumbs filed by writer', () => {
         .find((a) => a.platformName === platformName)!;
       const engine = sessionBreadcrumbs(tmpDir, sessionBreadcrumbWriters(adapter));
       expect(engine.cwd('/projects/shared')).toBe('sess-unstamped');
+    },
+  );
+
+  const STAMPED_HOOK_ENGINES = ['codex', 'droid', 'gemini-cli', 'opencode', 'kilocode'];
+
+  it.each(STAMPED_HOOK_ENGINES)(
+    "hands a %s engine only its own writer's breadcrumbs, never unattributed or another engine's",
+    (platformName) => {
+      const adapter = createDefaultRegistry()
+        .getRegistered()
+        .find((a) => a.platformName === platformName)!;
+      const engine = () => sessionBreadcrumbs(tmpDir, sessionBreadcrumbWriters(adapter));
+      writeCrumb('unattributed', 'ppid', '424242', 'sess-unstamped');
+      writeCrumb('unattributed', 'cwd', '-projects-shared', 'sess-unstamped');
+      for (const other of STAMPED_HOOK_ENGINES.filter((w) => w !== platformName)) {
+        writeCrumb(other, 'ppid', '424242', `sess-${other}`);
+        writeCrumb(other, 'cwd', '-projects-shared', `sess-${other}`);
+      }
+      expect(engine().ppid(424242)).toBeNull();
+      expect(engine().cwd('/projects/shared')).toBeNull();
+      writeCrumb(platformName, 'ppid', '424242', `sess-${platformName}`);
+      writeCrumb(platformName, 'cwd', '-projects-shared', `sess-${platformName}`);
+      expect(engine().ppid(424242)).toBe(`sess-${platformName}`);
+      expect(engine().cwd('/projects/shared')).toBe(`sess-${platformName}`);
     },
   );
 

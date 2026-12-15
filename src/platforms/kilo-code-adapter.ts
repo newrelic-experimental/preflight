@@ -1,5 +1,4 @@
 import {
-  UNATTRIBUTED_BREADCRUMB_WRITER,
   type NormalizedToolCall,
   type PlatformAdapter,
   type PlatformConfig,
@@ -80,8 +79,8 @@ export class KiloCodeAdapter implements PlatformAdapter {
   // convention opencode, Codex, Droid, Cursor, and Gemini CLI already read.
   readonly capabilities = {
     instructionFilePaths: ['AGENTS.md'] as const,
-    // The documented plugin spawns the collector without naming an engine.
-    sessionBreadcrumbWriters: ['kilocode', UNATTRIBUTED_BREADCRUMB_WRITER] as const,
+    // The documented plugin spawns the collector with MCP_CLIENT=kilocode.
+    sessionBreadcrumbWriters: ['kilocode'] as const,
   };
 
   async initialize(_config: PlatformConfig): Promise<void> {

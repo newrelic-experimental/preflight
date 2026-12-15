@@ -89,7 +89,7 @@ export interface TokenReportHook {
 
 /**
  * The writer of a session breadcrumb whose hook command names no engine, as
- * Codex's documented `preflight-collector` command does.
+ * one set up before its engine's docs added the `MCP_CLIENT` stamp does.
  */
 export const UNATTRIBUTED_BREADCRUMB_WRITER = 'unattributed';
 
