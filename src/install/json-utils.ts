@@ -34,6 +34,19 @@ export function readJsonFileStrict(path: string): Record<string, unknown> {
   }
 }
 
+// ENOENT: the base doesn't exist yet (e.g. created by mkdirSync on first write), so
+// the raw value is all there is. All other errors (EACCES, EPERM) propagate — a
+// permission failure means the resolved base is unknown, which would defeat the
+// symlink guard.
+function resolveBase(base: string): string {
+  try {
+    return realpathSync(base);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return base;
+    throw err;
+  }
+}
+
 export function writeJsonFile(
   path: string,
   data: Record<string, unknown>,
@@ -49,24 +62,12 @@ export function writeJsonFile(
   // the Windows home path under /mnt/c/... when writing from WSL).
   const resolvedDir = realpathSync(dir);
   const resolvedPath = existsSync(path) ? realpathSync(path) : resolve(resolvedDir, basename(path));
-  const home = homedir();
-  const cwd = process.cwd();
-  // Resolve additionalAllowedBase so symlinked storage directories (e.g. ~/.newrelic-preflight
-  // → /data/shared/preflight) are correctly matched against the resolved target path.
+  // Resolve every base the same way as the target, so a HOME or project root reached
+  // through a symlink (macOS /var -> /private/var) still matches the resolved path.
+  const home = resolveBase(homedir());
+  const cwd = resolveBase(process.cwd());
   const resolvedAllowedBase =
-    additionalAllowedBase !== undefined
-      ? (() => {
-          try {
-            return realpathSync(additionalAllowedBase);
-          } catch (err) {
-            // ENOENT: path doesn't exist yet (created by mkdirSync above on first write).
-            // All other errors (EACCES, EPERM) propagate — a permission failure here
-            // means the resolved base is unknown, which would defeat the symlink guard.
-            if ((err as NodeJS.ErrnoException).code === 'ENOENT') return additionalAllowedBase;
-            throw err;
-          }
-        })()
-      : undefined;
+    additionalAllowedBase !== undefined ? resolveBase(additionalAllowedBase) : undefined;
   const check = (p: string) =>
     p === home ||
     p.startsWith(home + sep) ||
