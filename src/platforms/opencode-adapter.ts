@@ -1,5 +1,4 @@
 import {
-  UNATTRIBUTED_BREADCRUMB_WRITER,
   type NormalizedToolCall,
   type PlatformAdapter,
   type PlatformConfig,
@@ -64,8 +63,8 @@ export class OpencodeAdapter implements PlatformAdapter {
   // documented fallback (opencode's own "Claude Code Compatibility" mode).
   readonly capabilities = {
     instructionFilePaths: ['AGENTS.md'] as const,
-    // The documented plugin spawns the collector without naming an engine.
-    sessionBreadcrumbWriters: ['opencode', UNATTRIBUTED_BREADCRUMB_WRITER] as const,
+    // The documented plugin spawns the collector with MCP_CLIENT=opencode.
+    sessionBreadcrumbWriters: ['opencode'] as const,
   };
 
   async initialize(_config: PlatformConfig): Promise<void> {
