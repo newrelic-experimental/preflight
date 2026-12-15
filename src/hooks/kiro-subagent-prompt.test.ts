@@ -175,6 +175,25 @@ describe('Kiro CLI subagent (recorded payloads)', () => {
       expect(records.map((r) => r.toolName).sort()).toEqual(['Agent', 'Agent', 'Bash', 'Read']);
     });
 
+    it('ends the turn with one Stop and no nested Stop', () => {
+      const stops = parallel().flatMap((e, i) => (e.hook === 'Stop' ? [i] : []));
+
+      expect(stops).toEqual([parallel().length - 1]);
+    });
+
+    it('keeps suppressing a nested prompt that arrives between the two returns', () => {
+      const events = parallel();
+      const nested = events.filter((e) => e.hook === 'UserPromptSubmit').at(-1)!;
+      const firstReturn = events.findIndex((e) => e.hook === 'PostToolUse' && isSubagentCall(e));
+      const { prompts } = replay([
+        ...events.slice(0, firstReturn + 1),
+        nested,
+        ...events.slice(firstReturn + 1),
+      ]);
+
+      expect(prompts).toHaveLength(1);
+    });
+
     it('counts a prompt again once both calls have returned', () => {
       const events = parallel();
       const prompt = events.find((e) => e.hook === 'UserPromptSubmit')!;

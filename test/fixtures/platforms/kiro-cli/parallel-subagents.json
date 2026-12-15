@@ -163,7 +163,7 @@
           "run_in_background": false,
           "timeout": null
         },
-        "tool_response": "Output:\ntotal 8\ndrwxr-xr-x@ 4 cdehaan  staff  128 Jan 15 08:00 .\ndrwx------@ 5 cdehaan  staff  160 Jan 15 08:00 ..\ndrwxr-xr-x@ 3 cdehaan  staff   96 Jan 15 08:00 .kiro\n-rw-r--r--@ 1 cdehaan  staff   23 Jan 15 08:00 notes.txt\n\n\nExit Code: 0"
+        "tool_response": "Output:\ntotal 8\ndrwxr-xr-x@ 4 user  staff  128 Jan 15 08:00 .\ndrwx------@ 5 user  staff  160 Jan 15 08:00 ..\ndrwxr-xr-x@ 3 user  staff   96 Jan 15 08:00 .kiro\n-rw-r--r--@ 1 user  staff   23 Jan 15 08:00 notes.txt\n\n\nExit Code: 0"
       }
     },
     {
