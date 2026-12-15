@@ -169,9 +169,17 @@ describe('sanitizeCaptures', () => {
     ).toThrow(/user home path/);
   });
 
-  it('throws when the capturing home survives in a Windows spelling', () => {
+  it('replaces the account name inside a Windows spelling of the home', () => {
+    const { events } = sanitizeCaptures(
+      [makeKiroPre({ tool_input: { path: 'C:\\Users\\someone\\a.txt' } })],
+      { platform: 'kiro-cli', homeDir: HOME },
+    );
+    expect(events[0]!.payload.tool_input).toEqual({ path: 'C:\\Users\\user\\a.txt' });
+  });
+
+  it('throws when the capturing home survives in a spelling the scrub cannot reach', () => {
     expect(() =>
-      sanitizeCaptures([makeKiroPre({ tool_input: { path: 'C:\\Users\\someone\\a.txt' } })], {
+      sanitizeCaptures([makeKiroPre({ tool_input: { path: '%2FUsers%2Fsomeone%2Fa.txt' } })], {
         platform: 'kiro-cli',
         homeDir: HOME,
       }),
@@ -252,6 +260,22 @@ describe('sanitizeCaptures', () => {
         }),
       ).toThrow(/no hook_event_name/);
     });
+  });
+});
+
+describe('sanitizeCaptures the account name a tool printed', () => {
+  it('replaces the owner column of an ls listing with the fixture account', () => {
+    const capture = makeCapture({
+      hook_event_name: 'PostToolUse',
+      session_id: 'real-session-0001',
+      cwd: '/tmp/w',
+      tool_response:
+        'drwxr-xr-x@ 4 someone  staff  128 Dec 11 01:44 .\n-rw-r--r--@ 1 someone  staff  23 Dec 11 01:44 notes.txt',
+    });
+    const { events } = sanitizeCaptures([capture], { platform: 'kiro-cli', homeDir: HOME });
+    expect(events[0]!.payload.tool_response).toBe(
+      'drwxr-xr-x@ 4 user  staff  128 Jan 15 08:00 .\n-rw-r--r--@ 1 user  staff  23 Jan 15 08:00 notes.txt',
+    );
   });
 });
 

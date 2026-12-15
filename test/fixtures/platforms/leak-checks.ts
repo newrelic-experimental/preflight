@@ -39,10 +39,29 @@ function normalizePaths(text: string): string {
   return decoded.replace(/\\+/g, '/').replace(/\/{2,}/g, '/');
 }
 
+/** The account name every fixture uses, the last segment of the fixture's own `/home/user`. */
+export const FIXTURE_ACCOUNT_NAME = 'user';
+
+/**
+ * The capturing user's account name as a whole word: the last segment of their
+ * home directory, which `ls -l`, `whoami` and `stat` print without any path
+ * around it. Undefined when the name is too short to match safely or is already
+ * the fixture's own.
+ */
+export function accountNamePattern(homeDir: string, flags: string): RegExp | undefined {
+  const name = normalizePaths(homeDir).split('/').filter(Boolean).at(-1);
+  if (name === undefined || name.length < 3 || name.toLowerCase() === FIXTURE_ACCOUNT_NAME) {
+    return undefined;
+  }
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![\\w.-])${escaped}(?![\\w.-])`, flags);
+}
+
 /** What is still identifying in `text`, as short labels. Empty when it is safe to commit. */
 export function findLeaks(text: string, homeDir: string): string[] {
   const normalized = normalizePaths(text);
   const leaks: string[] = [];
+  if (accountNamePattern(homeDir, 'i')?.test(normalized)) leaks.push('the account name');
   if (
     homeDir.length > 1 &&
     normalized.toLowerCase().includes(normalizePaths(homeDir).toLowerCase())

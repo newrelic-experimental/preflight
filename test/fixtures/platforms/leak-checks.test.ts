@@ -79,3 +79,26 @@ describe('findLeaks capture-time values', () => {
     expect(findLeaks(text, HOME)).toContain('a user id');
   });
 });
+
+describe('findLeaks the account name', () => {
+  it.each([
+    ['an ls owner column', '-rw-r--r--@ 1 someone  staff  23 Jan 15 08:00 notes.txt'],
+    ['a whoami line', 'someone\n'],
+    ['a different case', 'Someone owns this'],
+  ])('finds the capturing account name in %s', (_form, text) => {
+    expect(findLeaks(text, HOME)).toContain('the account name');
+  });
+
+  it.each([
+    ['a longer word', 'someoneelse and someone-else'],
+    ['a dotted name', 'someone.example'],
+    ['the fixture account', '-rw-r--r-- 1 user staff 23 Jan 15 08:00 notes.txt'],
+  ])('does not take %s for the account name', (_form, text) => {
+    expect(findLeaks(text, HOME)).toEqual([]);
+  });
+
+  it('has no account name to look for in the fixture home or a short one', () => {
+    expect(findLeaks('user owns it', '/home/user')).toEqual([]);
+    expect(findLeaks('ab owns it', '/Users/ab')).toEqual([]);
+  });
+});
