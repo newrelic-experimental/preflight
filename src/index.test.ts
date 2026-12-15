@@ -1190,33 +1190,38 @@ describe('stdio integration', () => {
       }
     }, 30000);
 
-    it('lets a Codex engine adopt its unstamped hook run inside a Claude Code shell, and keeps Claude Code off it', async () => {
+    it('keeps a Codex engine and Claude Code off an unstamped hook run inside a Claude Code shell, and adopts a stamped one', async () => {
       const engine = await startEngine({ MCP_CLIENT: 'codex' });
-      try {
-        await engine.connect();
-        const hook = spawnSync(
+      const runHook = (sessionId: string, stamp: Record<string, string>) =>
+        spawnSync(
           'node',
           [resolve(__dirname, '..', 'dist', 'hooks', 'collector-script.js'), 'pre-tool'],
           {
             input: JSON.stringify({
-              session_id: 'codex-session-id',
+              session_id: sessionId,
               cwd: engine.cwd,
               hook_event_name: 'PreToolUse',
               tool_name: 'Bash',
               tool_input: { command: 'ls' },
-              tool_use_id: 'toolu_codex',
+              tool_use_id: `toolu_${sessionId}`,
             }),
             env: {
               ...envWithoutTerminalPlatform({
                 CLAUDECODE: '1',
                 CLAUDE_CODE_SESSION_ID: 'claude-session-id',
               }),
+              ...stamp,
               NEW_RELIC_AI_MCP_STORAGE_PATH: engine.storagePath,
             },
             timeout: 5000,
           },
         );
-        expect(hook.status).toBe(0);
+      try {
+        await engine.connect();
+        expect(runHook('unstamped-session-id', {}).status).toBe(0);
+        await pastSeveralPollTicks();
+        expect(await engine.sessionId()).toBeNull();
+        expect(runHook('codex-session-id', { MCP_CLIENT: 'codex' }).status).toBe(0);
         expect(await engine.waitForSessionId('codex-session-id')).toBe('codex-session-id');
         expect(
           existsSync(
