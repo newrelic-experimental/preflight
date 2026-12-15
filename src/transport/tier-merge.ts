@@ -11,7 +11,8 @@ import { isAbsolute } from 'node:path';
  * - The first `nr` tier is the primary tier, so where the new tier goes matters.
  *   The primary tier receives the audit log whatever its `eventTypes` say, so an
  *   `nr` tier that would become primary is refused unless the caller asked for
- *   `first`. A config with no `nr` account of its own hits this at `last` too.
+ *   `first` or the tier sets `logs: false`, which keeps the audit log off it. A
+ *   config with no `nr` account of its own hits this at `last` too.
  * - A `licenseKeyCommand` must start with an absolute path, as config load requires.
  * - `tiers` under `mode: 'local'` fails config load, so local or unset becomes `both`.
  * - Cloud and both modes still require a top-level key, so a config that has none
@@ -59,7 +60,7 @@ export class TierWouldBePrimaryError extends Error {
     super(
       `Tier "${tierName}" would become the primary tier: ${cause}. ` +
         'The primary tier receives the audit log (tool names, file paths, commands) whatever its eventTypes say. ' +
-        `${fix}, or put this tier first to make it the primary tier on purpose.`,
+        `${fix}, put this tier first to make it the primary tier on purpose, or set "logs": false on it to keep the audit log off it.`,
     );
     this.name = 'TierWouldBePrimaryError';
     this.tierName = tierName;
@@ -159,16 +160,18 @@ export function mergeTier(
   }
 
   const isNrTier = (tier.destination as Json).type === 'nr';
-  if (
-    isNrTier &&
-    position !== 'first' &&
-    !base.some((t) => isRecord(t) && isRecord(t.destination) && t.destination.type === 'nr')
-  ) {
+  const logsOff = tier.logs === false;
+  const hasNrBase = base.some(
+    (t) => isRecord(t) && isRecord(t.destination) && t.destination.type === 'nr',
+  );
+  if (isNrTier && position !== 'first' && !hasNrBase && !logsOff) {
     throw new TierWouldBePrimaryError(tier.name, existingTiers ? 'no-nr-tier' : 'no-account');
   }
-  if (isNrTier && position === 'first') {
+  if (isNrTier && (position === 'first' || !hasNrBase)) {
     notes.push(
-      `"${tier.name}" is now the primary tier: it receives the audit log (tool names, file paths, commands).`,
+      logsOff
+        ? `"${tier.name}" is now the primary tier. Its logs are off, so the audit log (tool names, file paths, commands) is not sent.`
+        : `"${tier.name}" is now the primary tier: it receives the audit log (tool names, file paths, commands).`,
     );
   }
 

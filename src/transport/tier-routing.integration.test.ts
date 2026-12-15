@@ -327,3 +327,44 @@ describe('backward compatibility (spec § Testing plan — no tiers array)', () 
     expect((mockSendLogs.mock.calls[0] as unknown[])[1]).toBe('lk-personal');
   });
 });
+
+describe('logs: false on the primary tier', () => {
+  function makeCentralTiers(extra?: Record<string, unknown>): readonly ResolvedTier[] {
+    return validateTiers([
+      {
+        name: 'central',
+        destination: { type: 'nr', licenseKey: 'lk-central', accountId: '11111' },
+        eventTypes: ['AiCodingTask'],
+        ...extra,
+      },
+    ]);
+  }
+
+  it('sends the audit log to the primary tier when logs is unset', async () => {
+    const { sendEventsFn } = makeRecordingTransport();
+    const manager = new NrIngestManager(makeOptions({ tiers: makeCentralTiers(), sendEventsFn }));
+
+    manager.ingestToolCall(makeRecord({ toolName: 'Bash' }));
+    manager.start();
+    await manager.stop();
+
+    expect(mockSendLogs).toHaveBeenCalled();
+    expect((mockSendLogs.mock.calls[0] as unknown[])[1]).toBe('lk-central');
+  });
+
+  it('sends no audit log, but still sends events and metrics, when logs is false', async () => {
+    const { sends, sendEventsFn } = makeRecordingTransport();
+    const manager = new NrIngestManager(
+      makeOptions({ tiers: makeCentralTiers({ logs: false }), sendEventsFn }),
+    );
+
+    manager.ingestToolCall(makeRecord({ toolName: 'Bash' }));
+    manager.ingestCodingTask(makeTask());
+    manager.start();
+    await manager.stop();
+
+    expect(mockSendLogs).not.toHaveBeenCalled();
+    expect(mockSendMetrics).toHaveBeenCalled();
+    expect(sends.flatMap((s) => [...s.eventTypes])).toContain('AiCodingTask');
+  });
+});

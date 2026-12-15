@@ -192,11 +192,12 @@ See [README.md → Local mode](./README.md#local-mode) for the full local-mode s
 
 Off unless you configure it. When a `tiers` array is present (requires `mode: "cloud"` or `"both"`), each configured tier is an **additional egress destination** for the event types it names — another New Relic account, or a directory on disk that may be a shared network share.
 
-Three things to know before enabling it:
+Four things to know before enabling it:
 
 1. **Routing is event-type-level, not field-level.** A tier that receives `AiToolCall` receives the whole event, including the redacted-but-present `command` and `filePath` attributes. There is no per-tier field projection.
 2. **Preflight warns, but does not stop you.** Routing a `personal-only` event type (`AiToolCall`, `AiMcpToolCall`, `AiWorkflowRun`, `AiAntiPattern`, `AiAuditEvent`, `AiSkillRunNote`) to any tier other than `default` logs a warning on stderr and proceeds.
 3. **Gauges follow `metrics`, not `eventTypes`.** A tier with `metrics: true` also receives the aggregated `ai.*` gauges, whatever its `eventTypes` lists. Depending on the gauge, they carry `developer`, `session_id`, `team_id`, `project_id`, `org_id` and `repo_url`, as `AiCodingTask` does.
+4. **The primary tier also receives the audit log, whatever its `eventTypes` say.** The first New Relic tier gets a New Relic Logs entry for each tool call, carrying the tool name, file path and command (secrets redacted). Set `"logs": false` on a primary tier that must not receive them, such as an organization account. Without it, that detail goes to the primary tier even when its `eventTypes` list only `safe-shared` types.
 
 The conservative shape is to keep `["*"]` on your own `default`/personal tier and give every shared tier an explicit list drawn only from the `safe-shared` category (`AiCodingTask`, `AiSubagentTurn`, `AiTurnCost`, `AiSkillRun`, `AiWorkUnit`, `AiSkillRunSummary`, `AiRetryAlert`, `AiContextSnapshot`, `AiBudgetWarning`, `AiProxyRequest`, `AiObservabilityHealth`). See [docs/ADVANCED.md § Multi-Tier Telemetry Routing](./docs/ADVANCED.md#multi-tier-telemetry-routing) for the field reference and the full categorization table.
 

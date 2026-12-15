@@ -313,6 +313,7 @@ Requires `mode: "cloud"` or `mode: "both"`. Tiers fan out the cloud export path;
 | `destination.path`              | `local` only | Directory for JSONL output. Relative paths are resolved to absolute at config load.                                                                                                                                                             |
 | `eventTypes`                    | yes          | Non-empty. Either `["*"]` (everything) or an explicit list of known event types.                                                                                                                                                                |
 | `metrics`                       | no           | `nr` only. `true` sends this tier the aggregated gauges too. See [Gauges on more than one tier](#gauges-on-more-than-one-tier).                                                                                                                 |
+| `logs`                          | no           | `nr` only, default `true`. `false` keeps the audit log entries (tool, file path, command) out of the NR Logs API when this tier is primary. See [Primary tier](#primary-tier). Rejected on a `local` tier.                                      |
 
 There is no environment variable for `tiers`. Edit the config file, add one tier with `preflight install --tier-file`, or answer the tier questions in `preflight setup`.
 
@@ -322,7 +323,7 @@ There is no environment variable for `tiers`. Edit the config file, add one tier
 
 - **Keeps the existing account.** A flat `licenseKey`/`licenseKeyCommand` and `accountId` are written out as a `default` tier with `eventTypes: ["*"]` and `metrics: true`. Once a `tiers` array exists the flat key no longer ships, so without this the user's own telemetry would stop.
 - **Places the tier.** The new tier is appended by default, so the user's own account stays the primary tier. The primary tier alone carries the audit log entries (tool, file path, command), OTLP and send-health, whatever its `eventTypes` say. `--tier-position first` puts the new tier first, which makes it primary if it is an `nr` tier; use it for an IT account that should receive everything.
-- **Refuses to make a tier primary unasked.** When the config has no `nr` account of its own (no config, `{"mode":"local"}`, or no key), an `nr` tier added last would still be the first `nr` tier, so the primary. Install then stops before writing any file and says why. Pass `--license-key` to add the user's own account in the same run, or `--tier-position first` to make the tier primary on purpose. The setup wizard's "First" answer is the same choice. A `tiers` array with only `local` tiers refuses too, even beside a top-level key, because the array replaces that key at load; there only `--tier-position first` or an `nr` tier of the user's own helps, and the message says so.
+- **Refuses to make a tier primary unasked.** When the config has no `nr` account of its own (no config, `{"mode":"local"}`, or no key), an `nr` tier added last would still be the first `nr` tier, so the primary. Install then stops before writing any file and says why. Pass `--license-key` to add the user's own account in the same run, or `--tier-position first` to make the tier primary on purpose. A tier that sets `"logs": false` is not refused, because the audit log never reaches it. The setup wizard's "First" answer is the same choice. A `tiers` array with only `local` tiers refuses too, even beside a top-level key, because the array replaces that key at load; there only `--tier-position first` or an `nr` tier of the user's own helps, and the message says so.
 - **Is idempotent by tier name.** A second run with a tier of the same name changes nothing, so a script can run on every machine.
 - **Leaves an existing `tiers` array alone** and only adds the new tier.
 - **Moves `mode` from `local` or unset to `both`**, because `tiers` under `local` fails config load. `cloud` and `both` are kept.
@@ -354,6 +355,19 @@ The first `nr`-type tier in the array is the **primary tier**. It carries:
 - the `nr_observe_health` event-send health counters
 
 Logs and OTLP stay on the primary tier. Gauges go to the primary tier and to any other `nr` tier that sets `metrics: true`. At least one `nr`-type tier is required; a `tiers` array containing only `local` destinations fails config load.
+
+The audit log entries carry the tool name, file path and command (secrets redacted) of every call, whatever the primary tier's `eventTypes` say. To keep them out of a primary tier, set `"logs": false` on it. The tier still receives its events, the gauges, OTLP and send-health. Use it when the primary tier is an organization account, which is the case on a machine with no New Relic account of its own:
+
+```jsonc
+{
+  "name": "org",
+  "destination": { "type": "nr", "licenseKeyCommand": ["/usr/local/libexec/nr-key"] },
+  "eventTypes": ["AiCodingTask", "AiTurnCost", "AiBudgetWarning"],
+  "logs": false,
+}
+```
+
+`logs: false` has no effect on a tier that is not primary, because only the primary tier ever receives the entries. It does not turn off the `AiAuditEvent` event: leave `AiAuditEvent` out of `eventTypes` to keep that event off the tier too. It does not cover OTLP export, which is off unless `otlp.transport` is `otlp` or `both`.
 
 ### Gauges on more than one tier
 

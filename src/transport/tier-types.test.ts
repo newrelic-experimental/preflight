@@ -319,6 +319,46 @@ describe('validateTiers()', () => {
     });
   });
 
+  describe('logs', () => {
+    it('leaves a tier without logs unflagged', () => {
+      const [tier] = validateTiers([makeNrTier()]);
+      expect(tier).not.toHaveProperty('logs');
+    });
+
+    it('keeps logs: false on the primary tier', () => {
+      const [primary] = validateTiers([makeNrTier({ logs: false })]);
+      expect(primary.logs).toBe(false);
+    });
+
+    it('drops logs: true so the resolved shape matches an unset tier', () => {
+      const [tier] = validateTiers([makeNrTier({ logs: true })]);
+      expect(tier).not.toHaveProperty('logs');
+    });
+
+    it('throws when logs is not a boolean', () => {
+      expect(() => validateTiers([makeNrTier({ logs: 'no' })])).toThrow(
+        /Tier "personal" logs must be true or false/,
+      );
+    });
+
+    it('throws when a local tier sets logs', () => {
+      expect(() => validateTiers([makeNrTier(), makeLocalTier({ logs: false })])).toThrow(
+        /Tier "org" sets logs on a destination.type='local' tier/,
+      );
+    });
+
+    it('warns about a non-default primary tier without naming audit entries when logs is false', () => {
+      validateTiers([makeNrTier({ name: 'central', logs: false })]);
+      validateTiers([makeNrTier({ name: 'central' })]);
+      const warnings = stderrSpy.mock.calls
+        .map((call: unknown[]) => JSON.stringify(call[0]))
+        .filter((line: string) => line.includes('Primary tier is not named'));
+      expect(warnings).toHaveLength(2);
+      expect(warnings[0]).not.toContain('NR Logs API audit entries');
+      expect(warnings[1]).toContain('NR Logs API audit entries');
+    });
+  });
+
   it('throws when an nr tier accountId is not 1-12 digits', () => {
     expect(() =>
       validateTiers([
