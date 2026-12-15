@@ -1,0 +1,210 @@
+{
+  "meta": {
+    "platform": "copilot-cli-pascal",
+    "surface": "cli",
+    "toolVersion": "1.0.125",
+    "capturedOn": "2026-12-15",
+    "scenario": "shell-unfinished-killed-background",
+    "description": "A shell command still running at its wait limit, one killed with SIGKILL, and a background command read back",
+    "hookLabelSource": "payload"
+  },
+  "hookEnvNames": [
+    "COPILOT_ALLOW_ALL",
+    "COPILOT_CLI",
+    "COPILOT_CLI_BINARY_VERSION",
+    "COPILOT_CLI_PATH",
+    "COPILOT_CLI_RESOLVED_DIST_DIR",
+    "COPILOT_DEBUG_NONCE",
+    "COPILOT_HOME",
+    "COPILOT_HOOK_DEPTH",
+    "COPILOT_HOOK_DIR",
+    "COPILOT_PROJECT_DIR"
+  ],
+  "events": [
+    {
+      "hook": "SessionStart",
+      "payload": {
+        "hook_event_name": "SessionStart",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:00.000Z",
+        "cwd": "/work/project",
+        "source": "new",
+        "initial_prompt": "Run these three shell commands one after another, each separately, and report nothing else: (1) sh -c 'sleep 30' with a 3 second timeout parameter if the shell tool has one; (2) sh -c 'kill -9 $$'; (3) start 'sleep 2; exit 4' in the background (async mode) and then read its output when done."
+      }
+    },
+    {
+      "hook": "UserPromptSubmit",
+      "payload": {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:00.100Z",
+        "cwd": "/work/project",
+        "prompt": "Run these three shell commands one after another, each separately, and report nothing else: (1) sh -c 'sleep 30' with a 3 second timeout parameter if the shell tool has one; (2) sh -c 'kill -9 $$'; (3) start 'sleep 2; exit 4' in the background (async mode) and then read its output when done."
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "hook_event_name": "PreToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:00.200Z",
+        "cwd": "/work/project",
+        "tool_use_id": "toolu_fixture-call-0001",
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "sh -c 'sleep 30'",
+          "description": "Run sleep 30",
+          "initial_wait": 30
+        }
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "hook_event_name": "PostToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:00.300Z",
+        "cwd": "/work/project",
+        "tool_use_id": "toolu_fixture-call-0001",
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "sh -c 'sleep 30'",
+          "description": "Run sleep 30",
+          "initial_wait": 30
+        },
+        "tool_result": {
+          "result_type": "success",
+          "text_result_for_llm": "<command with shellId: 0 is still running after 30 seconds. The command is still running but hasn't produced output yet. You will be automatically notified when it completes; if you need the command to complete end your response with no tool calls to wait for the notification, or use stop_bash to stop it.>"
+        }
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "hook_event_name": "PreToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:00.400Z",
+        "cwd": "/work/project",
+        "tool_use_id": "toolu_fixture-call-0002",
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "sh -c 'kill -9 $$'",
+          "description": "Run self-kill shell"
+        }
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "hook_event_name": "PostToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:00.500Z",
+        "cwd": "/work/project",
+        "tool_use_id": "toolu_fixture-call-0002",
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "sh -c 'kill -9 $$'",
+          "description": "Run self-kill shell"
+        },
+        "tool_result": {
+          "result_type": "success",
+          "text_result_for_llm": "\n<shellId: 1 completed with exit code 137>"
+        }
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "hook_event_name": "PreToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:00.600Z",
+        "cwd": "/work/project",
+        "tool_use_id": "toolu_fixture-call-0003",
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "sleep 2; exit 4",
+          "description": "Run sleep then exit 4",
+          "mode": "async",
+          "shellId": "bg3"
+        }
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "hook_event_name": "PostToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:00.700Z",
+        "cwd": "/work/project",
+        "tool_use_id": "toolu_fixture-call-0003",
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "sleep 2; exit 4",
+          "description": "Run sleep then exit 4",
+          "mode": "async",
+          "shellId": "bg3"
+        },
+        "tool_result": {
+          "result_type": "success",
+          "text_result_for_llm": "<command started in background with shellId: bg3>"
+        }
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "hook_event_name": "PreToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:00.800Z",
+        "cwd": "/work/project",
+        "tool_use_id": "toolu_fixture-call-0004",
+        "tool_name": "read_bash",
+        "tool_input": {
+          "delay": 5,
+          "shellId": "bg3"
+        }
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "hook_event_name": "PostToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:00.900Z",
+        "cwd": "/work/project",
+        "tool_use_id": "toolu_fixture-call-0004",
+        "tool_name": "read_bash",
+        "tool_input": {
+          "delay": 5,
+          "shellId": "bg3"
+        },
+        "tool_result": {
+          "result_type": "success",
+          "text_result_for_llm": "\n<shellId: bg3 completed with exit code 4>"
+        }
+      }
+    },
+    {
+      "hook": "Stop",
+      "payload": {
+        "hook_event_name": "Stop",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:01.000Z",
+        "cwd": "/work/project",
+        "transcript_path": "/work/scratch/copilot-home/session-state/00000000-0000-4000-8000-000000000001/events.jsonl",
+        "stop_reason": "end_turn",
+        "stop_hook_active": false
+      }
+    },
+    {
+      "hook": "SessionEnd",
+      "payload": {
+        "hook_event_name": "SessionEnd",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:01.100Z",
+        "cwd": "/work/project",
+        "reason": "complete"
+      }
+    }
+  ]
+}
