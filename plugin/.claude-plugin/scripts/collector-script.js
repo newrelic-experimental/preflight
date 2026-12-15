@@ -2225,11 +2225,13 @@ function findCreatedPr(output) {
   return prs.size === 1 ? [...prs.values()][0] : void 0;
 }
 var COPILOT_SHELL_EXIT_RE = /<shellId: [^\s>]+ completed with exit code (\d{1,3})>\s*$/;
+var QUOTED_SPAN_RE = /"(?:[^"\\]|\\.)*"|'[^']*'/g;
 var EXIT_ONE_IS_ANSWER = /* @__PURE__ */ new Set(["grep", "egrep", "fgrep", "rg", "diff", "test", "["]);
 function isShellFailure(exitCode, command) {
   if (exitCode === 0) return false;
   if (exitCode !== 1 || typeof command !== "string") return true;
-  const last = command.split(/&&|\|\||;|\||\n/).pop() ?? "";
+  const unquoted = command.replace(QUOTED_SPAN_RE, '""');
+  const last = unquoted.split(/&&|\|\||;|\||\n/).pop() ?? "";
   const words = last.trim().split(/\s+/);
   while (words.length > 1 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0])) words.shift();
   const program = (words[0] ?? "").split("/").pop() ?? "";

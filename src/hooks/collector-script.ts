@@ -939,6 +939,8 @@ function findCreatedPr(
 // match nothing here and record none.
 const COPILOT_SHELL_EXIT_RE = /<shellId: [^\s>]+ completed with exit code (\d{1,3})>\s*$/;
 
+const QUOTED_SPAN_RE = /"(?:[^"\\]|\\.)*"|'[^']*'/g;
+
 // Programs whose exit 1 means "no match", "differs" or "false" rather than an
 // error. Claude Code records that exit as an ordinary result, not a failure.
 const EXIT_ONE_IS_ANSWER = new Set(['grep', 'egrep', 'fgrep', 'rg', 'diff', 'test', '[']);
@@ -949,7 +951,9 @@ const EXIT_ONE_IS_ANSWER = new Set(['grep', 'egrep', 'fgrep', 'rg', 'diff', 'tes
 function isShellFailure(exitCode: number, command: unknown): boolean {
   if (exitCode === 0) return false;
   if (exitCode !== 1 || typeof command !== 'string') return true;
-  const last = command.split(/&&|\|\||;|\||\n/).pop() ?? '';
+  // Quoted text is blanked first, so a `|`, `;` or `&&` inside a search pattern is not a separator.
+  const unquoted = command.replace(QUOTED_SPAN_RE, '""');
+  const last = unquoted.split(/&&|\|\||;|\||\n/).pop() ?? '';
   const words = last.trim().split(/\s+/);
   while (words.length > 1 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0])) words.shift();
   const program = (words[0] ?? '').split('/').pop() ?? '';
