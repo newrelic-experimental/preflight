@@ -15,12 +15,13 @@ Copilot CLI sends one of two payload shapes depending on where its hooks file li
 | `write-edit-list` (create, edit, list)                                         | 3.10.2          | 3.10.2        | 1.0.124              | 1.0.124       |
 | `mcp-tool` (local stdio MCP server)                                            | 3.10.2          | 3.10.2        | 1.0.124              | 1.0.124       |
 | `subagent` (delegated directory listing)                                       | 3.10.2          | 3.10.2        | 1.0.124              | 1.0.124       |
+| `parallel-subagents` (two subagents started in one step)                       | 3.10.2          |               |                      |               |
 | `denied` (shell command refused by a deny rule)                                |                 |               | 1.0.124              | 1.0.124       |
 | `installed-project-file` (file `preflight install --copilot --project` writes) |                 |               | 1.0.124              |               |
 | `skill-and-steering-load` (steering, then skill)                               | 3.10.2          |               |                      |               |
 | `skill-slash-command` (skill run with `/<name>`)                               | 3.10.2          |               |                      |               |
 
-Every capture is dated 2026-12-10 except the two skill scenarios, which are dated 2026-12-11 and `installed-project-file`, which is dated 2026-12-13. The tools update themselves, so each capture run checked the tool version before and after and the file records the version it ran on. Kiro v2 would not attempt the missing-file read, so it has no failed-read fixture. Kiro ran an untrusted shell command without refusing it in headless mode, so Kiro has no denied fixture. The two skill scenarios were recorded on engine v3 only, from a workspace `.kiro/hooks/*.json` file; engine v2 was not recorded loading a skill.
+Every capture is dated 2026-12-10 except the two skill scenarios, which are dated 2026-12-11, `installed-project-file`, which is dated 2026-12-13, and `parallel-subagents`, which is dated 2026-12-15. The tools update themselves, so each capture run checked the tool version before and after and the file records the version it ran on. Kiro v2 would not attempt the missing-file read, so it has no failed-read fixture. Kiro ran an untrusted shell command without refusing it in headless mode, so Kiro has no denied fixture. The two skill scenarios were recorded on engine v3 only, from a workspace `.kiro/hooks/*.json` file; engine v2 was not recorded loading a skill.
 
 ## What the captures show
 
@@ -77,3 +78,14 @@ When it reports real drift, record a new fixture as below and update the adapter
    The script swaps paths, session ids, tool-call ids and timestamps for fixed values, runs `redactSecrets()` over every string, and fails if a home path or email address is still there. Read the output before committing it. Redaction is pattern-based, and a prompt or file the model read could hold anything.
 
 `platform-fixture.test.ts` checks every committed fixture for leaked paths, leaked addresses, anything `redactSecrets()` would still change, a single session id, and a detector-only env list.
+
+## Live hook smoke test
+
+The corpus proves what each tool sends. To prove the built collector turns it into a session, run, with Kiro CLI and Copilot CLI installed and logged in:
+
+```bash
+npm run build:server
+npm run smoke:platforms
+```
+
+It starts a local Preflight under a throwaway `HOME` and storage directory with no New Relic key, runs one real turn per tool that creates, edits and lists a file with the built collector as the hook command, and checks the persisted session: the platform stamp, the three calls, the written file recorded as modified, and no harvest or ingest log lines. The tools themselves run under your real `HOME` so their logins work, and only the hook commands see the throwaway one. It runs Kiro and Copilot with a user-level hooks file and with a repository-level file of `bash` entries, the shape that sends `camelCase` payloads and raw tool names. The file `preflight install --copilot --project` writes uses `command` entries and gets the user-level payload. Pass `--only kiro` or `--only copilot` for one tool (or `--only copilot-user` or `--only copilot-repo` for one hooks file), and `--port` if 7795 is taken. It exits 1 if any check fails.
