@@ -1228,6 +1228,8 @@ export class NrIngestManager {
    */
   private readonly metricSchedulers: readonly HarvestScheduler[];
   private readonly primaryTierName: string;
+  /** False when the primary tier set `logs: false`: audit entries are not sent to the NR Logs API. */
+  private readonly primaryAuditLogs: boolean;
   private readonly logIngest: LogIngestManager;
   private readonly sessionTracker: SessionTracker;
   private readonly proxyMetrics: ProxyMetricsTracker;
@@ -1401,6 +1403,7 @@ export class NrIngestManager {
     let primaryTierName: string | null = null;
     let primaryLicenseKey: string | null = null;
     let primaryTransportOptions: TransportOptions | null = null;
+    let primaryAuditLogs = true;
     const seenTierNames = new Set<string>();
 
     for (const tier of tiers) {
@@ -1454,6 +1457,7 @@ export class NrIngestManager {
         primaryTierName = tier.name;
         primaryLicenseKey = tier.destination.licenseKey;
         primaryTransportOptions = tierTransportOptions;
+        primaryAuditLogs = tier.logs !== false;
       }
     }
 
@@ -1472,6 +1476,7 @@ export class NrIngestManager {
     }
     this.metricSchedulers = metricSchedulers;
     this.primaryTierName = primaryTierName;
+    this.primaryAuditLogs = primaryAuditLogs;
 
     logger.info('Telemetry tiers resolved', {
       tiers: summarizeTiers(tiers),
@@ -1586,7 +1591,10 @@ export class NrIngestManager {
     return this.running;
   }
 
-  /** Sends an audit record as an AiAuditEvent and an NR Logs API entry. */
+  /**
+   * Sends an audit record as an AiAuditEvent and an NR Logs API entry. The log
+   * entry goes to the primary tier only, and not at all when that tier sets `logs: false`.
+   */
   ingestAuditRecord(record: AuditRecord): void {
     // The audit trail drops synthetic ids (pending-, local-, proxy-), so the
     // fallback does too, or a placeholder id would reach New Relic.
@@ -1603,7 +1611,7 @@ export class NrIngestManager {
         repoUrl: this.repoUrl,
       }),
     );
-    this.logIngest.addAuditRecord(attributed);
+    if (this.primaryAuditLogs) this.logIngest.addAuditRecord(attributed);
   }
 
   ingestToolCall(record: ToolCallRecord, auditRecord?: AuditRecord): void {
