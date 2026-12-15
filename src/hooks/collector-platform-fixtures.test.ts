@@ -129,6 +129,9 @@ describe.each([
   ['subagent'],
   ['denied'],
   ['installed-project-file'],
+  ['shell-nonzero-exit'],
+  ['shell-grep-no-match'],
+  ['shell-unfinished-killed-background'],
 ])('collector replaying copilot-cli-pascal/%s', (scenario) => {
   const fixture = loadPlatformFixture('copilot-cli-pascal', scenario);
 
@@ -258,6 +261,8 @@ describe.each([
   ['mcp-tool'],
   ['subagent'],
   ['denied'],
+  ['shell-nonzero-exit'],
+  ['shell-grep-no-match'],
 ])('collector replaying copilot-cli/%s', (scenario) => {
   const fixture = loadPlatformFixture('copilot-cli', scenario);
   const sentPre = fixture.events.filter((e) => e.hook === 'preToolUse');
@@ -292,6 +297,159 @@ describe('collector replaying a repository-level Copilot call that fails', () =>
     expect(post.success).toBe(false);
     expect(post.error).toBe(failed.payload.error);
     expect(posts.filter((l) => l.success === true)).toHaveLength(2);
+  });
+});
+
+describe.each([
+  ['copilot-cli-pascal', 'PostToolUse', 'Bash'],
+  ['copilot-cli', 'postToolUse', 'bash'],
+])('collector replaying a %s shell command that exits non-zero', (platform, hook, rawTool) => {
+  const posts = (): BufferLine[] =>
+    toolLines(replay(loadPlatformFixture(platform, 'shell-nonzero-exit'), 'copilot'), 'post');
+
+  it('records the exit code the result text states, and a failure for a non-zero one', () => {
+    const shellPosts = posts().filter((l) => l.tool === rawTool);
+    expect(shellPosts).toHaveLength(2);
+    const byExit = Object.fromEntries(
+      shellPosts.map((l) => [(l.toolOutput as { exitCode: number }).exitCode, l.success]),
+    );
+    expect(byExit).toEqual({ 0: true, 3: false });
+  });
+
+  it('sends a successful result type for the non-zero exit, so only the text says it failed', () => {
+    const fixture = loadPlatformFixture(platform, 'shell-nonzero-exit');
+    const failing = fixture.events
+      .filter((e) => e.hook === hook)
+      .map((e) => (e.payload.tool_result ?? e.payload.toolResult) as Record<string, string>)
+      .find((r) => (r.text_result_for_llm ?? r.textResultForLlm).includes('exit code 3'))!;
+    expect(failing.result_type ?? failing.resultType).toBe('success');
+  });
+});
+
+describe.each([
+  ['copilot-cli-pascal', 'Bash'],
+  ['copilot-cli', 'bash'],
+])('collector replaying a %s grep that matches nothing', (platform, rawTool) => {
+  it('records exit code 1 and keeps the call successful, as Claude Code does', () => {
+    const posts = toolLines(
+      replay(loadPlatformFixture(platform, 'shell-grep-no-match'), 'copilot'),
+      'post',
+    ).filter((l) => l.tool === rawTool);
+    expect(posts).toHaveLength(1);
+    expect(posts[0].toolOutput).toEqual({ exitCode: 1 });
+    expect(posts[0].success).toBe(true);
+  });
+});
+
+describe.each([
+  ['grep -rn alpha src', 1, true],
+  ['rg beta src | head', 1, false],
+  ['cd src && diff a b', 1, true],
+  ['FOO=1 /usr/bin/grep x y', 1, true],
+  ['test -f /missing', 1, true],
+  ['[ -f /missing ]', 1, true],
+  ['grep x y && false', 1, false],
+  ['grep -E "foo|bar" src', 1, true],
+  ["rg 'foo|bar' src", 1, true],
+  ['grep "a;b" src', 1, true],
+  ['grep -rn "a && b" src', 1, true],
+  ['grep "a \\" b|c" src', 1, true],
+  ['git commit -m "x; grep y"', 1, false],
+  ['git commit -m x', 1, false],
+  ['grep x y', 2, false],
+  ['grep x y', 0, true],
+  [undefined, 1, false],
+])('Copilot shell command %s exiting %s', (command, exitCode, expectSuccess) => {
+  it(`records success ${String(expectSuccess)}`, () => {
+    process.env.NEW_RELIC_AI_PLATFORM = 'copilot';
+    processHook(
+      JSON.stringify({
+        hook_event_name: 'PostToolUse',
+        session_id: 's',
+        tool_use_id: 't',
+        tool_name: 'Bash',
+        tool_input: command === undefined ? {} : { command },
+        tool_result: {
+          result_type: 'success',
+          text_result_for_llm: `<shellId: 0 completed with exit code ${String(exitCode)}>`,
+        },
+      }),
+    );
+    const post = readFileSync(bufferPath, 'utf8')
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => JSON.parse(l) as BufferLine)
+      .find((l) => l.mode === 'post')!;
+    expect(post.success).toBe(expectSuccess);
+    expect(post.toolOutput).toEqual({ exitCode });
+  });
+});
+
+describe('collector reading the exit code from Copilot result text', () => {
+  const post = (tool: string, result: Record<string, unknown>): BufferLine => {
+    process.env.NEW_RELIC_AI_PLATFORM = 'copilot';
+    processHook(
+      JSON.stringify({
+        hook_event_name: 'PostToolUse',
+        session_id: 's',
+        tool_use_id: 't',
+        tool_name: tool,
+        tool_input: { command: 'echo x' },
+        tool_result: result,
+      }),
+    );
+    return readFileSync(bufferPath, 'utf8')
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => JSON.parse(l) as BufferLine)
+      .find((l) => l.mode === 'post')!;
+  };
+
+  it('takes the last trailer when the command output holds an earlier look-alike', () => {
+    const text = '<shellId: 1 completed with exit code 0>\n<shellId: 0 completed with exit code 1>';
+    expect(post('Bash', { text_result_for_llm: text }).toolOutput).toEqual({ exitCode: 1 });
+  });
+
+  it('ignores a trailer that is not at the end of the text', () => {
+    const text = '<shellId: 0 completed with exit code 1>\nmore output';
+    expect(post('Bash', { text_result_for_llm: text }).toolOutput).toBeUndefined();
+  });
+
+  it('does not read a Claude Code Bash result whose stdout holds a trailer', () => {
+    const line = post('Bash', { stdout: '<shellId: 0 completed with exit code 3>', stderr: '' });
+    expect(line.toolOutput).toBeUndefined();
+    expect(line.success).toBe(true);
+  });
+});
+
+describe('collector replaying Copilot shell results that state no exit code', () => {
+  const posts = (): BufferLine[] =>
+    toolLines(
+      replay(
+        loadPlatformFixture('copilot-cli-pascal', 'shell-unfinished-killed-background'),
+        'copilot',
+      ),
+      'post',
+    );
+
+  it('records no exit code and keeps success for a command still running and a background start', () => {
+    const noExit = posts().filter((l) => l.tool === 'Bash' && l.toolOutput === undefined);
+    expect(noExit).toHaveLength(2);
+    expect(noExit.every((l) => l.success === true)).toBe(true);
+  });
+
+  it('records a killed command as exit 137 and a failure', () => {
+    const killed = posts().find(
+      (l) => (l.toolOutput as { exitCode?: number } | undefined)?.exitCode === 137,
+    )!;
+    expect(killed.tool).toBe('Bash');
+    expect(killed.success).toBe(false);
+  });
+
+  it('leaves the read_bash tool, which is not a shell command, alone', () => {
+    const read = posts().find((l) => l.tool === 'read_bash')!;
+    expect(read.toolOutput).toBeUndefined();
+    expect(read.success).toBe(true);
   });
 });
 

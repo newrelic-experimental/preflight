@@ -2224,6 +2224,29 @@ function findCreatedPr(output) {
   }
   return prs.size === 1 ? [...prs.values()][0] : void 0;
 }
+var COPILOT_SHELL_EXIT_RE = /<shellId: [^\s>]+ completed with exit code (\d{1,3})>\s*$/;
+var QUOTED_SPAN_RE = /"(?:[^"\\]|\\.)*"|'[^']*'/g;
+var EXIT_ONE_IS_ANSWER = /* @__PURE__ */ new Set(["grep", "egrep", "fgrep", "rg", "diff", "test", "["]);
+function isShellFailure(exitCode, command) {
+  if (exitCode === 0) return false;
+  if (exitCode !== 1 || typeof command !== "string") return true;
+  const unquoted = command.replace(QUOTED_SPAN_RE, '""');
+  const last = unquoted.split(/&&|\|\||;|\||\n/).pop() ?? "";
+  const words = last.trim().split(/\s+/);
+  while (words.length > 1 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0])) words.shift();
+  const program = (words[0] ?? "").split("/").pop() ?? "";
+  return !EXIT_ONE_IS_ANSWER.has(program);
+}
+function copilotShellExitCode(toolName, response) {
+  if (toolName !== "Bash" && toolName !== "bash") return void 0;
+  if (response === null || typeof response !== "object" || Array.isArray(response))
+    return void 0;
+  const obj = response;
+  const text = obj.text_result_for_llm ?? obj.textResultForLlm;
+  if (typeof text !== "string") return void 0;
+  const match = COPILOT_SHELL_EXIT_RE.exec(text);
+  return match === null ? void 0 : Number(match[1]);
+}
 function extractOutputMeta(toolName, output, input) {
   if (toolName === "disclose_context" && typeof output === "string") {
     return output.startsWith("Skill directory: ") ? { skillLoaded: true } : void 0;
@@ -2382,12 +2405,16 @@ function processHook(raw, cliEvent) {
     const toolResponse = data.tool_response ?? data.tool_result;
     const responseObj = toolResponse !== null && typeof toolResponse === "object" && !Array.isArray(toolResponse) ? toolResponse : void 0;
     const responseSuccess = responseObj === void 0 ? void 0 : responseObj.success !== void 0 ? responseObj.success : responseObj.result_type !== void 0 ? responseObj.result_type !== "failure" : void 0;
+    const copilotExitCode = copilotShellExitCode(toolName, toolResponse);
     event = {
       mode: "post",
       tool: toolName,
       timestamp,
       outputSize: sizeOf(toolResponse),
-      success: typeof responseSuccess === "boolean" ? responseSuccess : true
+      success: copilotExitCode !== void 0 && isShellFailure(
+        copilotExitCode,
+        data.tool_input?.command
+      ) ? false : typeof responseSuccess === "boolean" ? responseSuccess : true
     };
     if (typeof data.duration_ms === "number" && Number.isFinite(data.duration_ms) && data.duration_ms >= 0) {
       event.nativeDurationMs = data.duration_ms;
@@ -2395,7 +2422,12 @@ function processHook(raw, cliEvent) {
     const postInputMeta = extractInputMeta(toolName, data.tool_input);
     if (postInputMeta !== void 0) event.toolInput = postInputMeta;
     const outputMeta = extractOutputMeta(toolName, toolResponse, data.tool_input);
-    if (outputMeta !== void 0) event.toolOutput = outputMeta;
+    if (outputMeta !== void 0 || copilotExitCode !== void 0) {
+      event.toolOutput = {
+        ...outputMeta,
+        ...copilotExitCode !== void 0 && { exitCode: copilotExitCode }
+      };
+    }
     if (recordContent && toolResponse !== void 0) {
       event.outputContent = recordedContent(toolResponse, maxContentLen);
     }

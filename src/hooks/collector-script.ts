@@ -932,6 +932,46 @@ function findCreatedPr(
   return prs.size === 1 ? [...prs.values()][0] : undefined;
 }
 
+// Copilot CLI ends a finished shell command's result text with
+// `<shellId: N completed with exit code M>` (recorded on 1.0.125 for exit codes
+// 0, 3 and 137, under both hooks files). A command still running at its wait
+// limit, and a background start, print other lines with no exit code, so they
+// match nothing here and record none.
+const COPILOT_SHELL_EXIT_RE = /<shellId: [^\s>]+ completed with exit code (\d{1,3})>\s*$/;
+
+const QUOTED_SPAN_RE = /"(?:[^"\\]|\\.)*"|'[^']*'/g;
+
+// Programs whose exit 1 means "no match", "differs" or "false" rather than an
+// error. Claude Code records that exit as an ordinary result, not a failure.
+const EXIT_ONE_IS_ANSWER = new Set(['grep', 'egrep', 'fgrep', 'rg', 'diff', 'test', '[']);
+
+/** Whether an exit code is a failure for the shell command that returned it. A
+ *  pipeline or `&&`/`;` list exits with its last command, so that one decides;
+ *  a command that cannot be read this way counts as a failure. */
+function isShellFailure(exitCode: number, command: unknown): boolean {
+  if (exitCode === 0) return false;
+  if (exitCode !== 1 || typeof command !== 'string') return true;
+  // Quoted text is blanked first, so a `|`, `;` or `&&` inside a search pattern is not a separator.
+  const unquoted = command.replace(QUOTED_SPAN_RE, '""');
+  const last = unquoted.split(/&&|\|\||;|\||\n/).pop() ?? '';
+  const words = last.trim().split(/\s+/);
+  while (words.length > 1 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0])) words.shift();
+  const program = (words[0] ?? '').split('/').pop() ?? '';
+  return !EXIT_ONE_IS_ANSWER.has(program);
+}
+
+/** The exit code Copilot CLI states in a shell result's text, or undefined. */
+function copilotShellExitCode(toolName: string, response: unknown): number | undefined {
+  if (toolName !== 'Bash' && toolName !== 'bash') return undefined;
+  if (response === null || typeof response !== 'object' || Array.isArray(response))
+    return undefined;
+  const obj = response as Record<string, unknown>;
+  const text = obj.text_result_for_llm ?? obj.textResultForLlm;
+  if (typeof text !== 'string') return undefined;
+  const match = COPILOT_SHELL_EXIT_RE.exec(text);
+  return match === null ? undefined : Number(match[1]);
+}
+
 /**
  * Extract only the metadata fields from tool_response that the tool-specific
  * parsers need.
@@ -1245,12 +1285,26 @@ function processHook(raw: string, cliEvent?: string): void {
           : responseObj.result_type !== undefined
             ? responseObj.result_type !== 'failure'
             : undefined;
+    // Copilot reports a finished shell command as a successful result and
+    // states the exit code only in its text. Claude Code records a non-zero
+    // exit as a failure (`PostToolUseFailure`, `Exit code N`), except exit 1
+    // from grep, diff, test and the like, so the same rule applies here.
+    const copilotExitCode = copilotShellExitCode(toolName, toolResponse);
     event = {
       mode: 'post' as const,
       tool: toolName,
       timestamp,
       outputSize: sizeOf(toolResponse),
-      success: typeof responseSuccess === 'boolean' ? responseSuccess : true,
+      success:
+        copilotExitCode !== undefined &&
+        isShellFailure(
+          copilotExitCode,
+          (data.tool_input as { command?: unknown } | undefined)?.command,
+        )
+          ? false
+          : typeof responseSuccess === 'boolean'
+            ? responseSuccess
+            : true,
     };
 
     if (
@@ -1267,7 +1321,12 @@ function processHook(raw: string, cliEvent?: string): void {
 
     // Store only the metadata fields needed for tool-specific parsing
     const outputMeta = extractOutputMeta(toolName, toolResponse, data.tool_input);
-    if (outputMeta !== undefined) event.toolOutput = outputMeta;
+    if (outputMeta !== undefined || copilotExitCode !== undefined) {
+      event.toolOutput = {
+        ...outputMeta,
+        ...(copilotExitCode !== undefined && { exitCode: copilotExitCode }),
+      };
+    }
 
     if (recordContent && toolResponse !== undefined) {
       event.outputContent = recordedContent(toolResponse, maxContentLen);
