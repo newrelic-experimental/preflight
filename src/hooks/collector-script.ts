@@ -685,6 +685,15 @@ function mcpPrInputMeta(
 }
 
 /**
+ * Copilot CLI sends the file of its `Read`, `Write` and `Edit` calls as `path`
+ * where Claude Code sends `file_path`. Only those tools read it: `Glob` and
+ * `Grep` send `path` too, as a search root, and that is not a file.
+ */
+function fileKeyFallback(meta: Record<string, unknown>, obj: Record<string, unknown>): void {
+  if (meta.file_path === undefined && typeof obj.path === 'string') meta.file_path = obj.path;
+}
+
+/**
  * Extract only the metadata fields from tool_input that the tool-specific
  * parsers need. Full content strings are replaced with their lengths to
  * avoid writing sensitive data to the JSONL buffer on disk.
@@ -705,16 +714,23 @@ function extractInputMeta(toolName: string, input: unknown): Record<string, unkn
 
   switch (toolName) {
     case 'Read':
+    case 'view': // Copilot CLI repository-level hooks send the raw name
+      fileKeyFallback(meta, obj);
       if (typeof obj.offset === 'number') meta.offset = obj.offset;
       if (typeof obj.limit === 'number') meta.limit = obj.limit;
       break;
     case 'Write':
-    case 'create_file': // VS Code Copilot — same `content` field shape
-      if (typeof obj.content === 'string') {
-        meta.contentLength = obj.content.length;
-        meta.lineCount = obj.content.length > 0 ? countLines(obj.content) : 0;
+    case 'create_file':
+    case 'create': {
+      // VS Code Copilot — same `content` field shape. Copilot CLI sends `file_text`.
+      fileKeyFallback(meta, obj);
+      const content = typeof obj.content === 'string' ? obj.content : obj.file_text;
+      if (typeof content === 'string') {
+        meta.contentLength = content.length;
+        meta.lineCount = content.length > 0 ? countLines(content) : 0;
       }
       break;
+    }
     // VS Code Copilot's find-and-replace edit tools. Field names are camelCase
     // (oldString/newString) per the hooks FAQ; tool names from toolNames.ts in
     // microsoft/vscode (extensions/copilot/src/extension/tools/common/).
@@ -741,17 +757,23 @@ function extractInputMeta(toolName: string, input: unknown): Record<string, unkn
       if (typeof obj.isBackground === 'boolean') meta.run_in_background = obj.isBackground;
       break;
     case 'Edit':
-      if (typeof obj.old_string === 'string') {
-        meta.oldStringLength = obj.old_string.length;
-        meta.oldLineCount = obj.old_string.length > 0 ? countLines(obj.old_string) : 0;
+    case 'edit': {
+      // Copilot CLI names the strings `old_str`/`new_str`.
+      fileKeyFallback(meta, obj);
+      const oldString = typeof obj.old_string === 'string' ? obj.old_string : obj.old_str;
+      const newString = typeof obj.new_string === 'string' ? obj.new_string : obj.new_str;
+      if (typeof oldString === 'string') {
+        meta.oldStringLength = oldString.length;
+        meta.oldLineCount = oldString.length > 0 ? countLines(oldString) : 0;
       }
-      if (typeof obj.new_string === 'string') {
-        meta.newStringLength = obj.new_string.length;
-        meta.newLineCount = obj.new_string.length > 0 ? countLines(obj.new_string) : 0;
-        meta.isDelete = obj.new_string.length === 0;
+      if (typeof newString === 'string') {
+        meta.newStringLength = newString.length;
+        meta.newLineCount = newString.length > 0 ? countLines(newString) : 0;
+        meta.isDelete = newString.length === 0;
       }
       if (typeof obj.replace_all === 'boolean') meta.replace_all = obj.replace_all;
       break;
+    }
     // Amazon Kiro. Tool names and tool_input field names captured from a live
     // Kiro install (42.08, macOS) — `read_file` sends {path, offset, limit} and
     // `str_replace` sends {path, oldStr, newStr, replace_all}. Two deltas from
