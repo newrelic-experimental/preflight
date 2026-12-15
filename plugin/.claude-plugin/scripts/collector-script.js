@@ -939,13 +939,15 @@ function isClaudeCodeHook(env, sessionId) {
     return false;
   return CLAUDE_CODE_ENV_SIGNALS.some((key) => env[key] !== void 0);
 }
-function breadcrumbWriter(env, sessionId) {
+function breadcrumbWriter(env, sessionId, cursorVersion) {
   for (const key of ENGINE_ENV_KEYS) {
     const name = canonicalPlatformName(env[key]);
     if (name === "generic-mcp") return UNATTRIBUTED_BREADCRUMB_WRITER;
     if (name !== void 0) return name;
   }
-  return isClaudeCodeHook(env, sessionId) ? CLAUDE_CODE_PLATFORM_NAME : UNATTRIBUTED_BREADCRUMB_WRITER;
+  if (isClaudeCodeHook(env, sessionId)) return CLAUDE_CODE_PLATFORM_NAME;
+  if (cursorVersion !== void 0 || env.CURSOR_VERSION !== void 0) return "cursor";
+  return UNATTRIBUTED_BREADCRUMB_WRITER;
 }
 
 // src/storage/hook-buffer.ts
@@ -2330,7 +2332,7 @@ function processHook(raw, cliEvent) {
   );
   const sessionId = data.session_id ?? data.conversation_id ?? data.trajectory_id ?? data.conversationId;
   if (typeof data.session_id === "string" && data.session_id.length > 0) {
-    const writer = breadcrumbWriter(process.env, data.session_id);
+    const writer = breadcrumbWriter(process.env, data.session_id, data.cursor_version);
     const storageDir = process.env.NEW_RELIC_AI_MCP_STORAGE_PATH ?? DEFAULT_STORAGE_DIR;
     if (writer === UNATTRIBUTED_BREADCRUMB_WRITER) {
       const unknownNames = ENGINE_ENV_KEYS.filter(

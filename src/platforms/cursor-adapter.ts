@@ -68,7 +68,8 @@ export class CursorAdapter implements PlatformAdapter {
   // (legacy, still supported) or `.cursor/rules/*.mdc`.
   readonly capabilities = {
     instructionFilePaths: ['.cursorrules', '.cursor/rules/'] as const,
-    // cursor.com/docs/agent/hooks: hooks send conversation_id, never session_id, so they write no breadcrumb.
+    // cursor.com/docs/agent/hooks: only sessionStart and sessionEnd send session_id. The
+    // collector files those under `cursor`, and no server reads them yet.
     sessionBreadcrumbWriters: [] as const,
     // https://cursor.com/docs/agent/hooks: afterMCPExecution carries conversation_id,
     // mcp_server_name (the server's key in mcp.json), tool_input and result_json, and
