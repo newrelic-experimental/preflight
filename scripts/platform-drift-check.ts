@@ -22,7 +22,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 
 import {
   diffShapes,
@@ -32,10 +32,16 @@ import {
 import { parsePlatformFixture } from '../test/fixtures/platforms/platform-fixture-schema.js';
 import { sanitizeCaptures, type RawCapture } from '../test/fixtures/platforms/sanitize-capture.js';
 
+import {
+  prepareCopilot,
+  prepareKiro,
+  toolVersion,
+  TURN_TIMEOUT_MS,
+  type HookCommands,
+  type Run,
+} from './platform-cli-turn.js';
+
 const SCENARIO = 'write-edit-list';
-const PROMPT =
-  "Create a file named greeting.txt containing 'hello world'. Then edit it, replacing 'world' with 'preflight'. Then list the files in this directory. One sentence report.";
-const TURN_TIMEOUT_MS = 5 * 60_000;
 
 /** The recorder from `test/fixtures/platforms/README.md`, with its output directory baked in. */
 function recorderSource(captureDir: string): string {
@@ -44,11 +50,6 @@ const stdin = readFileSync(0, 'utf8');
 const envNames = Object.keys(process.env).filter((k) => /^(KIRO|COPILOT|MCP_CLIENT|NEW_RELIC_AI)/i.test(k)).sort();
 writeFileSync(${JSON.stringify(captureDir)} + '/' + Date.now() + '-' + process.pid + '.json', JSON.stringify({ argv: process.argv.slice(2), envNames, stdin }));
 `;
-}
-
-interface Run {
-  readonly args: readonly string[];
-  readonly env: Readonly<Record<string, string>>;
 }
 
 interface Surface {
@@ -60,86 +61,57 @@ interface Surface {
   readonly prepare: (root: string, project: string, hookCommand: string) => Run;
 }
 
-const KIRO_HOOKS = ['agentSpawn', 'userPromptSubmit', 'preToolUse', 'postToolUse', 'stop'];
-
-function writeJson(path: string, value: unknown): void {
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
+/** The same command on every listed event. */
+function onEvery(events: readonly string[], command: string): HookCommands {
+  return Object.fromEntries(events.map((e) => [e, command]));
 }
 
-function prepareKiro(engineArgs: readonly string[]): Surface['prepare'] {
-  return (_root, project, hookCommand) => {
-    writeJson(join(project, '.kiro', 'agents', 'pf-drift.json'), {
-      name: 'pf-drift',
-      // Without a tool list the agent has no tools and the turn records only session events.
-      tools: ['*'],
-      hooks: Object.fromEntries(KIRO_HOOKS.map((h) => [h, [{ command: hookCommand }]])),
-    });
-    return {
-      args: [
-        'chat',
-        '--no-interactive',
-        '--trust-all-tools',
-        ...engineArgs,
-        '--agent',
-        'pf-drift',
-        PROMPT,
-      ],
-      env: {},
-    };
-  };
-}
+const KIRO_EVENTS = ['agentSpawn', 'userPromptSubmit', 'preToolUse', 'postToolUse', 'stop'];
 
-function prepareCopilot(
-  location: 'user' | 'repo',
-  events: readonly string[],
-  entry: (hookCommand: string) => Record<string, string>,
-): Surface['prepare'] {
-  return (root, project, hookCommand) => {
-    const copilotHome = join(root, 'copilot-home');
-    const file =
-      location === 'user'
-        ? join(copilotHome, 'hooks', 'pf-drift.json')
-        : join(project, '.github', 'hooks', 'pf-drift.json');
-    mkdirSync(copilotHome, { recursive: true });
-    writeJson(file, {
-      version: 1,
-      hooks: Object.fromEntries(events.map((e) => [e, [entry(hookCommand)]])),
-    });
-    return {
-      args: ['-p', PROMPT, '--no-ask-user'],
-      env: { COPILOT_HOME: copilotHome, COPILOT_ALLOW_ALL: 'true' },
-    };
+function kiroSurface(label: string, platform: string, engineArgs: readonly string[]): Surface {
+  return {
+    label,
+    platform,
+    binary: 'kiro-cli',
+    prepare: (_root, project, command) =>
+      prepareKiro(project, 'pf-drift', onEvery(KIRO_EVENTS, command), engineArgs),
   };
 }
 
 export const SURFACES: readonly Surface[] = [
-  { label: 'kiro-v3', platform: 'kiro-cli', binary: 'kiro-cli', prepare: prepareKiro([]) },
-  {
-    label: 'kiro-v2',
-    platform: 'kiro-cli-v2',
-    binary: 'kiro-cli',
-    prepare: prepareKiro(['--agent-engine', 'v2']),
-  },
+  kiroSurface('kiro-v3', 'kiro-cli', []),
+  kiroSurface('kiro-v2', 'kiro-cli-v2', ['--agent-engine', 'v2']),
   {
     label: 'copilot-user',
     platform: 'copilot-cli-pascal',
     binary: 'copilot',
-    prepare: prepareCopilot(
-      'user',
-      ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop', 'SessionEnd'],
-      (command) => ({ type: 'command', command }),
-    ),
+    prepare: (root, project, command) =>
+      prepareCopilot(
+        root,
+        project,
+        'pf-drift',
+        'user',
+        onEvery(
+          ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop', 'SessionEnd'],
+          command,
+        ),
+      ),
   },
   {
     label: 'copilot-repo',
     platform: 'copilot-cli',
     binary: 'copilot',
-    prepare: prepareCopilot(
-      'repo',
-      ['sessionStart', 'userPromptSubmitted', 'preToolUse', 'postToolUse', 'sessionEnd'],
-      (command) => ({ type: 'command', bash: command }),
-    ),
+    prepare: (root, project, command) =>
+      prepareCopilot(
+        root,
+        project,
+        'pf-drift',
+        'repo',
+        onEvery(
+          ['sessionStart', 'userPromptSubmitted', 'preToolUse', 'postToolUse', 'sessionEnd'],
+          command,
+        ),
+      ),
   },
 ];
 
@@ -153,12 +125,6 @@ export function readCaptures(dir: string): RawCapture[] {
     })
     .sort((a, b) => a.ms - b.ms || a.pid - b.pid);
   return files.map(({ f }) => JSON.parse(readFileSync(join(dir, f), 'utf8')) as RawCapture);
-}
-
-function toolVersion(binary: string): string {
-  const out = spawnSync(binary, ['--version'], { encoding: 'utf8', timeout: 30_000 });
-  if (out.error || out.status !== 0) return 'unavailable';
-  return (out.stdout.split('\n')[0] ?? '').trim();
 }
 
 export type SurfaceResult =

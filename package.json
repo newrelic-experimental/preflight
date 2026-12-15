@@ -57,6 +57,7 @@
     "test": "jest",
     "test:parallel": "jest --maxWorkers=100%",
     "capture:platforms": "tsx scripts/capture-platform-fixtures.ts",
+    "smoke:platforms": "tsx scripts/smoke-platform-hooks.ts",
     "test:tz": "tsx scripts/test-tz.ts",
     "test:integration": "jest --testPathPatterns='src/multi-instance\\.integration\\.test\\.ts' --testPathIgnorePatterns=/node_modules/ --testTimeout=120000",
     "test:scenario": "tsx scripts/scenario-both-modes-restart.ts",
