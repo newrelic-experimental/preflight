@@ -56,6 +56,7 @@ describe.each([
   ['kiro-cli', 'write-edit-list'],
   ['kiro-cli', 'mcp-tool'],
   ['kiro-cli', 'subagent'],
+  ['kiro-cli', 'parallel-subagents'],
   ['kiro-cli-v2', 'read-shell'],
   ['kiro-cli-v2', 'write-edit-list'],
   ['kiro-cli-v2', 'mcp-tool'],

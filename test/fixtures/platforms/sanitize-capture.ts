@@ -10,7 +10,9 @@
 import { redactSecrets } from '../../../src/redaction-patterns.js';
 
 import {
+  accountNamePattern,
   findLeaks,
+  FIXTURE_ACCOUNT_NAME,
   FIXTURE_LS_TIME,
   ISO_TIME_PATTERN,
   LS_TIME_PATTERN,
@@ -171,11 +173,13 @@ export function sanitizeCaptures(
   const originalIds = [...idReplacements.keys()];
 
   const scratchRoots = scratchParentRoots(parsed);
+  const accountName = accountNamePattern(options.homeDir, 'gi');
   const scrub = (s: string): string => {
     let out = s;
     for (const root of roots) out = out.split(root).join(FIXTURE_PROJECT_DIR);
     for (const root of scratchRoots) out = out.split(root).join(FIXTURE_SCRATCH_DIR);
     if (options.homeDir.length > 1) out = out.split(options.homeDir).join(FIXTURE_HOME_DIR);
+    if (accountName !== undefined) out = out.replace(accountName, FIXTURE_ACCOUNT_NAME);
     for (const [original, placeholder] of idReplacements)
       out = out.split(original).join(placeholder);
     // Times and ids a tool printed into its output, such as `ls -l` or `id`.
