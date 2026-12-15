@@ -15,12 +15,13 @@ Copilot CLI sends one of two payload shapes depending on where its hooks file li
 | `write-edit-list` (create, edit, list)                                         | 3.10.2          | 3.10.2        | 1.0.124              | 1.0.124       |
 | `mcp-tool` (local stdio MCP server)                                            | 3.10.2          | 3.10.2        | 1.0.124              | 1.0.124       |
 | `subagent` (delegated directory listing)                                       | 3.10.2          | 3.10.2        | 1.0.124              | 1.0.124       |
+| `parallel-subagents` (two subagents started in one step)                       | 3.10.2          |               |                      |               |
 | `denied` (shell command refused by a deny rule)                                |                 |               | 1.0.124              | 1.0.124       |
 | `installed-project-file` (file `preflight install --copilot --project` writes) |                 |               | 1.0.124              |               |
 | `skill-and-steering-load` (steering, then skill)                               | 3.10.2          |               |                      |               |
 | `skill-slash-command` (skill run with `/<name>`)                               | 3.10.2          |               |                      |               |
 
-Every capture is dated 2026-12-10 except the two skill scenarios, which are dated 2026-12-11 and `installed-project-file`, which is dated 2026-12-13. The tools update themselves, so each capture run checked the tool version before and after and the file records the version it ran on. Kiro v2 would not attempt the missing-file read, so it has no failed-read fixture. Kiro ran an untrusted shell command without refusing it in headless mode, so Kiro has no denied fixture. The two skill scenarios were recorded on engine v3 only, from a workspace `.kiro/hooks/*.json` file; engine v2 was not recorded loading a skill.
+Every capture is dated 2026-12-10 except the two skill scenarios, which are dated 2026-12-11, `installed-project-file`, which is dated 2026-12-13, and `parallel-subagents`, which is dated 2026-12-15. The tools update themselves, so each capture run checked the tool version before and after and the file records the version it ran on. Kiro v2 would not attempt the missing-file read, so it has no failed-read fixture. Kiro ran an untrusted shell command without refusing it in headless mode, so Kiro has no denied fixture. The two skill scenarios were recorded on engine v3 only, from a workspace `.kiro/hooks/*.json` file; engine v2 was not recorded loading a skill.
 
 ## What the captures show
 

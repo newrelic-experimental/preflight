@@ -148,6 +148,43 @@ describe('Kiro CLI subagent (recorded payloads)', () => {
 
     expect(prompts.map((p) => p.timestamp)).toEqual([1_000 + 31 * 60_000]);
   });
+
+  describe('two subagents started in one step (recorded payloads)', () => {
+    const parallel = (): FixtureEvent[] =>
+      loadPlatformFixture('kiro-cli', 'parallel-subagents').events;
+
+    it('opens both calls before either returns, and the second to start returns first', () => {
+      const calls = parallel().filter(isSubagentCall);
+      const hooks = calls.map((e) => e.hook);
+      const prompts = calls.map((e) => e.payload.tool_input);
+      expect(hooks).toEqual(['PreToolUse', 'PreToolUse', 'PostToolUse', 'PostToolUse']);
+      expect(prompts[2]).toEqual(prompts[1]);
+      expect(prompts[3]).toEqual(prompts[0]);
+    });
+
+    it('counts one user prompt and one session start for the user turn', () => {
+      const { prompts, starts } = replay(parallel());
+
+      expect(prompts).toHaveLength(1);
+      expect(starts).toHaveLength(1);
+    });
+
+    it('records both subagent calls and the tool each subagent ran', () => {
+      const { records } = replay(parallel());
+
+      expect(records.map((r) => r.toolName).sort()).toEqual(['Agent', 'Agent', 'Bash', 'Read']);
+    });
+
+    it('counts a prompt again once both calls have returned', () => {
+      const events = parallel();
+      const prompt = events.find((e) => e.hook === 'UserPromptSubmit')!;
+      const stop = events.find((e) => e.hook === 'Stop')!;
+      const { prompts } = replay([...events.slice(0, -1), prompt, stop]);
+
+      expect(prompts).toHaveLength(2);
+    });
+  });
+
   it('keeps suppressing until the last of two parallel subagent calls returns, whichever returns first', () => {
     const sessionId = 'sess-parallel';
     const store = new LocalStore(tmpDir);
