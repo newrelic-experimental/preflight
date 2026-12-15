@@ -128,6 +128,43 @@ describe('mergeTier', () => {
     );
   });
 
+  it('lets an nr tier that sets logs: false become primary without asking for first', () => {
+    const quiet = makeTier({ logs: false });
+
+    for (const config of [
+      { mode: 'local' },
+      { mode: 'cloud' },
+      {
+        mode: 'both',
+        tiers: [
+          { name: 'disk', destination: { type: 'local', path: '/tmp/x' }, eventTypes: ['*'] },
+        ],
+      },
+    ]) {
+      const { config: merged, notes } = mergeTier(config, quiet);
+      expect((merged.tiers as unknown[]).at(-1)).toEqual(quiet);
+      expect(
+        notes.some((n) => n.includes('"nr-it" is now the primary tier. Its logs are off')),
+      ).toBe(true);
+    }
+  });
+
+  it('still refuses when logs is true or unset, and names logs: false as a way out', () => {
+    expect(() => mergeTier({ mode: 'local' }, makeTier({ logs: true }))).toThrow(
+      TierWouldBePrimaryError,
+    );
+    expect(() => mergeTier({ mode: 'local' }, makeTier())).toThrow('"logs": false');
+  });
+
+  it('says a tier with logs: false that goes first does not receive the audit log', () => {
+    const { notes } = mergeTier(makeConfig(), makeTier({ logs: false }), { position: 'first' });
+
+    expect(
+      notes.some((n) => n.includes('the audit log (tool names, file paths, commands) is not sent')),
+    ).toBe(true);
+    expect(notes.some((n) => n.includes('it receives the audit log'))).toBe(false);
+  });
+
   it('adds a local tier to a config with no account of its own', () => {
     const local = {
       name: 'disk',
