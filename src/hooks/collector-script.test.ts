@@ -3603,6 +3603,86 @@ describe('collector-script', () => {
       expect(readFileSync(crumbs('unattributed').ppid, 'utf-8')).toBe('sess-codex');
     });
 
+    describe('Cursor hooks', () => {
+      const CURSOR_ENV = {
+        CURSOR_VERSION: '3.1.0',
+        CURSOR_PROJECT_DIR: '/projects/test',
+        CLAUDE_PROJECT_DIR: '/projects/test',
+      };
+      // cursor.com/docs/agent/hooks: sessionStart and sessionEnd carry session_id, equal to conversation_id.
+      const cursorHook = (hook_event_name: string, extra: Record<string, unknown> = {}) =>
+        JSON.stringify({
+          hook_event_name,
+          conversation_id: 'cursor-conv',
+          session_id: 'cursor-conv',
+          cursor_version: '3.1.0',
+          workspace_roots: ['/projects/test'],
+          ...extra,
+        });
+      const writers = () => readdirSync(resolve(tmpDir, 'breadcrumbs'));
+      const ppidCrumb = (writer: string) =>
+        resolve(tmpDir, 'breadcrumbs', writer, 'session-by-ppid', `${process.ppid}.txt`);
+
+      beforeEach(() => {
+        delete process.env.CURSOR_VERSION;
+      });
+
+      it.each([
+        ['native sessionStart', CURSOR_ENV, cursorHook('sessionStart')],
+        ['native sessionEnd', CURSOR_ENV, cursorHook('sessionEnd', { reason: 'user_close' })],
+        ['payload signal alone', {}, cursorHook('sessionStart')],
+        [
+          'Claude Code SessionStart Cursor runs from ~/.claude/settings.json',
+          CURSOR_ENV,
+          cursorHook('sessionStart', { cursor_version: undefined }),
+        ],
+      ])('files %s under cursor, never unattributed', (_name, env, payload) => {
+        Object.assign(process.env, env);
+        processHook(payload);
+        expect(writers()).toEqual(['cursor']);
+        expect(readFileSync(ppidCrumb('cursor'), 'utf-8')).toBe('cursor-conv');
+      });
+
+      it('files a Cursor hook launched from a Claude Code shell under cursor', () => {
+        Object.assign(process.env, CURSOR_ENV, {
+          CLAUDECODE: '1',
+          CLAUDE_CODE_SESSION_ID: 'sess-claude',
+        });
+        processHook(cursorHook('sessionStart'));
+        expect(writers()).toEqual(['cursor']);
+      });
+
+      it('keeps a Claude Code hook that inherits Cursor env under claude-code', () => {
+        Object.assign(process.env, CURSOR_ENV, {
+          CLAUDECODE: '1',
+          CLAUDE_CODE_SESSION_ID: 'sess-claude',
+        });
+        processHook(makePreToolUse({ session_id: 'sess-claude', cwd: '/projects/test' }));
+        expect(writers()).toEqual(['claude-code']);
+      });
+
+      it.each([
+        ['amazon-q agentSpawn', { hook_event_name: 'agentSpawn', cwd: '/projects/test' }],
+        ['pi PreToolUse', { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'p' }],
+        ['Cursor preToolUse', JSON.parse(cursorHook('preToolUse', { session_id: undefined }))],
+      ])('writes no breadcrumb for %s, which sends no session_id', (_name, payload) => {
+        Object.assign(process.env, CURSOR_ENV);
+        processHook(JSON.stringify(payload));
+        expect(existsSync(resolve(tmpDir, 'breadcrumbs'))).toBe(false);
+      });
+
+      it.each(['codex', 'gemini-cli'])('keeps a Cursor session away from a %s server', (engine) => {
+        Object.assign(process.env, CURSOR_ENV);
+        processHook(cursorHook('sessionStart', { cwd: '/projects/test' }));
+        const adapter = createDefaultRegistry()
+          .getRegistered()
+          .find((candidate) => candidate.platformName === engine)!;
+        const pool = sessionBreadcrumbs(tmpDir, sessionBreadcrumbWriters(adapter), 0);
+        expect(pool.ppid(process.ppid)).toBeNull();
+        expect(pool.cwd('/projects/test')).toBeNull();
+      });
+    });
+
     const STAMPED_HOOK_ENGINES = ['codex', 'droid', 'gemini-cli', 'opencode', 'kilocode'];
 
     const documentedStamp = (engine: string): string | undefined => {
