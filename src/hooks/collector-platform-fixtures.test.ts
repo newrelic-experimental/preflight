@@ -129,6 +129,8 @@ describe.each([
   ['subagent'],
   ['denied'],
   ['installed-project-file'],
+  ['shell-nonzero-exit'],
+  ['shell-unfinished-killed-background'],
 ])('collector replaying copilot-cli-pascal/%s', (scenario) => {
   const fixture = loadPlatformFixture('copilot-cli-pascal', scenario);
 
@@ -258,6 +260,7 @@ describe.each([
   ['mcp-tool'],
   ['subagent'],
   ['denied'],
+  ['shell-nonzero-exit'],
 ])('collector replaying copilot-cli/%s', (scenario) => {
   const fixture = loadPlatformFixture('copilot-cli', scenario);
   const sentPre = fixture.events.filter((e) => e.hook === 'preToolUse');
@@ -292,6 +295,63 @@ describe('collector replaying a repository-level Copilot call that fails', () =>
     expect(post.success).toBe(false);
     expect(post.error).toBe(failed.payload.error);
     expect(posts.filter((l) => l.success === true)).toHaveLength(2);
+  });
+});
+
+describe.each([
+  ['copilot-cli-pascal', 'PostToolUse', 'Bash'],
+  ['copilot-cli', 'postToolUse', 'bash'],
+])('collector replaying a %s shell command that exits non-zero', (platform, hook, rawTool) => {
+  const posts = (): BufferLine[] =>
+    toolLines(replay(loadPlatformFixture(platform, 'shell-nonzero-exit'), 'copilot'), 'post');
+
+  it('records the exit code the result text states, and a failure for a non-zero one', () => {
+    const shellPosts = posts().filter((l) => l.tool === rawTool);
+    expect(shellPosts).toHaveLength(2);
+    const byExit = Object.fromEntries(
+      shellPosts.map((l) => [(l.toolOutput as { exitCode: number }).exitCode, l.success]),
+    );
+    expect(byExit).toEqual({ 0: true, 3: false });
+  });
+
+  it('sends a successful result type for the non-zero exit, so only the text says it failed', () => {
+    const fixture = loadPlatformFixture(platform, 'shell-nonzero-exit');
+    const failing = fixture.events
+      .filter((e) => e.hook === hook)
+      .map((e) => (e.payload.tool_result ?? e.payload.toolResult) as Record<string, string>)
+      .find((r) => (r.text_result_for_llm ?? r.textResultForLlm).includes('exit code 3'))!;
+    expect(failing.result_type ?? failing.resultType).toBe('success');
+  });
+});
+
+describe('collector replaying Copilot shell results that state no exit code', () => {
+  const posts = (): BufferLine[] =>
+    toolLines(
+      replay(
+        loadPlatformFixture('copilot-cli-pascal', 'shell-unfinished-killed-background'),
+        'copilot',
+      ),
+      'post',
+    );
+
+  it('records no exit code and keeps success for a command still running and a background start', () => {
+    const noExit = posts().filter((l) => l.tool === 'Bash' && l.toolOutput === undefined);
+    expect(noExit).toHaveLength(2);
+    expect(noExit.every((l) => l.success === true)).toBe(true);
+  });
+
+  it('records a killed command as exit 137 and a failure', () => {
+    const killed = posts().find(
+      (l) => (l.toolOutput as { exitCode?: number } | undefined)?.exitCode === 137,
+    )!;
+    expect(killed.tool).toBe('Bash');
+    expect(killed.success).toBe(false);
+  });
+
+  it('leaves the read_bash tool, which is not a shell command, alone', () => {
+    const read = posts().find((l) => l.tool === 'read_bash')!;
+    expect(read.toolOutput).toBeUndefined();
+    expect(read.success).toBe(true);
   });
 });
 

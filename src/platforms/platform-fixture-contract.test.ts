@@ -66,6 +66,7 @@ const UNMAPPED_ON_PURPOSE: Record<string, Record<string, string>> = {
   },
   'copilot-cli-pascal': {
     'echo-echo': 'MCP tool named <server>-<tool>',
+    read_bash: 'reads the output of a background shell command, not a shell command of its own',
   },
   'copilot-cli': {
     'echo-echo': 'MCP tool named <server>-<tool>',

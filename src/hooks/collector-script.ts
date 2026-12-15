@@ -931,6 +931,25 @@ function findCreatedPr(
   return prs.size === 1 ? [...prs.values()][0] : undefined;
 }
 
+// Copilot CLI ends a finished shell command's result text with
+// `<shellId: N completed with exit code M>` (recorded on 1.0.125 for exit codes
+// 0, 3 and 137, under both hooks files). A command still running at its wait
+// limit, and a background start, print other lines with no exit code, so they
+// match nothing here and record none.
+const COPILOT_SHELL_EXIT_RE = /<shellId: [^\s>]+ completed with exit code (\d{1,3})>\s*$/;
+
+/** The exit code Copilot CLI states in a shell result's text, or undefined. */
+function copilotShellExitCode(toolName: string, response: unknown): number | undefined {
+  if (toolName !== 'Bash' && toolName !== 'bash') return undefined;
+  if (response === null || typeof response !== 'object' || Array.isArray(response))
+    return undefined;
+  const obj = response as Record<string, unknown>;
+  const text = obj.text_result_for_llm ?? obj.textResultForLlm;
+  if (typeof text !== 'string') return undefined;
+  const match = COPILOT_SHELL_EXIT_RE.exec(text);
+  return match === null ? undefined : Number(match[1]);
+}
+
 /**
  * Extract only the metadata fields from tool_response that the tool-specific
  * parsers need.
@@ -1245,12 +1264,22 @@ function processHook(raw: string, cliEvent?: string): void {
           : responseObj.result_type !== undefined
             ? responseObj.result_type !== 'failure'
             : undefined;
+    // Copilot reports a finished shell command as a successful result and
+    // states the exit code only in its text. Claude Code records the same
+    // non-zero exit as a failure (its PostToolUseFailure carries `Exit code N`),
+    // so a non-zero exit is a failure here too.
+    const copilotExitCode = copilotShellExitCode(toolName, toolResponse);
     event = {
       mode: 'post' as const,
       tool: toolName,
       timestamp,
       outputSize: sizeOf(toolResponse),
-      success: typeof responseSuccess === 'boolean' ? responseSuccess : true,
+      success:
+        copilotExitCode !== undefined && copilotExitCode !== 0
+          ? false
+          : typeof responseSuccess === 'boolean'
+            ? responseSuccess
+            : true,
     };
 
     if (
@@ -1267,7 +1296,12 @@ function processHook(raw: string, cliEvent?: string): void {
 
     // Store only the metadata fields needed for tool-specific parsing
     const outputMeta = extractOutputMeta(toolName, toolResponse, data.tool_input);
-    if (outputMeta !== undefined) event.toolOutput = outputMeta;
+    if (outputMeta !== undefined || copilotExitCode !== undefined) {
+      event.toolOutput = {
+        ...outputMeta,
+        ...(copilotExitCode !== undefined && { exitCode: copilotExitCode }),
+      };
+    }
 
     if (recordContent && toolResponse !== undefined) {
       event.outputContent = recordedContent(toolResponse, maxContentLen);
