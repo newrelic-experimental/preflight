@@ -11,31 +11,24 @@
  *     --surface cli --tool-version 3.8.1 --scenario read-shell-failed-read \
  *     --description "Read a file, append with a shell command, read a missing file"
  */
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
 import { parsePlatformFixture } from '../test/fixtures/platforms/platform-fixture-schema.js';
-import { sanitizeCaptures, type RawCapture } from '../test/fixtures/platforms/sanitize-capture.js';
+import { sanitizeCaptures } from '../test/fixtures/platforms/sanitize-capture.js';
+
+import { readCaptures, runDriftCheck } from './platform-drift-check.js';
 
 const OUT_ROOT = resolve('test/fixtures/platforms');
-
-/** Recorder files are named `<epoch-ms>-<pid>.json`; sort numerically so same-millisecond events keep pid order. */
-function readCaptures(dir: string): RawCapture[] {
-  const files = readdirSync(dir)
-    .filter((f) => f.endsWith('.json'))
-    .map((f) => {
-      const [ms, pid] = f.slice(0, -'.json'.length).split('-').map(Number);
-      return { f, ms: ms ?? 0, pid: pid ?? 0 };
-    })
-    .sort((a, b) => a.ms - b.ms || a.pid - b.pid);
-  return files.map(({ f }) => JSON.parse(readFileSync(join(dir, f), 'utf8')) as RawCapture);
-}
 
 function main(): void {
   const { values } = parseArgs({
     options: {
+      check: { type: 'boolean', default: false },
+      only: { type: 'string' },
+      corpus: { type: 'string', default: OUT_ROOT },
       from: { type: 'string' },
       platform: { type: 'string' },
       surface: { type: 'string' },
@@ -45,6 +38,10 @@ function main(): void {
       'captured-on': { type: 'string', default: new Date().toISOString().slice(0, 10) },
     },
   });
+  if (values.check) {
+    process.exitCode = runDriftCheck({ only: values.only, corpusDir: resolve(values.corpus) });
+    return;
+  }
   const missing = ['from', 'platform', 'surface', 'tool-version', 'scenario', 'description'].filter(
     (k) => !values[k as keyof typeof values],
   );
