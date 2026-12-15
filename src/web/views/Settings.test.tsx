@@ -225,4 +225,35 @@ describe('Reported spend', () => {
 
     expect(await screen.findByText('stale')).toBeInTheDocument();
   });
+
+  it('shows a file entry read-only, with no save or clear', async () => {
+    const asOf = new Date().toISOString();
+    vi.mocked(client.fetchSettings).mockResolvedValue({
+      ...(settingsWith([
+        { periodKind: 'daily', amountUsd: 412.5, asOf, source: 'file' },
+      ]) as object),
+      reportedSpendFile: '/srv/org-spend.json',
+      reportedSpendFileError: null,
+    } as never);
+    wrap(<Settings />);
+
+    expect(await screen.findByText(/^\$412\.50 as of /)).toBeInTheDocument();
+    expect(screen.getByText('from file, edit the file to change it')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Reported spend today')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Clear Reported spend today' })).toBeNull();
+    expect(screen.getByLabelText('Reported spend this week')).toBeInTheDocument();
+  });
+
+  it('shows why the reported spend file was not used', async () => {
+    vi.mocked(client.fetchSettings).mockResolvedValue({
+      ...(settingsWith([]) as object),
+      reportedSpendFile: '/srv/org-spend.json',
+      reportedSpendFileError: 'is not valid JSON',
+    } as never);
+    wrap(<Settings />);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Reported spend file /srv/org-spend.json is not valid JSON. Showing typed-in values only.',
+    );
+  });
 });

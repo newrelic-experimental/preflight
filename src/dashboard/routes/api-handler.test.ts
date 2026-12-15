@@ -3482,7 +3482,7 @@ describe('api-handler GET /api/sessions/live', () => {
 });
 
 describe('api-handler GET /api/sessions/today/aggregate', () => {
-  const LATEST_FIXTURE_OFFSET_MS = 20_000;
+  const LATEST_FIXTURE_OFFSET_MS = 30_000;
   const MIDNIGHT_GUARD_MS = 1_000;
   beforeEach(
     async () => {
@@ -5304,7 +5304,13 @@ describe('api-handler GET /api/sessions/today/aggregate', () => {
     };
   };
 
-  const statusFor = async (sessions: unknown[]): Promise<SessionStatusPayload> => {
+  const statusFor = async (
+    sessions: { timeline: { timestamp: number }[] }[],
+  ): Promise<SessionStatusPayload> => {
+    const latest = Math.max(...sessions.flatMap((s) => s.timeline.map((e) => e.timestamp)));
+    if (latest > localStartOfDay() + LATEST_FIXTURE_OFFSET_MS) {
+      throw new Error('A fixture sits past LATEST_FIXTURE_OFFSET_MS: raise it.');
+    }
     const handler = createApiHandler({
       localStore: { peekAllBuffers: () => [] },
       sessionStore: {
@@ -9238,6 +9244,10 @@ describe('api-handler GET /api/model-usage', () => {
 });
 
 describe('api-handler GET /api/git-efficiency', () => {
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
   it('returns 503 when gitWorkspaceReporter is missing', async () => {
     const handler = createApiHandler({});
     const req = { method: 'GET', url: '/api/git-efficiency' } as IncomingMessage;
@@ -9519,8 +9529,12 @@ describe('api-handler GET /api/git-efficiency', () => {
   });
 
   it('lists in PR activity only the closes, reopens and merges that happened', async () => {
+    const now = new Date(2026, 9, 29, 12).getTime();
+    jest.useFakeTimers({
+      now,
+      doNotFake: ['setTimeout', 'setInterval', 'setImmediate', 'nextTick', 'queueMicrotask'],
+    });
     const reporter = new GitWorkspaceReporter();
-    const now = Date.now();
     const steps: [string, Partial<ToolCallRecord>][] = [
       ['gh pr close 5', { success: false }],
       ['gh pr merge 6', { success: false }],
@@ -11180,7 +11194,7 @@ describe('api-handler reported spend settings', () => {
     expect(JSON.parse(fs.readFileSync(configFilePath, 'utf-8')).developer).toBe('kept');
 
     const get = await call(handler, 'GET', '/api/settings');
-    expect(get.json.reportedSpend).toEqual(stored);
+    expect(get.json.reportedSpend).toEqual(stored.map((e) => ({ ...e, source: 'manual' })));
   });
 
   it('keeps the daily and weekly values separate and replaces one on a second save', async () => {
@@ -11255,8 +11269,134 @@ describe('api-handler reported spend settings', () => {
     const get = await call(handler, 'GET', '/api/settings');
 
     expect(get.json.reportedSpend).toEqual([
-      { periodKind: 'daily', amountUsd: 4, asOf: '2026-01-01T00:00:00Z' },
+      { periodKind: 'daily', amountUsd: 4, asOf: '2026-01-01T00:00:00Z', source: 'manual' },
     ]);
+  });
+
+  function writeSpendFile(configFilePath: string, contents: string): string {
+    const filePath = path.join(path.dirname(configFilePath), 'org-spend.json');
+    fs.writeFileSync(filePath, contents);
+    return filePath;
+  }
+
+  it('shows a file entry with its own asOf in place of the typed-in one for that period', async () => {
+    const configFilePath = makeConfigFilePath({
+      reportedSpend: [
+        { periodKind: 'daily', amountUsd: 1, asOf: '2026-11-20T08:00:00.000Z' },
+        { periodKind: 'weekly', amountUsd: 2, asOf: '2026-11-20T08:00:00.000Z' },
+      ],
+    });
+    const spendFile = writeSpendFile(
+      configFilePath,
+      JSON.stringify({
+        reportedSpend: [
+          { periodKind: 'daily', amountUsd: 412.5, asOf: '2020-01-02T03:04:05.000Z' },
+        ],
+      }),
+    );
+    fs.writeFileSync(
+      configFilePath,
+      JSON.stringify({
+        ...JSON.parse(fs.readFileSync(configFilePath, 'utf-8')),
+        reportedSpendFile: spendFile,
+      }),
+    );
+    const handler = createApiHandler({ configFilePath, config });
+
+    const get = await call(handler, 'GET', '/api/settings');
+
+    expect(get.status).toBe(200);
+    expect(get.json.reportedSpend).toEqual([
+      { periodKind: 'weekly', amountUsd: 2, asOf: '2026-11-20T08:00:00.000Z', source: 'manual' },
+      { periodKind: 'daily', amountUsd: 412.5, asOf: '2020-01-02T03:04:05.000Z', source: 'file' },
+    ]);
+    expect(get.json.reportedSpendFile).toBe(spendFile);
+    expect(get.json.reportedSpendFileError).toBeNull();
+  });
+
+  it.each([
+    ['missing', null, 'was not found'],
+    ['malformed', '{"reportedSpend":', 'is not valid JSON'],
+    ['oversized', ' '.repeat(64 * 1024 + 1), 'is larger than 64 KiB'],
+    ['wrong-shape', '[]', 'must be an object with a reportedSpend array'],
+  ])(
+    'keeps the typed-in values and reports a %s file with a 200',
+    async (_name, contents, error) => {
+      const manual = { periodKind: 'daily', amountUsd: 7, asOf: '2026-11-20T08:00:00.000Z' };
+      const configFilePath = makeConfigFilePath({ reportedSpend: [manual] });
+      const spendFile =
+        contents === null
+          ? path.join(path.dirname(configFilePath), 'absent.json')
+          : writeSpendFile(configFilePath, contents);
+      fs.writeFileSync(
+        configFilePath,
+        JSON.stringify({ reportedSpend: [manual], reportedSpendFile: spendFile }),
+      );
+      const handler = createApiHandler({ configFilePath, config });
+
+      const get = await call(handler, 'GET', '/api/settings');
+
+      expect(get.status).toBe(200);
+      expect(get.json.reportedSpend).toEqual([{ ...manual, source: 'manual' }]);
+      expect(get.json.reportedSpendFileError).toBe(error);
+    },
+  );
+
+  it('reports no file and no error when reportedSpendFile is unset', async () => {
+    const handler = createApiHandler({ configFilePath: makeConfigFilePath(), config });
+
+    const get = await call(handler, 'GET', '/api/settings');
+
+    expect(get.json.reportedSpendFile).toBeNull();
+    expect(get.json.reportedSpendFileError).toBeNull();
+  });
+
+  it('refuses to set reportedSpendFile and leaves config.json unchanged', async () => {
+    const configFilePath = makeConfigFilePath({ developer: 'kept', reportedSpendFile: '/a.json' });
+    const before = fs.readFileSync(configFilePath, 'utf-8');
+    const handler = createApiHandler({ configFilePath, config });
+
+    for (const body of [
+      { reportedSpendFile: '/etc/passwd' },
+      { reportedSpendFile: null },
+      { developer: 'changed', reportedSpendFile: '/b.json' },
+    ]) {
+      const { status, json } = await call(handler, 'PATCH', '/api/settings', body);
+      expect(status).toBe(400);
+      expect(json.errors).toEqual(['reportedSpendFile can only be set in the config file']);
+    }
+    expect(fs.readFileSync(configFilePath, 'utf-8')).toBe(before);
+  });
+
+  it('feeds the budget tracker nothing from a reported spend file', async () => {
+    const configFilePath = makeConfigFilePath({ dailyBudgetUsd: 10 });
+    const spendFile = writeSpendFile(
+      configFilePath,
+      JSON.stringify({
+        reportedSpend: [{ periodKind: 'daily', amountUsd: 500, asOf: new Date().toISOString() }],
+      }),
+    );
+    fs.writeFileSync(
+      configFilePath,
+      JSON.stringify({ dailyBudgetUsd: 10, reportedSpendFile: spendFile }),
+    );
+    const budgetTracker = new BudgetTracker({
+      sessionBudgetUsd: null,
+      dailyBudgetUsd: 10,
+      weeklyBudgetUsd: null,
+    });
+    budgetTracker.updateCost(0, 6, 6);
+    const updateCost = jest.spyOn(budgetTracker, 'updateCost');
+    const handler = createApiHandler({ configFilePath, config, budgetTracker });
+    const before = await call(handler, 'GET', '/api/budget');
+
+    const settings = await call(handler, 'GET', '/api/settings');
+    const after = await call(handler, 'GET', '/api/budget');
+
+    expect(settings.json.reportedSpend).toEqual([expect.objectContaining({ source: 'file' })]);
+    expect(updateCost).not.toHaveBeenCalled();
+    expect(after.json).toEqual(before.json);
+    expect((after.json.daily as { spentUsd: number }).spentUsd).toBe(6);
   });
 
   it('feeds the budget tracker nothing and leaves its status and alerts unchanged', async () => {
