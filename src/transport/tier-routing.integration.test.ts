@@ -367,4 +367,28 @@ describe('logs: false on the primary tier', () => {
     expect(mockSendMetrics).toHaveBeenCalled();
     expect(sends.flatMap((s) => [...s.eventTypes])).toContain('AiCodingTask');
   });
+
+  it('reads logs from the primary tier only, whatever a later nr tier sets', async () => {
+    const { sendEventsFn } = makeRecordingTransport();
+    const tiers = validateTiers([
+      {
+        name: 'central',
+        destination: { type: 'nr', licenseKey: 'lk-central', accountId: '11111' },
+        eventTypes: ['AiCodingTask'],
+        logs: false,
+      },
+      {
+        name: 'default',
+        destination: { type: 'nr', licenseKey: 'lk-own', accountId: '22222' },
+        eventTypes: ['*'],
+      },
+    ]);
+    const manager = new NrIngestManager(makeOptions({ tiers, sendEventsFn }));
+
+    manager.ingestToolCall(makeRecord({ toolName: 'Bash' }));
+    manager.start();
+    await manager.stop();
+
+    expect(mockSendLogs).not.toHaveBeenCalled();
+  });
 });

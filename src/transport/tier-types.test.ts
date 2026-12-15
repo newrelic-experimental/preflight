@@ -357,6 +357,15 @@ describe('validateTiers()', () => {
       expect(warnings[0]).not.toContain('NR Logs API audit entries');
       expect(warnings[1]).toContain('NR Logs API audit entries');
     });
+
+    it('keeps the audit-entries warning when only a later nr tier sets logs: false', () => {
+      validateTiers([makeNrTier({ name: 'central' }), makeNrTier({ name: 'second', logs: false })]);
+      const warnings = stderrSpy.mock.calls
+        .map((call: unknown[]) => JSON.stringify(call[0]))
+        .filter((line: string) => line.includes('Primary tier is not named'));
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain('NR Logs API audit entries');
+    });
   });
 
   it('throws when an nr tier accountId is not 1-12 digits', () => {
