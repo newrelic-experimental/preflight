@@ -939,6 +939,23 @@ function findCreatedPr(
 // match nothing here and record none.
 const COPILOT_SHELL_EXIT_RE = /<shellId: [^\s>]+ completed with exit code (\d{1,3})>\s*$/;
 
+// Programs whose exit 1 means "no match", "differs" or "false" rather than an
+// error. Claude Code records that exit as an ordinary result, not a failure.
+const EXIT_ONE_IS_ANSWER = new Set(['grep', 'egrep', 'fgrep', 'rg', 'diff', 'test', '[']);
+
+/** Whether an exit code is a failure for the shell command that returned it. A
+ *  pipeline or `&&`/`;` list exits with its last command, so that one decides;
+ *  a command that cannot be read this way counts as a failure. */
+function isShellFailure(exitCode: number, command: unknown): boolean {
+  if (exitCode === 0) return false;
+  if (exitCode !== 1 || typeof command !== 'string') return true;
+  const last = command.split(/&&|\|\||;|\||\n/).pop() ?? '';
+  const words = last.trim().split(/\s+/);
+  while (words.length > 1 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0])) words.shift();
+  const program = (words[0] ?? '').split('/').pop() ?? '';
+  return !EXIT_ONE_IS_ANSWER.has(program);
+}
+
 /** The exit code Copilot CLI states in a shell result's text, or undefined. */
 function copilotShellExitCode(toolName: string, response: unknown): number | undefined {
   if (toolName !== 'Bash' && toolName !== 'bash') return undefined;
@@ -1265,9 +1282,9 @@ function processHook(raw: string, cliEvent?: string): void {
             ? responseObj.result_type !== 'failure'
             : undefined;
     // Copilot reports a finished shell command as a successful result and
-    // states the exit code only in its text. Claude Code records the same
-    // non-zero exit as a failure (its PostToolUseFailure carries `Exit code N`),
-    // so a non-zero exit is a failure here too.
+    // states the exit code only in its text. Claude Code records a non-zero
+    // exit as a failure (`PostToolUseFailure`, `Exit code N`), except exit 1
+    // from grep, diff, test and the like, so the same rule applies here.
     const copilotExitCode = copilotShellExitCode(toolName, toolResponse);
     event = {
       mode: 'post' as const,
@@ -1275,7 +1292,11 @@ function processHook(raw: string, cliEvent?: string): void {
       timestamp,
       outputSize: sizeOf(toolResponse),
       success:
-        copilotExitCode !== undefined && copilotExitCode !== 0
+        copilotExitCode !== undefined &&
+        isShellFailure(
+          copilotExitCode,
+          (data.tool_input as { command?: unknown } | undefined)?.command,
+        )
           ? false
           : typeof responseSuccess === 'boolean'
             ? responseSuccess

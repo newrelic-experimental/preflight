@@ -19,6 +19,7 @@ Copilot CLI sends one of two payload shapes depending on where its hooks file li
 | `denied` (shell command refused by a deny rule)                                |                 |               | 1.0.124              | 1.0.124       |
 | `installed-project-file` (file `preflight install --copilot --project` writes) |                 |               | 1.0.124              |               |
 | `shell-nonzero-exit` (shell command exiting 3, then 0)                         |                 |               | 1.0.125              | 1.0.125       |
+| `shell-grep-no-match` (write, then grep that matches nothing)                  |                 |               | 1.0.127              | 1.0.127       |
 | `shell-unfinished-killed-background` (still running, killed, background)       |                 |               | 1.0.125              |               |
 | `skill-and-steering-load` (steering, then skill)                               | 3.10.2          |               |                      |               |
 | `skill-slash-command` (skill run with `/<name>`)                               | 3.10.2          |               |                      |               |

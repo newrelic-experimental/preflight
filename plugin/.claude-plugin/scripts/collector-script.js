@@ -2225,6 +2225,16 @@ function findCreatedPr(output) {
   return prs.size === 1 ? [...prs.values()][0] : void 0;
 }
 var COPILOT_SHELL_EXIT_RE = /<shellId: [^\s>]+ completed with exit code (\d{1,3})>\s*$/;
+var EXIT_ONE_IS_ANSWER = /* @__PURE__ */ new Set(["grep", "egrep", "fgrep", "rg", "diff", "test", "["]);
+function isShellFailure(exitCode, command) {
+  if (exitCode === 0) return false;
+  if (exitCode !== 1 || typeof command !== "string") return true;
+  const last = command.split(/&&|\|\||;|\||\n/).pop() ?? "";
+  const words = last.trim().split(/\s+/);
+  while (words.length > 1 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0])) words.shift();
+  const program = (words[0] ?? "").split("/").pop() ?? "";
+  return !EXIT_ONE_IS_ANSWER.has(program);
+}
 function copilotShellExitCode(toolName, response) {
   if (toolName !== "Bash" && toolName !== "bash") return void 0;
   if (response === null || typeof response !== "object" || Array.isArray(response))
@@ -2399,7 +2409,10 @@ function processHook(raw, cliEvent) {
       tool: toolName,
       timestamp,
       outputSize: sizeOf(toolResponse),
-      success: copilotExitCode !== void 0 && copilotExitCode !== 0 ? false : typeof responseSuccess === "boolean" ? responseSuccess : true
+      success: copilotExitCode !== void 0 && isShellFailure(
+        copilotExitCode,
+        data.tool_input?.command
+      ) ? false : typeof responseSuccess === "boolean" ? responseSuccess : true
     };
     if (typeof data.duration_ms === "number" && Number.isFinite(data.duration_ms) && data.duration_ms >= 0) {
       event.nativeDurationMs = data.duration_ms;
