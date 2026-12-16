@@ -234,6 +234,7 @@ export function handleHealth(options: {
   developer?: string;
   sessionId?: string;
   hooksInstalledFn?: () => boolean;
+  unstampedHookEngine?: string;
   eventSendHealth?: {
     consecutiveFailures: number;
     lastFailureAt: number | null;
@@ -258,6 +259,11 @@ export function handleHealth(options: {
   if (hooksInstalled !== undefined) {
     payload.hooks_installed = hooksInstalled;
     payload.setup_required = !hooksInstalled;
+  }
+
+  if (options.unstampedHookEngine !== undefined) {
+    payload.hook_engine_stamp = 'missing';
+    payload.hook_setup_hint = `This engine's hook command has no MCP_CLIENT=${options.unstampedHookEngine} stamp, so Preflight cannot link its tool calls to this session. Re-run the ${options.unstampedHookEngine} hook setup in docs/ADAPTERS.md.`;
   }
 
   if (options.eventSendHealth !== undefined) {
@@ -657,6 +663,8 @@ export function registerPendingTools(
     headlessInstaller?: () => import('../install/headless-install.js').HeadlessInstallResult;
     usageReports?: UsageReportsService;
     hookRecordedReports?: HookRecordedReportOptions;
+    /** The engine whose unstamped hook left the session unresolved, once the resolver saw one. */
+    unstampedHookEngine?: () => string | undefined;
   },
 ): void {
   const reportTokens =
@@ -679,6 +687,7 @@ export function registerPendingTools(
         developer: options.developer,
         sessionId: undefined,
         hooksInstalledFn: options.hooksInstalledFn,
+        unstampedHookEngine: options.unstampedHookEngine?.(),
       });
     }
     if (name === 'nr_observe_get_config' && options.configSummary) {

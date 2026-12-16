@@ -246,6 +246,15 @@ describe('handleGetSessionTimeline()', () => {
 // ---------------------------------------------------------------------------
 
 describe('handleHealth()', () => {
+  it('tells the user to re-run the hook setup when the hook has no engine stamp', () => {
+    const flagged = JSON.parse(handleHealth({ unstampedHookEngine: 'codex' }).content[0].text);
+    expect(flagged.hook_engine_stamp).toBe('missing');
+    expect(flagged.hook_setup_hint).toContain('MCP_CLIENT=codex');
+    const clean = JSON.parse(handleHealth({}).content[0].text);
+    expect(clean).not.toHaveProperty('hook_engine_stamp');
+    expect(clean).not.toHaveProperty('hook_setup_hint');
+  });
+
   it('returns ok status with version when called with no options', () => {
     const result = handleHealth({});
     const data = JSON.parse(result.content[0].text);
