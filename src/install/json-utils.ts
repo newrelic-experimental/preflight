@@ -34,11 +34,22 @@ export function readJsonFileStrict(path: string): Record<string, unknown> {
   }
 }
 
-// ENOENT: the base doesn't exist yet (e.g. created by mkdirSync on first write), so
-// the raw value is all there is. All other errors (EACCES, EPERM) propagate — a
-// permission failure means the resolved base is unknown, which would defeat the
-// symlink guard.
+// HOME and the project root fall back to the raw value on any error: it is what the guard
+// compared before bases were resolved, so a base that cannot be resolved (a missing or
+// unsearchable parent) allows nothing new and does not fail a write that is not under it.
 function resolveBase(base: string): string {
+  try {
+    return realpathSync(base);
+  } catch {
+    return base;
+  }
+}
+
+// An explicitly allowed base widens what the guard accepts, so an unknown resolution must
+// not pass. ENOENT: the path doesn't exist yet (created on first write), so the raw value is
+// all there is. All other errors (EACCES, EPERM) propagate — a permission failure means the
+// resolved base is unknown, which would defeat the symlink guard.
+function resolveAllowedBase(base: string): string {
   try {
     return realpathSync(base);
   } catch (err) {
@@ -67,7 +78,7 @@ export function writeJsonFile(
   const home = resolveBase(homedir());
   const cwd = resolveBase(process.cwd());
   const resolvedAllowedBase =
-    additionalAllowedBase !== undefined ? resolveBase(additionalAllowedBase) : undefined;
+    additionalAllowedBase !== undefined ? resolveAllowedBase(additionalAllowedBase) : undefined;
   const check = (p: string) =>
     p === home ||
     p.startsWith(home + sep) ||

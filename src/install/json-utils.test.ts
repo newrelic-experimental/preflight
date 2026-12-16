@@ -169,6 +169,26 @@ describe('writeJsonFile', () => {
       );
     });
 
+    it('writes inside the project root when HOME sits under an unsearchable directory', () => {
+      if (process.getuid?.() === 0) {
+        return; // root bypasses permission checks
+      }
+      const locked = join(tmpDir, 'locked');
+      const project = join(tmpDir, 'project');
+      mkdirSync(join(locked, 'home'), { recursive: true });
+      mkdirSync(project);
+      mockHome = join(locked, 'home');
+      jest.spyOn(process, 'cwd').mockReturnValue(project);
+      chmodSync(locked, 0o000);
+      try {
+        writeJsonFile(join(project, 'e.json'), { ok: true });
+      } finally {
+        chmodSync(locked, 0o755);
+      }
+
+      expect(JSON.parse(readFileSync(join(project, 'e.json'), 'utf-8'))).toEqual({ ok: true });
+    });
+
     it('does not fail on a HOME that does not exist', () => {
       mockHome = join(tmpDir, 'missing-home');
 
