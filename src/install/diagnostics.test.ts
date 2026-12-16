@@ -1243,6 +1243,67 @@ describe('runDiagnostics', () => {
       expect(probedUrls()).toEqual([]);
     });
 
+    it('warns when one host answers 401 and another is fine', async () => {
+      mockCloudConfig([nrTier(US_KEY, 'staging', 'default'), nrTier(US_KEY, undefined, 'prod')]);
+      mockFetch.mockImplementation(async (url) =>
+        String(url).includes('staging')
+          ? ({ ok: false, status: 401 } as Response)
+          : ({ ok: true } as Response),
+      );
+      const checks = await runDiagnostics(makeOpts());
+      const c = checks.find((x) => x.check === 'NR reachable')!;
+      expect(c.status).toBe('warn');
+      expect(c.detail).toContain('staging-insights-collector.newrelic.com replied with HTTP 401');
+      expect(c.detail).toContain('; insights-collector.newrelic.com reachable');
+    });
+
+    it('probes every host at once rather than one after another', async () => {
+      mockCloudConfig([nrTier(US_KEY, 'staging', 'default'), nrTier(EU_KEY, undefined, 'eu')]);
+      const release: Array<() => void> = [];
+      mockFetch.mockImplementation(
+        (url) =>
+          new Promise<Response>((resolve) => {
+            if (new URL(String(url)).hostname === 'registry.npmjs.org') {
+              resolve({ ok: true, json: async () => ({}) } as Response);
+              return;
+            }
+            release.push(() => resolve({ ok: true } as Response));
+          }),
+      );
+      const run = runDiagnostics(makeOpts());
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(probedUrls()).toHaveLength(2);
+      release.forEach((fn) => fn());
+      await run;
+    });
+
+    it('fails and names a collectorHost that is not a valid host, and still lists every check', async () => {
+      mockCloudConfig([nrTier(US_KEY)], 'collector.example.test:99999');
+      const checks = await runDiagnostics(makeOpts());
+      const c = checks.find((x) => x.check === 'NR reachable')!;
+      expect(c.status).toBe('fail');
+      expect(c.detail).toBe('collectorHost "collector.example.test:99999" is not a valid host');
+      expect(checks.length).toBeGreaterThan(10);
+      expect(probedUrls()).toEqual([]);
+    });
+
+    it('fails on a collectorHost containing a space', async () => {
+      mockCloudConfig([nrTier(US_KEY, 'bad host.example')]);
+      const checks = await runDiagnostics(makeOpts());
+      const c = checks.find((x) => x.check === 'NR reachable')!;
+      expect(c.status).toBe('fail');
+      expect(c.detail).toContain('"bad host.example" is not a valid host');
+    });
+
+    it('says the key comes from a helper when secrets were not resolved and no tier is visible', async () => {
+      mockCloudConfig([]);
+      const checks = await runDiagnostics({ ...makeOpts(), resolveSecrets: false });
+      const c = checks.find((x) => x.check === 'NR reachable')!;
+      expect(c.status).toBe('skip');
+      expect(c.detail).toContain('comes from a helper');
+      expect(probedUrls()).toEqual([]);
+    });
+
     it('returns ok when fetch succeeds', async () => {
       mockFetch.mockResolvedValue({ ok: true } as Response);
       const checks = await runDiagnostics(makeOpts());

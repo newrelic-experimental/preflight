@@ -698,17 +698,27 @@ function checkStorageWritable(storagePath: string): DiagnosticCheck {
 /**
  * The events-API hosts the config's NR tiers send to, resolved the way the
  * sender resolves them: the tier's own `collectorHost`, else the top-level
- * one, else the license key's region. Distinct hosts only, in tier order.
+ * one, else the license key's region. Distinct hosts only, in tier order. A
+ * `collectorHost` that does not form a valid URL host is returned in `invalid`
+ * instead of throwing, so one typo cannot abort the whole diagnostics run.
  */
-export function nrEventsHosts(config: Readonly<McpServerConfig>): readonly string[] {
+export function nrEventsHosts(config: Readonly<McpServerConfig>): {
+  readonly hosts: readonly string[];
+  readonly invalid: readonly string[];
+} {
   const hosts = new Set<string>();
+  const invalid = new Set<string>();
   for (const tier of config.tiers) {
     if (tier.destination.type !== 'nr') continue;
     const collectorHost = effectiveCollectorHost(tier.destination, config.collectorHost);
     const region = resolveRegion(tier.destination.licenseKey, collectorHost);
-    hosts.add(new URL(getEventsApiUrl(region, collectorHost)).host);
+    try {
+      hosts.add(new URL(getEventsApiUrl(region, collectorHost)).host);
+    } catch {
+      invalid.add(collectorHost ?? '');
+    }
   }
-  return [...hosts];
+  return { hosts: [...hosts], invalid: [...invalid] };
 }
 
 type HostProbe =
@@ -757,6 +767,7 @@ function describeProbe(probe: HostProbe): string {
 async function checkNrReachable(
   skipReason: string | null,
   loaded: LoadedConfig,
+  secretsResolved: boolean,
 ): Promise<DiagnosticCheck> {
   if (skipReason !== null) {
     return { check: 'NR reachable', status: 'skip', detail: skipReason };
@@ -770,8 +781,24 @@ async function checkNrReachable(
       detail: 'Skipped (config could not be resolved — see Telemetry mode)',
     };
   }
-  const hosts = nrEventsHosts(loaded.config);
+  const { hosts, invalid } = nrEventsHosts(loaded.config);
+  if (invalid.length > 0) {
+    return {
+      check: 'NR reachable',
+      status: 'fail',
+      detail: invalid.map((value) => `collectorHost "${value}" is not a valid host`).join('; '),
+      fix: 'Set collectorHost to a hostname such as collector.example.com, or to us, eu, gov, jp or staging.',
+    };
+  }
   if (hosts.length === 0) {
+    if (!secretsResolved) {
+      return {
+        check: 'NR reachable',
+        status: 'skip',
+        detail:
+          'Skipped (license key comes from a helper, which the dashboard does not run; use preflight doctor)',
+      };
+    }
     return {
       check: 'NR reachable',
       status: 'skip',
@@ -941,6 +968,6 @@ export async function runDiagnostics(opts?: {
     checkLocalInstances(context.storagePath),
     checkUsageReports(loaded, context.storagePath),
     await checkPreflightVersion(),
-    await checkNrReachable(context.nrSkipReason, loaded),
+    await checkNrReachable(context.nrSkipReason, loaded, opts?.resolveSecrets ?? true),
   ];
 }
