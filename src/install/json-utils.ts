@@ -34,6 +34,30 @@ export function readJsonFileStrict(path: string): Record<string, unknown> {
   }
 }
 
+// HOME and the project root fall back to the raw value on any error: it is what the guard
+// compared before bases were resolved, so a base that cannot be resolved (a missing or
+// unsearchable parent) allows nothing new and does not fail a write that is not under it.
+function resolveBase(base: string): string {
+  try {
+    return realpathSync(base);
+  } catch {
+    return base;
+  }
+}
+
+// An explicitly allowed base widens what the guard accepts, so an unknown resolution must
+// not pass. ENOENT: the path doesn't exist yet (created on first write), so the raw value is
+// all there is. All other errors (EACCES, EPERM) propagate — a permission failure means the
+// resolved base is unknown, which would defeat the symlink guard.
+function resolveAllowedBase(base: string): string {
+  try {
+    return realpathSync(base);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return base;
+    throw err;
+  }
+}
+
 export function writeJsonFile(
   path: string,
   data: Record<string, unknown>,
@@ -49,24 +73,12 @@ export function writeJsonFile(
   // the Windows home path under /mnt/c/... when writing from WSL).
   const resolvedDir = realpathSync(dir);
   const resolvedPath = existsSync(path) ? realpathSync(path) : resolve(resolvedDir, basename(path));
-  const home = homedir();
-  const cwd = process.cwd();
-  // Resolve additionalAllowedBase so symlinked storage directories (e.g. ~/.newrelic-preflight
-  // → /data/shared/preflight) are correctly matched against the resolved target path.
+  // Resolve every base the same way as the target, so a HOME or project root reached
+  // through a symlink (macOS /var -> /private/var) still matches the resolved path.
+  const home = resolveBase(homedir());
+  const cwd = resolveBase(process.cwd());
   const resolvedAllowedBase =
-    additionalAllowedBase !== undefined
-      ? (() => {
-          try {
-            return realpathSync(additionalAllowedBase);
-          } catch (err) {
-            // ENOENT: path doesn't exist yet (created by mkdirSync above on first write).
-            // All other errors (EACCES, EPERM) propagate — a permission failure here
-            // means the resolved base is unknown, which would defeat the symlink guard.
-            if ((err as NodeJS.ErrnoException).code === 'ENOENT') return additionalAllowedBase;
-            throw err;
-          }
-        })()
-      : undefined;
+    additionalAllowedBase !== undefined ? resolveAllowedBase(additionalAllowedBase) : undefined;
   const check = (p: string) =>
     p === home ||
     p.startsWith(home + sep) ||
