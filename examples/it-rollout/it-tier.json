@@ -6,5 +6,19 @@
     "accountId": "1234567",
     "collectorHost": "us"
   },
-  "eventTypes": ["*"]
+  "eventTypes": [
+    "AiProxyRequest",
+    "AiCodingTask",
+    "AiSubagentTurn",
+    "AiRetryAlert",
+    "AiTurnCost",
+    "AiSkillRun",
+    "AiWorkUnit",
+    "AiSkillRunSummary",
+    "AiContextSnapshot",
+    "AiBudgetWarning",
+    "AiObservabilityHealth"
+  ],
+  "metrics": true,
+  "logs": false
 }
