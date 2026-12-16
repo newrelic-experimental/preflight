@@ -1287,6 +1287,15 @@ describe('runDiagnostics', () => {
       expect(probedUrls()).toEqual([]);
     });
 
+    it('leaves a login out of the invalid collectorHost it reports', async () => {
+      mockCloudConfig([nrTier(US_KEY)], 'user:secret@collector.example.test:99999');
+      const checks = await runDiagnostics(makeOpts());
+      const c = checks.find((x) => x.check === 'NR reachable')!;
+      expect(c.status).toBe('fail');
+      expect(c.detail).toBe('collectorHost "collector.example.test:99999" is not a valid host');
+      expect(JSON.stringify(checks)).not.toContain('secret');
+    });
+
     it('fails on a collectorHost containing a space', async () => {
       mockCloudConfig([nrTier(US_KEY, 'bad host.example')]);
       const checks = await runDiagnostics(makeOpts());

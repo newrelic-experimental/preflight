@@ -786,7 +786,10 @@ async function checkNrReachable(
     return {
       check: 'NR reachable',
       status: 'fail',
-      detail: invalid.map((value) => `collectorHost "${value}" is not a valid host`).join('; '),
+      // A value like user:secret@host:99999 carries a login; print only what follows the last @.
+      detail: invalid
+        .map((value) => `collectorHost "${value.replace(/^.*@/, '')}" is not a valid host`)
+        .join('; '),
       fix: 'Set collectorHost to a hostname such as collector.example.com, or to us, eu, gov, jp or staging.',
     };
   }
