@@ -1050,7 +1050,42 @@ describe('runDiagnostics', () => {
   });
 
   describe('Check 10: NR reachable', () => {
+    const US_KEY = 'a'.repeat(40);
+    const EU_KEY = `eu01xx${'a'.repeat(34)}NRAL`;
+
+    function nrTier(licenseKey: string, collectorHost?: string, name = 'default') {
+      return {
+        name,
+        destination: {
+          type: 'nr' as const,
+          licenseKey,
+          ...(collectorHost !== undefined && { collectorHost }),
+        },
+        eventTypes: ['*'],
+      };
+    }
+
+    function mockCloudConfig(
+      tiers: ReadonlyArray<ReturnType<typeof nrTier>>,
+      collectorHost: string | null = null,
+    ): void {
+      mockedLoadMcpConfig.mockReturnValue({
+        mode: 'cloud',
+        collectorHost,
+        tiers,
+        secretSources: UNSET_SOURCES,
+      });
+    }
+
+    // The version check also uses fetch, so only the calls to NR hosts count.
+    function probedUrls(): string[] {
+      return mockFetch.mock.calls
+        .map(([url]) => String(url))
+        .filter((url) => !url.startsWith('https://registry.npmjs.org'));
+    }
+
     beforeEach(() => {
+      mockCloudConfig([nrTier(US_KEY)]);
       mockedValidateConfig.mockReturnValue({
         fileExists: true,
         malformed: false,
@@ -1114,6 +1149,98 @@ describe('runDiagnostics', () => {
       });
       const checks = await runDiagnostics(makeOpts());
       expect(checks.find((x) => x.check === 'NR reachable')?.status).toBe('skip');
+    });
+
+    it('probes the US production host when nothing selects another', async () => {
+      mockFetch.mockResolvedValue({ ok: true } as Response);
+      const checks = await runDiagnostics(makeOpts());
+      const c = checks.find((x) => x.check === 'NR reachable')!;
+      expect(probedUrls()).toEqual(['https://insights-collector.newrelic.com']);
+      expect(c.detail).toBe('insights-collector.newrelic.com reachable');
+    });
+
+    it('probes the staging host when collectorHost is "staging"', async () => {
+      mockCloudConfig([nrTier(US_KEY)], 'staging');
+      mockFetch.mockResolvedValue({ ok: true } as Response);
+      const checks = await runDiagnostics(makeOpts());
+      const c = checks.find((x) => x.check === 'NR reachable')!;
+      expect(probedUrls()).toEqual(['https://staging-insights-collector.newrelic.com']);
+      expect(c.detail).toBe('staging-insights-collector.newrelic.com reachable');
+    });
+
+    it('probes a literal collectorHost, port included', async () => {
+      mockCloudConfig([nrTier(US_KEY)], 'collector.example.test:8443');
+      mockFetch.mockResolvedValue({ ok: true } as Response);
+      await runDiagnostics(makeOpts());
+      expect(probedUrls()).toEqual(['https://collector.example.test:8443']);
+    });
+
+    it('probes the region of the license key when there is no collectorHost', async () => {
+      mockCloudConfig([nrTier(EU_KEY)]);
+      mockFetch.mockResolvedValue({ ok: true } as Response);
+      await runDiagnostics(makeOpts());
+      expect(probedUrls()).toEqual(['https://insights-collector.eu01.nr-data.net']);
+    });
+
+    it("probes each tier's own collectorHost, and a shared host once", async () => {
+      mockCloudConfig([
+        nrTier(US_KEY, 'staging', 'default'),
+        nrTier(US_KEY, 'staging', 'copy'),
+        nrTier(EU_KEY, undefined, 'eu'),
+      ]);
+      mockFetch.mockResolvedValue({ ok: true } as Response);
+      const checks = await runDiagnostics(makeOpts());
+      const c = checks.find((x) => x.check === 'NR reachable')!;
+      expect(probedUrls()).toEqual([
+        'https://staging-insights-collector.newrelic.com',
+        'https://insights-collector.eu01.nr-data.net',
+      ]);
+      expect(c.status).toBe('ok');
+      expect(c.detail).toContain('staging-insights-collector.newrelic.com reachable');
+      expect(c.detail).toContain('insights-collector.eu01.nr-data.net reachable');
+    });
+
+    it('fails and names the host that cannot be reached when only one tier host is down', async () => {
+      mockCloudConfig([nrTier(US_KEY, 'staging', 'default'), nrTier(US_KEY, undefined, 'prod')]);
+      mockFetch.mockImplementation(async (url) =>
+        String(url).includes('staging')
+          ? Promise.reject(new Error('network error'))
+          : ({ ok: true } as Response),
+      );
+      const checks = await runDiagnostics(makeOpts());
+      const c = checks.find((x) => x.check === 'NR reachable')!;
+      expect(c.status).toBe('fail');
+      expect(c.detail).toContain('Could not reach staging-insights-collector.newrelic.com');
+      expect(c.detail).toContain('insights-collector.newrelic.com reachable');
+    });
+
+    it('warns and names the host that rejected the request on 401', async () => {
+      mockCloudConfig([nrTier(US_KEY)], 'staging');
+      mockFetch.mockResolvedValue({ ok: false, status: 401 } as Response);
+      const checks = await runDiagnostics(makeOpts());
+      const c = checks.find((x) => x.check === 'NR reachable')!;
+      expect(c.status).toBe('warn');
+      expect(c.detail).toContain('staging-insights-collector.newrelic.com replied with HTTP 401');
+      expect(c.fix).toContain('licenseKey');
+    });
+
+    it('skips instead of probing a default host when the config cannot be resolved', async () => {
+      mockedLoadMcpConfig.mockImplementation(() => {
+        throw new Error('invalid accountId');
+      });
+      const checks = await runDiagnostics(makeOpts());
+      const c = checks.find((x) => x.check === 'NR reachable')!;
+      expect(c.status).toBe('skip');
+      expect(c.detail).toContain('Telemetry mode');
+      expect(probedUrls()).toEqual([]);
+    });
+
+    it('skips when the config has no New Relic destination', async () => {
+      mockCloudConfig([]);
+      const checks = await runDiagnostics(makeOpts());
+      const c = checks.find((x) => x.check === 'NR reachable')!;
+      expect(c.status).toBe('skip');
+      expect(probedUrls()).toEqual([]);
     });
 
     it('returns ok when fetch succeeds', async () => {
