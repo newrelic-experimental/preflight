@@ -7,6 +7,8 @@ import { checkNodeVersion, MIN_SUPPORTED_NODE_MAJOR } from './node-version-check
 import { isNewerVersion, fetchLatestNpmVersion } from './npm-version-check.js';
 import { VERSION } from '../version.js';
 import { withClaudeSettingsEnv } from '../lib/claude-settings-env.js';
+import { getEventsApiUrl, resolveRegion } from '../core/transport/http-client.js';
+import { effectiveCollectorHost } from '../transport/tier-types.js';
 
 import {
   validateConfigFile,
@@ -693,15 +695,42 @@ function checkStorageWritable(storagePath: string): DiagnosticCheck {
   }
 }
 
-async function checkNrReachable(skipReason: string | null): Promise<DiagnosticCheck> {
-  if (skipReason !== null) {
-    return { check: 'NR reachable', status: 'skip', detail: skipReason };
+/**
+ * The events-API hosts the config's NR tiers send to, resolved the way the
+ * sender resolves them: the tier's own `collectorHost`, else the top-level
+ * one, else the license key's region. Distinct hosts only, in tier order. A
+ * `collectorHost` that does not form a valid URL host is returned in `invalid`
+ * instead of throwing, so one typo cannot abort the whole diagnostics run.
+ */
+export function nrEventsHosts(config: Readonly<McpServerConfig>): {
+  readonly hosts: readonly string[];
+  readonly invalid: readonly string[];
+} {
+  const hosts = new Set<string>();
+  const invalid = new Set<string>();
+  for (const tier of config.tiers) {
+    if (tier.destination.type !== 'nr') continue;
+    const collectorHost = effectiveCollectorHost(tier.destination, config.collectorHost);
+    const region = resolveRegion(tier.destination.licenseKey, collectorHost);
+    try {
+      hosts.add(new URL(getEventsApiUrl(region, collectorHost)).host);
+    } catch {
+      invalid.add(collectorHost ?? '');
+    }
   }
+  return { hosts: [...hosts], invalid: [...invalid] };
+}
 
+type HostProbe =
+  | { readonly host: string; readonly outcome: 'reachable' }
+  | { readonly host: string; readonly outcome: 'rejected'; readonly status: number }
+  | { readonly host: string; readonly outcome: 'timeout' | 'unreachable' };
+
+async function probeHost(host: string): Promise<HostProbe> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 5000);
   try {
-    const response = await fetch('https://insights-collector.newrelic.com', {
+    const response = await fetch(`https://${host}`, {
       method: 'HEAD',
       signal: controller.signal,
     });
@@ -709,33 +738,99 @@ async function checkNrReachable(skipReason: string | null): Promise<DiagnosticCh
     // Other 4xx (404, 405, etc.) just mean the HEAD / path has no handler —
     // the endpoint is reachable and a 404 here is unrelated to the licenseKey.
     if (response.status === 401 || response.status === 403) {
-      return {
-        check: 'NR reachable',
-        status: 'warn',
-        detail: `insights-collector.newrelic.com replied with HTTP ${response.status} — endpoint is reachable but rejected the request`,
-        fix: 'Verify that licenseKey is correct and has Ingest permissions.',
-      };
+      return { host, outcome: 'rejected', status: response.status };
     }
-    return {
-      check: 'NR reachable',
-      status: 'ok',
-      detail: 'insights-collector.newrelic.com reachable',
-    };
+    return { host, outcome: 'reachable' };
   } catch (err) {
-    const isTimeout = err instanceof Error && err.name === 'AbortError';
     return {
-      check: 'NR reachable',
-      status: 'fail',
-      detail: isTimeout
-        ? 'Request timed out after 5 s — endpoint may be reachable but slow'
-        : 'Could not reach insights-collector.newrelic.com',
-      fix: isTimeout
-        ? 'Check for a slow proxy or firewall blocking HTTPS.'
-        : 'Check network connectivity and that licenseKey is valid.',
+      host,
+      outcome: err instanceof Error && err.name === 'AbortError' ? 'timeout' : 'unreachable',
     };
   } finally {
     clearTimeout(timeout);
   }
+}
+
+function describeProbe(probe: HostProbe): string {
+  switch (probe.outcome) {
+    case 'reachable':
+      return `${probe.host} reachable`;
+    case 'rejected':
+      return `${probe.host} replied with HTTP ${probe.status} — endpoint is reachable but rejected the request`;
+    case 'timeout':
+      return `Request to ${probe.host} timed out after 5 s — endpoint may be reachable but slow`;
+    case 'unreachable':
+      return `Could not reach ${probe.host}`;
+  }
+}
+
+async function checkNrReachable(
+  skipReason: string | null,
+  loaded: LoadedConfig,
+  secretsResolved: boolean,
+): Promise<DiagnosticCheck> {
+  if (skipReason !== null) {
+    return { check: 'NR reachable', status: 'skip', detail: skipReason };
+  }
+  // Without the resolved config there is no way to know which host Preflight
+  // sends to, and probing the default one could report a host it never uses.
+  if (!loaded.ok) {
+    return {
+      check: 'NR reachable',
+      status: 'skip',
+      detail: 'Skipped (config could not be resolved — see Telemetry mode)',
+    };
+  }
+  const { hosts, invalid } = nrEventsHosts(loaded.config);
+  if (invalid.length > 0) {
+    return {
+      check: 'NR reachable',
+      status: 'fail',
+      // A value like user:secret@host:99999 carries a login; print only what follows the last @.
+      detail: invalid
+        .map((value) => `collectorHost "${value.replace(/^.*@/, '')}" is not a valid host`)
+        .join('; '),
+      fix: 'Set collectorHost to a hostname such as collector.example.com, or to us, eu, gov, jp or staging.',
+    };
+  }
+  if (hosts.length === 0) {
+    if (!secretsResolved) {
+      return {
+        check: 'NR reachable',
+        status: 'skip',
+        detail:
+          'Skipped (license key comes from a helper, which the dashboard does not run; use preflight doctor)',
+      };
+    }
+    return {
+      check: 'NR reachable',
+      status: 'skip',
+      detail: 'Skipped (no New Relic destination configured)',
+    };
+  }
+
+  const probes = await Promise.all(hosts.map(probeHost));
+  const detail = probes.map(describeProbe).join('; ');
+  if (probes.some((p) => p.outcome === 'timeout' || p.outcome === 'unreachable')) {
+    const timedOut = probes.some((p) => p.outcome === 'timeout');
+    return {
+      check: 'NR reachable',
+      status: 'fail',
+      detail,
+      fix: timedOut
+        ? 'Check for a slow proxy or firewall blocking HTTPS.'
+        : 'Check network connectivity and that licenseKey is valid.',
+    };
+  }
+  if (probes.some((p) => p.outcome === 'rejected')) {
+    return {
+      check: 'NR reachable',
+      status: 'warn',
+      detail,
+      fix: 'Verify that licenseKey is correct and has Ingest permissions.',
+    };
+  }
+  return { check: 'NR reachable', status: 'ok', detail };
 }
 
 function checkLocalInstances(storagePath: string): DiagnosticCheck {
@@ -876,6 +971,6 @@ export async function runDiagnostics(opts?: {
     checkLocalInstances(context.storagePath),
     checkUsageReports(loaded, context.storagePath),
     await checkPreflightVersion(),
-    await checkNrReachable(context.nrSkipReason),
+    await checkNrReachable(context.nrSkipReason, loaded, opts?.resolveSecrets ?? true),
   ];
 }
