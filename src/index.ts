@@ -3764,8 +3764,10 @@ async function main(): Promise<void> {
         // respond to health/config requests while the real session ID resolves.
         const pendingConfigFilePath =
           options.config ?? resolve(DEFAULT_STORAGE_PATH, 'config.json');
+        let unstampedHook = false;
         registerPendingTools(mcpServer!.server, {
           usageReports,
+          unstampedHookEngine: () => (unstampedHook ? activePlatform.platformName : undefined),
           sessionStartMs: Date.now(),
           developer: config.developer,
           configSummary: {
@@ -3804,6 +3806,9 @@ async function main(): Promise<void> {
               writers: breadcrumbWriters,
               onResolutionSource: (info) => {
                 resolution = info;
+              },
+              onUnstampedHook: () => {
+                unstampedHook = true;
               },
             });
 
