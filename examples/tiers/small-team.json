@@ -1,0 +1,7 @@
+{
+  "mode": "cloud",
+  "licenseKeyCommand": ["/usr/local/libexec/nr-preflight-key"],
+  "accountId": "1234567",
+  "teamId": "platform",
+  "orgId": "example-org"
+}

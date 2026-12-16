@@ -61,7 +61,10 @@ export class DecisionTracker {
   private readonly branches: DecisionBranch[] = [];
 
   private turnCounter = 0;
+  private lastRecordId: string | null = null;
   private lastRecordFailed = false;
+  // The record whose outcome tagged each branch.
+  private readonly resolvedBy = new WeakMap<DecisionBranch, string>();
   private lastToolName: string | null = null;
   private fileCallCounts = new Map<string, number>();
 
@@ -120,10 +123,10 @@ export class DecisionTracker {
     }
 
     // Record outcome for the most recent pending branch
-    if (this.branches.length > 0) {
-      this.recordOutcome(turn, record.success);
-    }
+    const resolved = this.recordOutcome(turn, record.success);
+    if (resolved) this.resolvedBy.set(resolved, record.id);
 
+    this.lastRecordId = record.id;
     this.lastRecordFailed = !record.success;
     this.lastToolName = record.toolName;
   }
@@ -158,24 +161,23 @@ export class DecisionTracker {
     }
   }
 
-  recordOutcome(turnNumber: number, success: boolean): void {
-    // DecisionBranch's fields are `readonly` in its public type (consumers
-    // shouldn't mutate a branch they read out via getMetrics()/getBranches()),
-    // but this class itself needs to fill in the outcome after the branch is
-    // created and its eventual tool result is known — the mapped-type cast
-    // below strips `readonly` for that one internal mutation.
+  recordOutcome(turnNumber: number, success: boolean): DecisionBranch | undefined {
     // Tag the most recent branch at or before this turn
     for (let i = this.branches.length - 1; i >= 0; i--) {
       const branch = this.branches[i];
       if (branch.turnNumber <= turnNumber && branch.nextToolSuccess === null) {
-        (
-          this.branches[i] as { -readonly [K in keyof DecisionBranch]: DecisionBranch[K] }
-        ).nextToolSuccess = success;
-        (this.branches[i] as { -readonly [K in keyof DecisionBranch]: DecisionBranch[K] }).outcome =
-          success ? 'success' : 'failure';
-        break;
+        setOutcome(branch, success);
+        return branch;
       }
     }
+    return undefined;
+  }
+
+  /** Takes a counted call's final outcome for the branch it resolved and the next call's decision. */
+  amendToolCall(amend: ToolCallRecord): void {
+    const branch = this.branches.find((b) => this.resolvedBy.get(b) === amend.id);
+    if (branch) setOutcome(branch, amend.success);
+    if (amend.id === this.lastRecordId) this.lastRecordFailed = !amend.success;
   }
 
   markSessionOutcome(succeeded: boolean): void {
@@ -243,6 +245,7 @@ export class DecisionTracker {
   reset(_sessionId: string): void {
     this.branches.length = 0;
     this.turnCounter = 0;
+    this.lastRecordId = null;
     this.lastRecordFailed = false;
     this.lastToolName = null;
     this.fileCallCounts.clear();
@@ -272,4 +275,13 @@ export class DecisionTracker {
     }
     return null;
   }
+}
+
+// DecisionBranch's fields are `readonly` in its public type (consumers
+// shouldn't mutate a branch they read out via getMetrics()/getBranches()),
+// but this class fills in the outcome once the branch's tool result is known.
+function setOutcome(branch: DecisionBranch, success: boolean): void {
+  const mutable = branch as { -readonly [K in keyof DecisionBranch]: DecisionBranch[K] };
+  mutable.nextToolSuccess = success;
+  mutable.outcome = success ? 'success' : 'failure';
 }

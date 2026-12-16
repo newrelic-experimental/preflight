@@ -1,0 +1,138 @@
+{
+  "meta": {
+    "platform": "kiro-cli",
+    "surface": "cli",
+    "toolVersion": "3.8.1",
+    "capturedOn": "2026-12-10",
+    "scenario": "read-shell-failed-read",
+    "description": "Read a file, append a line with a shell command, then read a file that does not exist",
+    "hookLabelSource": "payload"
+  },
+  "hookEnvNames": [
+    "KIRO_CHAT_LOG_FILE",
+    "KIRO_CONTENT_COLLECTION_ENABLED",
+    "KIRO_CUSTOM_USER_AGENT",
+    "KIRO_REMOTE_SESSIONS_ENDPOINT",
+    "KIRO_SESSION_ID",
+    "KIRO_TELEMETRY_IS_ENTERPRISE",
+    "KIRO_TELEMETRY_IS_INTERNAL_AMAZON"
+  ],
+  "events": [
+    {
+      "hook": "UserPromptSubmit",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "UserPromptSubmit",
+        "cwd": "/work/project",
+        "prompt": "Read notes.txt, append the line 'second line' to it with a shell command, then try to read a file named does-not-exist.txt. One sentence report."
+      }
+    },
+    {
+      "hook": "SessionStart",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "SessionStart",
+        "cwd": "/work/project"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "PreToolUse",
+        "cwd": "/work/project",
+        "tool_name": "read_file",
+        "tool_input": {
+          "path": "/work/project/notes.txt",
+          "offset": null,
+          "limit": null
+        }
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "PostToolUse",
+        "cwd": "/work/project",
+        "tool_name": "read_file",
+        "tool_input": {
+          "path": "/work/project/notes.txt",
+          "offset": null,
+          "limit": null
+        },
+        "tool_response": "<file name=\"/work/project/notes.txt\" language=\"plaintext\" >\n<content>\nhello kiro\n\n</content>\n</file>"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "PreToolUse",
+        "cwd": "/work/project",
+        "tool_name": "execute_bash",
+        "tool_input": {
+          "command": "echo 'second line' >> notes.txt",
+          "description": "Append line to notes.txt",
+          "cwd": "/work/project",
+          "run_in_background": false,
+          "timeout": null
+        }
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "PostToolUse",
+        "cwd": "/work/project",
+        "tool_name": "execute_bash",
+        "tool_input": {
+          "command": "echo 'second line' >> notes.txt",
+          "description": "Append line to notes.txt",
+          "cwd": "/work/project",
+          "run_in_background": false,
+          "timeout": null
+        },
+        "tool_response": "Output:\n\n\nExit Code: 0"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "PreToolUse",
+        "cwd": "/work/project",
+        "tool_name": "read_file",
+        "tool_input": {
+          "path": "/work/project/does-not-exist.txt",
+          "offset": null,
+          "limit": null
+        }
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "PostToolUse",
+        "cwd": "/work/project",
+        "tool_name": "read_file",
+        "tool_input": {
+          "path": "/work/project/does-not-exist.txt",
+          "offset": null,
+          "limit": null
+        },
+        "tool_response": "Caught error reading: ENOENT: no such file or directory, stat '/work/project/does-not-exist.txt'"
+      }
+    },
+    {
+      "hook": "Stop",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "Stop",
+        "cwd": "/work/project"
+      }
+    }
+  ]
+}

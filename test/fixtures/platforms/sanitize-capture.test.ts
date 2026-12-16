@@ -1,0 +1,312 @@
+import {
+  FIXTURE_HOME_DIR,
+  FIXTURE_PROJECT_DIR,
+  sanitizeCaptures,
+  type RawCapture,
+} from './sanitize-capture.js';
+
+const HOME = '/Users/someone';
+
+function makeCapture(payload: Record<string, unknown>, envNames: string[] = []): RawCapture {
+  return { argv: [], envNames, stdin: JSON.stringify(payload) };
+}
+
+function makeKiroPre(overrides: Record<string, unknown> = {}): RawCapture {
+  return makeCapture({
+    session_id: 'sess_real-session',
+    hook_event_name: 'PreToolUse',
+    cwd: '/private/tmp/work',
+    tool_name: 'read_file',
+    tool_input: { path: '/private/tmp/work/notes.txt' },
+    ...overrides,
+  });
+}
+
+describe('sanitizeCaptures', () => {
+  it('replaces the project directory, including its /private-less spelling', () => {
+    const { events } = sanitizeCaptures(
+      [
+        makeKiroPre({
+          tool_input: { command: 'cat /tmp/work/a && cat /private/tmp/work/b' },
+        }),
+      ],
+      { platform: 'kiro-cli', homeDir: HOME },
+    );
+    expect(events[0]!.payload.cwd).toBe(FIXTURE_PROJECT_DIR);
+    expect(events[0]!.payload.tool_input).toEqual({
+      command: `cat ${FIXTURE_PROJECT_DIR}/a && cat ${FIXTURE_PROJECT_DIR}/b`,
+    });
+  });
+
+  it('replaces the home directory', () => {
+    const { events } = sanitizeCaptures(
+      [makeKiroPre({ tool_input: { path: `${HOME}/.config/x` } })],
+      { platform: 'kiro-cli', homeDir: HOME },
+    );
+    expect(events[0]!.payload.tool_input).toEqual({ path: `${FIXTURE_HOME_DIR}/.config/x` });
+  });
+
+  it('gives each session one stable placeholder that keeps its prefix', () => {
+    const { events } = sanitizeCaptures([makeKiroPre(), makeKiroPre()], {
+      platform: 'kiro-cli',
+      homeDir: HOME,
+    });
+    const ids = events.map((e) => e.payload.session_id);
+    expect(ids[0]).toBe('sess_00000000-0000-4000-8000-000000000001');
+    expect(ids[1]).toBe(ids[0]);
+  });
+
+  it('pairs a pre and post call under one placeholder call id', () => {
+    const pre = makeCapture({
+      sessionId: 'real-session-0001',
+      cwd: '/tmp/w',
+      toolCallId: 'toolu_abc',
+      toolName: 'view',
+    });
+    const post = makeCapture({
+      sessionId: 'real-session-0001',
+      cwd: '/tmp/w',
+      toolCallId: 'toolu_abc',
+      toolName: 'view',
+      toolResult: {},
+    });
+    const { events } = sanitizeCaptures([pre, post], { platform: 'copilot-cli', homeDir: HOME });
+    expect(events[0]!.payload.toolCallId).toBe('toolu_fixture-call-0001');
+    expect(events[1]!.payload.toolCallId).toBe('toolu_fixture-call-0001');
+  });
+
+  it('replaces timestamps with ordered fixed values', () => {
+    const a = makeCapture({
+      sessionId: 'real-session-0001',
+      cwd: '/tmp/w',
+      timestamp: 1796915793056,
+      prompt: 'p',
+    });
+    const b = makeCapture({
+      sessionId: 'real-session-0001',
+      cwd: '/tmp/w',
+      timestamp: 1796915799999,
+      source: 'new',
+    });
+    const { events } = sanitizeCaptures([a, b], { platform: 'copilot-cli', homeDir: HOME });
+    const [t0, t1] = events.map((e) => e.payload.timestamp as number);
+    expect(t1! - t0!).toBe(100);
+  });
+
+  it('replaces an ISO timestamp with an ordered fixed one', () => {
+    const a = makeCapture({
+      hook_event_name: 'PreToolUse',
+      session_id: 'real-session-0001',
+      cwd: '/tmp/w',
+      timestamp: '2026-12-11T02:44:38.831Z',
+    });
+    const b = makeCapture({ ...JSON.parse(a.stdin), timestamp: '2026-12-11T02:50:00.000Z' });
+    const { events } = sanitizeCaptures([a, b], { platform: 'copilot-cli-pascal', homeDir: HOME });
+    expect(events.map((e) => e.payload.timestamp)).toEqual([
+      '2027-01-15T08:00:00.000Z',
+      '2027-01-15T08:00:00.100Z',
+    ]);
+  });
+
+  it('replaces the scratch directory a capture ran beside, such as a config home', () => {
+    const capture = makeCapture({
+      hook_event_name: 'Stop',
+      session_id: 'real-session-0001',
+      cwd: '/private/tmp/scratch-run/project',
+      transcript_path: '/tmp/scratch-run/chome/session-state/real-session-0001/events.jsonl',
+    });
+    const { events } = sanitizeCaptures([capture], {
+      platform: 'copilot-cli-pascal',
+      homeDir: HOME,
+    });
+    expect(events[0]!.payload.transcript_path).toBe(
+      '/work/scratch/chome/session-state/00000000-0000-4000-8000-000000000001/events.jsonl',
+    );
+  });
+
+  it('numbers a subagent session, and the agent ids that name it, as placeholders', () => {
+    const parent = makeCapture({
+      hook_event_name: 'PreToolUse',
+      session_id: 'parent-session-01',
+      cwd: '/tmp/w',
+    });
+    const child = makeCapture({
+      hook_event_name: 'PreToolUse',
+      session_id: 'child-session-002',
+      agent_id: 'child-session-002',
+      parent_agent_id: 'parent-session-01',
+      cwd: '/tmp/w',
+    });
+    const { events } = sanitizeCaptures([parent, child], {
+      platform: 'copilot-cli-pascal',
+      homeDir: HOME,
+    });
+    expect(events[1]!.payload).toMatchObject({
+      session_id: '00000000-0000-4000-8000-000000000002',
+      agent_id: '00000000-0000-4000-8000-000000000002',
+      parent_agent_id: '00000000-0000-4000-8000-000000000001',
+    });
+  });
+
+  it('redacts secrets in free-form strings', () => {
+    const { events } = sanitizeCaptures(
+      [
+        makeKiroPre({
+          tool_input: { command: 'export TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789' },
+        }),
+      ],
+      { platform: 'kiro-cli', homeDir: HOME },
+    );
+    expect(JSON.stringify(events[0]!.payload)).not.toContain('ghp_abcdefghijklmnop');
+  });
+
+  it('throws instead of writing a capture with another user home path', () => {
+    expect(() =>
+      sanitizeCaptures([makeKiroPre({ tool_input: { path: '/Users/other/secret.txt' } })], {
+        platform: 'kiro-cli',
+        homeDir: HOME,
+      }),
+    ).toThrow(/user home path/);
+  });
+
+  it('replaces the account name inside a Windows spelling of the home', () => {
+    const { events } = sanitizeCaptures(
+      [makeKiroPre({ tool_input: { path: 'C:\\Users\\someone\\a.txt' } })],
+      { platform: 'kiro-cli', homeDir: HOME },
+    );
+    expect(events[0]!.payload.tool_input).toEqual({ path: 'C:\\Users\\user\\a.txt' });
+  });
+
+  it('throws when the capturing home survives in a spelling the scrub cannot reach', () => {
+    expect(() =>
+      sanitizeCaptures([makeKiroPre({ tool_input: { path: '%2FUsers%2Fsomeone%2Fa.txt' } })], {
+        platform: 'kiro-cli',
+        homeDir: HOME,
+      }),
+    ).toThrow(/home dir/);
+  });
+
+  it('redacts a secret used as an object key', () => {
+    const { events } = sanitizeCaptures(
+      [makeKiroPre({ tool_input: { ghp_abcdefghijklmnopqrstuvwxyz0123456789: 'x' } })],
+      { platform: 'kiro-cli', homeDir: HOME },
+    );
+    expect(JSON.stringify(events[0]!.payload)).not.toContain('ghp_abcdefghijklmnop');
+  });
+
+  it('throws when an email address survives', () => {
+    expect(() =>
+      sanitizeCaptures(
+        [makeKiroPre({ tool_input: { command: 'git config user.email a@b.com' } })],
+        {
+          platform: 'kiro-cli',
+          homeDir: HOME,
+        },
+      ),
+    ).toThrow(/email/);
+  });
+
+  it('keeps only env names a detector could key on', () => {
+    const capture = makeCapture(
+      { session_id: 'real-session-0001', hook_event_name: 'Stop', cwd: '/tmp/w' },
+      ['KIRO_SESSION_ID', 'COPILOT_CLI', 'PATH', 'VSCODE_INJECTION'],
+    );
+    const { hookEnvNames } = sanitizeCaptures([capture], { platform: 'kiro-cli', homeDir: HOME });
+    expect(hookEnvNames).toEqual(['COPILOT_CLI', 'KIRO_SESSION_ID']);
+  });
+
+  describe('hook labels', () => {
+    function copilotHookFor(payload: Record<string, unknown>): string {
+      const { events } = sanitizeCaptures(
+        [makeCapture({ sessionId: 'real-session-0001', cwd: '/tmp/w', ...payload })],
+        { platform: 'copilot-cli', homeDir: HOME },
+      );
+      return events[0]!.hook;
+    }
+
+    it.each([
+      [{ prompt: 'p' }, 'userPromptSubmitted'],
+      [{ source: 'new' }, 'sessionStart'],
+      [{ reason: 'complete' }, 'sessionEnd'],
+      [{ toolName: 'view', toolArgs: {} }, 'preToolUse'],
+      [{ toolName: 'view', toolArgs: {}, toolResult: {} }, 'postToolUse'],
+      [{ toolName: 'view', toolArgs: {}, error: 'nope' }, 'postToolUseFailure'],
+    ])('infers the Copilot CLI hook for %j as %s', (payload, expected) => {
+      expect(copilotHookFor(payload)).toBe(expected);
+    });
+
+    it('reads the hook name off the payload when the platform sends one', () => {
+      const result = sanitizeCaptures([makeKiroPre()], { platform: 'kiro-cli', homeDir: HOME });
+      expect(result.events[0]!.hook).toBe('PreToolUse');
+      expect(result.hookLabelSource).toBe('payload');
+    });
+
+    it('marks a capture whose labels were inferred', () => {
+      const result = sanitizeCaptures(
+        [makeCapture({ sessionId: 'real-session-0001', cwd: '/tmp/w', prompt: 'p' })],
+        {
+          platform: 'copilot-cli',
+          homeDir: HOME,
+        },
+      );
+      expect(result.hookLabelSource).toBe('inferred-from-payload-shape');
+    });
+
+    it('throws for a platform with no hook name and no inference rule', () => {
+      expect(() =>
+        sanitizeCaptures([makeCapture({ session_id: 'real-session-0001', cwd: '/tmp/w' })], {
+          platform: 'kiro-cli',
+          homeDir: HOME,
+        }),
+      ).toThrow(/no hook_event_name/);
+    });
+  });
+});
+
+describe('sanitizeCaptures the account name a tool printed', () => {
+  it('replaces the owner column of an ls listing with the fixture account', () => {
+    const capture = makeCapture({
+      hook_event_name: 'PostToolUse',
+      session_id: 'real-session-0001',
+      cwd: '/tmp/w',
+      tool_response:
+        'drwxr-xr-x@ 4 someone  staff  128 Dec 11 01:44 .\n-rw-r--r--@ 1 someone  staff  23 Dec 11 01:44 notes.txt',
+    });
+    const { events } = sanitizeCaptures([capture], { platform: 'kiro-cli', homeDir: HOME });
+    expect(events[0]!.payload.tool_response).toBe(
+      'drwxr-xr-x@ 4 user  staff  128 Jan 15 08:00 .\n-rw-r--r--@ 1 user  staff  23 Jan 15 08:00 notes.txt',
+    );
+  });
+});
+
+describe('sanitizeCaptures output a tool printed', () => {
+  it('replaces times, file dates and the user id inside a tool response', () => {
+    const capture = makeCapture({
+      hook_event_name: 'PostToolUse',
+      session_id: 'real-session-0001',
+      cwd: '/tmp/w',
+      tool_response: {
+        items: [
+          {
+            Text: 'User id: 501\n-rw-r--r-- 1 501 0 15 Dec 11 01:44 /tmp/w/a.txt\nran at 2026-12-11T01:45:00Z',
+          },
+        ],
+      },
+    });
+    const { events } = sanitizeCaptures([capture], { platform: 'kiro-cli-v2', homeDir: HOME });
+    expect(JSON.stringify(events[0]!.payload)).toBe(
+      JSON.stringify({
+        hook_event_name: 'PostToolUse',
+        session_id: '00000000-0000-4000-8000-000000000001',
+        cwd: '/work/project',
+        tool_response: {
+          items: [
+            {
+              Text: 'User id: <uid>\n-rw-r--r-- 1 501 0 15 Jan 15 08:00 /work/project/a.txt\nran at 2027-01-15T08:00:00.000Z',
+            },
+          ],
+        },
+      }),
+    );
+  });
+});

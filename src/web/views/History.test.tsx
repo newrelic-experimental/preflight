@@ -1197,7 +1197,7 @@ describe('History data helpers', () => {
           week: '2026-04-28',
           avgEfficiencyScore: 0.88,
           totalCostUsd: 18,
-          antiPatternCounts: { thrashing: 1, blind_edit: 2 },
+          antiPatternCounts: { thrashing: 0.01, blind_edit: 0.06 },
         },
         { week: '2026-05-05', avgEfficiencyScore: 0.91, totalCostUsd: 12, antiPatternCounts: {} },
         {
@@ -1213,7 +1213,7 @@ describe('History data helpers', () => {
       // zero-fill) so the chart's x-axis reflects a continuous timeline.
       expect(out).toEqual([
         { week: '2026-04-21', count: 3 },
-        { week: '2026-04-28', count: 3 },
+        { week: '2026-04-28', count: 0.07 },
         { week: '2026-05-05', count: 0 },
         { week: '2026-05-12', count: 4 },
       ]);

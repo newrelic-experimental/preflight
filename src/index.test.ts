@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { jest, describe, it, expect, beforeAll, beforeEach, afterEach } from '@jest/globals';
 import type { ChildProcess } from 'node:child_process';
 import {
@@ -15,6 +16,8 @@ import {
   readFileSync,
 } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -54,6 +57,7 @@ import type { NrIngestManager } from './transport/nr-ingest.js';
 import { UNFORWARDED_SESSIONS_HINT } from './transport/unforwarded-session-monitor.js';
 import { breadcrumbRoot } from './hooks/session-breadcrumbs.js';
 import { DRAINS_DIR, formatClaimName } from './storage/drain-claims.js';
+import { saveAsWriter } from './__test-utils__/save-as-writer.js';
 
 let stderrSpy: ReturnType<typeof jest.spyOn>;
 
@@ -1129,7 +1133,7 @@ describe('stdio integration', () => {
           }
           return store.loadSession(id) !== null;
         },
-        saveSession: (summary: FullSessionSummary) => store.saveSession(summary),
+        saveShare: (summary: FullSessionSummary) => saveAsWriter(store, summary),
         loadSession: (id: string) => store.loadSession(id),
         budgetAlerts: async (): Promise<Array<{ period: string }>> => {
           const result = await client.callTool({
@@ -1186,33 +1190,38 @@ describe('stdio integration', () => {
       }
     }, 30000);
 
-    it('lets a Codex engine adopt its unstamped hook run inside a Claude Code shell, and keeps Claude Code off it', async () => {
+    it('keeps a Codex engine and Claude Code off an unstamped hook run inside a Claude Code shell, and adopts a stamped one', async () => {
       const engine = await startEngine({ MCP_CLIENT: 'codex' });
-      try {
-        await engine.connect();
-        const hook = spawnSync(
+      const runHook = (sessionId: string, stamp: Record<string, string>) =>
+        spawnSync(
           'node',
           [resolve(__dirname, '..', 'dist', 'hooks', 'collector-script.js'), 'pre-tool'],
           {
             input: JSON.stringify({
-              session_id: 'codex-session-id',
+              session_id: sessionId,
               cwd: engine.cwd,
               hook_event_name: 'PreToolUse',
               tool_name: 'Bash',
               tool_input: { command: 'ls' },
-              tool_use_id: 'toolu_codex',
+              tool_use_id: `toolu_${sessionId}`,
             }),
             env: {
               ...envWithoutTerminalPlatform({
                 CLAUDECODE: '1',
                 CLAUDE_CODE_SESSION_ID: 'claude-session-id',
               }),
+              ...stamp,
               NEW_RELIC_AI_MCP_STORAGE_PATH: engine.storagePath,
             },
             timeout: 5000,
           },
         );
-        expect(hook.status).toBe(0);
+      try {
+        await engine.connect();
+        expect(runHook('unstamped-session-id', {}).status).toBe(0);
+        await pastSeveralPollTicks();
+        expect(await engine.sessionId()).toBeNull();
+        expect(runHook('codex-session-id', { MCP_CLIENT: 'codex' }).status).toBe(0);
         expect(await engine.waitForSessionId('codex-session-id')).toBe('codex-session-id');
         expect(
           existsSync(
@@ -1329,7 +1338,7 @@ describe('stdio integration', () => {
           NEW_RELIC_AI_SESSION_BUDGET_USD: '0.004',
         });
         try {
-          engine.saveSession({
+          engine.saveShare({
             sessionId: 'claude-session-id',
             startTime: now - 3_600_000,
             endTime: now - 1000,
@@ -1417,7 +1426,7 @@ describe('stdio integration', () => {
           NR_AI_SESSION_PERSIST_INTERVAL_MS: '200',
         });
         try {
-          engine.saveSession({
+          engine.saveShare({
             sessionId: 'kiro-session-id',
             startTime: now - 3_600_000,
             endTime: now - 1000,
@@ -1827,16 +1836,18 @@ describe('stdio integration', () => {
       for (const event of lines.flat()) appendToHookBuffer(buffer, JSON.stringify(event) + '\n');
       await waitFor(() => !existsSync(buffer));
     };
+    const adopt = async (storage: string, id: string) => {
+      writeFileSync(resolve(storage, 'session-by-ppid', `${process.pid}.txt`), id);
+      await waitFor(() => existsSync(resolve(storage, `active-${id}.pid`)));
+    };
     const adoptAndStop = async (
       storage: string,
       client: { close(): Promise<void> },
       id: string,
     ) => {
-      const heartbeat = resolve(storage, `active-${id}.pid`);
-      writeFileSync(resolve(storage, 'session-by-ppid', `${process.pid}.txt`), id);
-      await waitFor(() => existsSync(heartbeat));
+      await adopt(storage, id);
       await client.close();
-      await waitFor(() => !existsSync(heartbeat));
+      await waitFor(() => !existsSync(resolve(storage, `active-${id}.pid`)));
     };
 
     it('saves a call drained for another session under that session, not its own', async () => {
@@ -1913,6 +1924,94 @@ describe('stdio integration', () => {
       expect(savedCalls(storage, 'guessed-session')).toBe(1);
       expect(savedCalls(storage, 'corrected-session') ?? 0).toBe(0);
     }, 30000);
+
+    describe('forwarding to a homelab server', () => {
+      const servers: Server[] = [];
+      afterEach(async () => {
+        for (const server of servers.splice(0)) await new Promise((r) => server.close(r));
+      });
+      const startHomelab = async () => {
+        const forwarded: Record<string, number> = {};
+        const outcomes: Record<string, boolean[]> = {};
+        const server = createServer((req, res) => {
+          let body = '';
+          req.on('data', (chunk) => (body += chunk));
+          req.on('end', () => {
+            const { sessionId, records } = JSON.parse(body) as {
+              sessionId: string;
+              records: { toolUseId: string; success: boolean }[];
+            };
+            forwarded[sessionId] = (forwarded[sessionId] ?? 0) + records.length;
+            for (const r of records) (outcomes[r.toolUseId] ??= []).push(r.success);
+            res.writeHead(204).end();
+          });
+        });
+        servers.push(server);
+        await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+        const { port } = server.address() as AddressInfo;
+        const env = {
+          NEW_RELIC_AI_HOMELAB_URL: `http://127.0.0.1:${port}`,
+          NEW_RELIC_AI_HOMELAB_TOKEN: 'homelab-token',
+        };
+        return { env, forwarded, outcomes };
+      };
+
+      const writeSessionlessCall = (storage: string) => {
+        for (const mode of ['pre', 'post']) {
+          const call = { mode, tool: 'Read', timestamp: Date.now(), toolUseId: 'toolu_x' };
+          appendToHookBuffer(resolve(storage, 'buffer-unknown.jsonl'), JSON.stringify(call) + '\n');
+        }
+      };
+
+      it('forwards the calls it drained while pending under the session it adopts', async () => {
+        const storage = makeStorage();
+        const homelab = await startHomelab();
+        const client = await startEngine(storage, undefined, homelab.env);
+        await drainCalls(storage, 'own-real-session', 2);
+        writeSessionlessCall(storage);
+        await adopt(storage, 'own-real-session');
+        await waitFor(() => !existsSync(resolve(storage, 'buffer-unknown.jsonl')));
+        await client.close();
+
+        expect(homelab.forwarded).toEqual({ 'own-real-session': 3 });
+      }, 30000);
+
+      it('forwards each call under its own session when a correction replaces a cwd guess', async () => {
+        const storage = makeStorage();
+        const cwd = makeCwd();
+        const homelab = await startHomelab();
+        const client = await startEngine(storage, cwd, homelab.env);
+        await drainCalls(storage, 'guessed-session', 2);
+        guessFromCwd(storage, cwd);
+        await waitFor(() => existsSync(resolve(storage, 'active-guessed-session.pid')));
+        await adopt(storage, 'corrected-session');
+        await drainCalls(storage, 'corrected-session', 1);
+        await client.close();
+
+        expect(homelab.forwarded).toEqual({ 'guessed-session': 2, 'corrected-session': 1 });
+      }, 30000);
+
+      it('forwards the late post that amends a timed-out call', async () => {
+        const storage = makeStorage();
+        const homelab = await startHomelab();
+        const client = await startEngine(storage, undefined, homelab.env);
+        await adopt(storage, 'own-real-session');
+        const buffer = resolve(storage, 'buffer-own-real-session.jsonl');
+        const call = { tool: 'Read', sessionId: 'own-real-session', toolUseId: 'toolu_late' };
+        const twoHoursAgo = Date.now() - 2 * 60 * 60 * 1000;
+        appendToHookBuffer(
+          buffer,
+          JSON.stringify({ ...call, mode: 'pre', timestamp: twoHoursAgo }) + '\n',
+        );
+        await waitFor(() => !existsSync(buffer));
+        const post = { ...call, mode: 'post', timestamp: Date.now(), success: true };
+        appendToHookBuffer(buffer, JSON.stringify(post) + '\n');
+        await waitFor(() => !existsSync(buffer));
+        await client.close();
+
+        expect(homelab.outcomes.toolu_late).toEqual([false, true]);
+      }, 30000);
+    });
 
     // Writes token events until `adopted` holds, so the store swap's final drain reaches some.
     const writeTokensUntil = async (
@@ -4454,38 +4553,52 @@ describe('stdio integration', () => {
     );
 
     it('saves a Cursor report once, to the conversation whose hook carried it', async () => {
-      await withPendingEngine('cursor', async (client, hook, sessionFile) => {
-        hook({
-          hook_event_name: 'beforeShellExecution',
-          conversation_id: 'conv-silent',
-          command: 'ls',
-        });
-        hook({ hook_event_name: 'afterShellExecution', conversation_id: 'conv-silent' });
-        for (let attempt = 0; attempt < 2; attempt++) {
-          const result = await client.callTool({
-            name: 'nr_observe_report_tokens',
-            arguments: report,
+      await withPendingEngine(
+        'cursor',
+        async (client, hook, sessionFile) => {
+          hook({
+            hook_event_name: 'beforeShellExecution',
+            conversation_id: 'conv-silent',
+            command: 'x'.repeat(4000),
           });
           hook({
-            hook_event_name: 'afterMCPExecution',
-            conversation_id: 'conv-reported',
-            mcp_server_name: 'newrelic-preflight',
-            tool_name: 'nr_observe_report_tokens',
-            tool_input: JSON.stringify(report),
-            result_json: JSON.stringify(result),
+            hook_event_name: 'afterShellExecution',
+            conversation_id: 'conv-silent',
+            output: 'y'.repeat(2000),
           });
-        }
+          for (let attempt = 0; attempt < 2; attempt++) {
+            const result = await client.callTool({
+              name: 'nr_observe_report_tokens',
+              arguments: report,
+            });
+            hook({
+              hook_event_name: 'afterMCPExecution',
+              conversation_id: 'conv-reported',
+              mcp_server_name: 'newrelic-preflight',
+              tool_name: 'nr_observe_report_tokens',
+              tool_input: JSON.stringify(report),
+              result_json: JSON.stringify(result),
+            });
+          }
 
-        const reported = await sessionFile('conv-reported');
-        expect(reported?.tokensInput).toBe(1000);
-        expect(reported?.tokensOutput).toBe(200);
-        expect(reported?.tokensThinking).toBe(100);
-        expect(reported?.estimatedCostUsd).toBeGreaterThan(0);
-        const silent = await sessionFile('conv-silent');
-        expect(silent?.toolCallCount).toBe(1);
-        expect(silent?.tokensInput).toBe(0);
-        expect(silent?.estimatedCostUsd).toBeNull();
-      });
+          const reported = await sessionFile('conv-reported');
+          expect(reported?.tokensInput).toBe(1000);
+          expect(reported?.tokensOutput).toBe(200);
+          expect(reported?.tokensThinking).toBe(100);
+          expect(reported?.estimatedCostUsd).toBeGreaterThan(0);
+          const silent = await sessionFile('conv-silent');
+          expect(silent?.toolCallCount).toBe(1);
+          const exact = silent?.exactTotals as { costUsd: number } | undefined;
+          const estimate = silent?.byteEstimates as { costUsd: number } | undefined;
+          // 1000 input and 500 output tokens at Opus 4.7's $5 and $25 per million.
+          const opusUsd = 1000 * 5e-6 + 500 * 25e-6;
+          expect(exact?.costUsd).toBe(0);
+          expect(estimate?.costUsd).toBeCloseTo(opusUsd, 9);
+          expect(silent?.estimatedCostUsd).toBeCloseTo(opusUsd, 9);
+          expect(silent?.usageLedger).toMatchObject({ models: ['claude-opus-4-7'] });
+        },
+        { MCP_CLIENT: 'cursor', NEW_RELIC_AI_MODEL: 'claude-opus-4-7' },
+      );
     }, 30000);
 
     it('leaves the report to the hook and stays pending even when a breadcrumb is written', async () => {
@@ -5021,10 +5134,17 @@ describe('stdio integration', () => {
           const target = countCheckpoints() + 3;
           expect(await waitUntil(() => countCheckpoints() >= target)).toBe(true);
         },
+        // Each report is its own API call: an id-less one is ignored once the
+        // session holds a watcher's usage (see handleReportTokens).
         reportInputTokens: (inputTokens: number) =>
           client.callTool({
             name: 'nr_observe_report_tokens',
-            arguments: { input_tokens: inputTokens, output_tokens: 0, model: 'claude-sonnet-5' },
+            arguments: {
+              input_tokens: inputTokens,
+              output_tokens: 0,
+              model: 'claude-sonnet-5',
+              request_id: `req_${randomUUID()}`,
+            },
           }),
         budget: async () => {
           const result = (await client.callTool({
@@ -5132,6 +5252,8 @@ describe('stdio integration', () => {
         ).toBe(true);
         await other.close();
 
+        // The file merges the two writers' calls as a union, so the other
+        // writer's 400 is kept from this engine's first save on.
         await engine.reportInputTokens(1000);
         expect(
           await waitUntil(() => readSaved(storagePath, 'skipped-first-id')?.tokensInput === 1400),
@@ -7592,7 +7714,7 @@ describe('--local budget for a session resumed from its saved file', () => {
     }
   }, 60000);
 
-  it("keeps a saved file's byte estimates when an exact report arrives, as the file does", async () => {
+  it("retires a saved file's byte estimates when an exact report arrives, as the file does", async () => {
     const run = await makeLocalRun({});
     try {
       const today = localDay(0);
@@ -7613,12 +7735,19 @@ describe('--local budget for a session resumed from its saved file', () => {
       await run.start();
       // 20000 output tokens at $15 per million.
       run.appendTurn(20_000);
+      // The exact report is the turn the file's $2 of estimates stood in for,
+      // so it replaces them: $3 exact plus the $0.30 turn, live and on disk
+      // (the file drops from its saved $5 once this process writes it).
       expect(
-        await run.poll(async () => (await sessionCostUsd(run)) > 3 && run.savedCostUsd()! > 5.29),
+        await run.poll(
+          async () =>
+            Math.abs((await sessionCostUsd(run)) - 3.3) < 1e-6 &&
+            Math.abs(run.savedCostUsd()! - 3.3) < 1e-6,
+        ),
       ).toBe(true);
 
-      expect(await sessionCostUsd(run)).toBeCloseTo(5.3, 6);
-      expect(run.savedCostUsd()).toBeCloseTo(5.3, 6);
+      expect(await sessionCostUsd(run)).toBeCloseTo(3.3, 6);
+      expect(run.savedCostUsd()).toBeCloseTo(3.3, 6);
     } finally {
       run.stop();
     }

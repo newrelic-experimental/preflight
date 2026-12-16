@@ -1,14 +1,8 @@
 import * as fsMod from 'node:fs';
-import * as rlMod from 'node:readline/promises';
 import { join } from 'node:path';
 import { jest, describe, it, expect, beforeEach, afterEach } from '@jest/globals';
 
-import {
-  buildConfig,
-  runSetupWizard,
-  copyStarterAlertRules,
-  resolveEnvironmentChoice,
-} from './setup-wizard.js';
+import { buildConfig, runSetupWizard, copyStarterAlertRules } from './setup-wizard.js';
 import * as scheduleMod from './schedule.js';
 import * as updateSupportMod from './update-support.js';
 import * as keyValidator from './key-validator.js';
@@ -16,12 +10,30 @@ import * as cliMod from './cli.js';
 import * as platformMod from './platform.js';
 import * as dashboardHealthMod from './dashboard-health.js';
 import * as keychainMod from './keychain.js';
+import * as promptsMod from './wizard-prompts.js';
+import * as openUrlMod from './open-url.js';
+import type { WizardPrompts } from './wizard-prompts.js';
 
 // ---------------------------------------------------------------------------
 // Module-level mocks (hoisted above imports by jest at runtime).
-// The buildConfig tests below are unaffected (pure function; no fs/readline).
+// The buildConfig tests below are unaffected (pure function; no fs/prompts).
 // ---------------------------------------------------------------------------
-jest.mock('node:readline/promises', () => ({ createInterface: jest.fn() }));
+jest.mock('./wizard-prompts.js', () => ({
+  createWizardPrompts: jest.fn(),
+  printOnRail: (msg = '') => process.stdout.write(msg + '\n'),
+  WizardCancelled: class WizardCancelled extends Error {},
+}));
+jest.mock('@clack/prompts', () => ({
+  intro: (msg = '') => process.stdout.write(msg + '\n'),
+  outro: (msg = '') => process.stdout.write(msg + '\n'),
+  cancel: (msg = '') => process.stdout.write(msg + '\n'),
+  note: (msg = '') => process.stdout.write(msg + '\n'),
+}));
+jest.mock('./open-url.js', () => ({ openUrl: jest.fn(() => true) }));
+// The usage-reports question has its own tests; keep it out of the scripted answers here.
+jest.mock('../usage-reports/wizard.js', () => ({
+  askUsageReportsInWizard: jest.fn(async () => undefined),
+}));
 jest.mock('node:fs', () => ({
   readFileSync: jest.fn(),
   writeFileSync: jest.fn(),
@@ -76,6 +88,16 @@ function isRetentionPrompt(prompt: unknown): boolean {
   return String(prompt).includes('Retention policy');
 }
 
+// The tier questions sit between the last settings question and the config write.
+// The positional answer lists predate them, so they take no slot: each is answered
+// with Enter (no tier) unless a test queues answers in `tierAnswers`.
+const TIER_PROMPT =
+  /^(Add another tier|Tier |Which events does this tier|Event types, separated|Send this tier|Where does this tier)/;
+function isTierPrompt(prompt: unknown): boolean {
+  return TIER_PROMPT.test(String(prompt));
+}
+let tierAnswers: string[] = [];
+
 // Typed handles to the mocked module functions.
 const mockedKeyValidator = {
   validateLicenseKey: keyValidator.validateLicenseKey as jest.MockedFunction<
@@ -98,7 +120,38 @@ const mockedFs = fsMod as unknown as {
   chmodSync: jest.Mock;
   realpathSync: jest.Mock;
 };
-const mockedRl = rlMod as unknown as { createInterface: jest.Mock };
+const mockedPrompts = promptsMod as unknown as { createWizardPrompts: jest.Mock };
+
+/**
+ * Answers the wizard's questions from a scripted list of typed strings, read
+ * the way a person typing them would mean them: '' takes the question's
+ * default, "y"/"n" answer a confirm, and a select takes an option's value or
+ * its 1-based position.
+ */
+function scriptedPrompts(rl: { question: jest.Mock }): WizardPrompts {
+  const next = async (message: string) =>
+    isTierPrompt(message)
+      ? (tierAnswers.shift() ?? '')
+      : String((await rl.question(message)) ?? '').trim();
+  const text: WizardPrompts['text'] = async (q) =>
+    (await next(q.message)) || (q.defaultValue ?? '');
+  return {
+    text,
+    password: text,
+    async confirm(q) {
+      const raw = (await next(q.message)).toLowerCase();
+      if (raw === 'y' || raw === 'yes') return true;
+      if (raw === 'n' || raw === 'no') return false;
+      return q.initialValue;
+    },
+    async select(q) {
+      const raw = (await next(q.message)).toLowerCase();
+      const byValue = q.options.find((o) => o.value === raw);
+      const byPosition = /^\d+$/.test(raw) ? q.options[Number(raw) - 1] : undefined;
+      return (byValue ?? byPosition)?.value ?? q.initialValue;
+    },
+  };
+}
 const mockedSchedule = scheduleMod as unknown as {
   installSchedule: jest.Mock;
   resolveBinaryPath: jest.Mock;
@@ -256,7 +309,7 @@ describe('defaultStarterRulesSource fallback (via runSetupWizard)', () => {
     jest.clearAllMocks();
     stdoutSpy = jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
     mockRl = { question: jest.fn(), close: jest.fn() };
-    mockedRl.createInterface.mockReturnValue(mockRl);
+    mockedPrompts.createWizardPrompts.mockReturnValue(scriptedPrompts(mockRl));
     mockedFs.mkdirSync.mockReturnValue(undefined);
     mockedFs.writeFileSync.mockReturnValue(undefined);
     mockedFs.readFileSync.mockReturnValue('{}');
@@ -297,39 +350,105 @@ describe('defaultStarterRulesSource fallback (via runSetupWizard)', () => {
   });
 });
 
-describe('resolveEnvironmentChoice', () => {
-  it('returns the default when the answer is blank', () => {
-    expect(resolveEnvironmentChoice('', 'us')).toBe('us');
+describe('buildConfig on a config that already has tiers', () => {
+  const inputs = {
+    accountId: '999',
+    licenseKey: 'NEW-KEY',
+    developer: 'dev',
+    teamId: null,
+    projectId: null,
+    repoUrlEnabled: true,
+    sessionBudgetUsd: null,
+  };
+  const existing = {
+    licenseKey: 'OLD-KEY',
+    accountId: '111',
+    mode: 'both' as const,
+    tiers: [
+      {
+        name: 'default',
+        destination: { type: 'nr', licenseKey: 'OLD-KEY', accountId: '111' },
+        eventTypes: ['*'],
+        metrics: true,
+      },
+      {
+        name: 'org',
+        destination: { type: 'nr', licenseKey: 'ORG-KEY' },
+        eventTypes: ['AiCodingTask'],
+      },
+    ],
+  };
+
+  it('drops the tiers when the rerun switches to local mode', () => {
+    const config = buildConfig(existing, { ...inputs, mode: 'local' });
+
+    expect(config.mode).toBe('local');
+    expect(config).not.toHaveProperty('tiers');
   });
 
-  it('returns the default when the answer repeats the default', () => {
-    expect(resolveEnvironmentChoice('eu', 'eu')).toBe('eu');
+  it('writes a new plaintext key to the default tier and leaves other tiers alone', () => {
+    const config = buildConfig(existing, { ...inputs, mode: 'cloud' });
+    const tiers = config.tiers as Array<Record<string, unknown>>;
+
+    expect(config.licenseKey).toBe('NEW-KEY');
+    expect(tiers[0]).toEqual({
+      name: 'default',
+      destination: { type: 'nr', licenseKey: 'NEW-KEY', accountId: '999' },
+      eventTypes: ['*'],
+      metrics: true,
+    });
+    expect(tiers[1]).toEqual(existing.tiers[1]);
   });
 
-  it('maps numbered menu positions to region keys', () => {
-    expect(resolveEnvironmentChoice('1', 'us')).toBe('us');
-    expect(resolveEnvironmentChoice('2', 'us')).toBe('eu');
-    expect(resolveEnvironmentChoice('3', 'us')).toBe('gov');
-    expect(resolveEnvironmentChoice('4', 'us')).toBe('jp');
+  it('writes a key command to the default tier in place of its plaintext key', () => {
+    const config = buildConfig(existing, {
+      ...inputs,
+      mode: 'cloud',
+      licenseKeyCommand: ['/usr/bin/security', 'find-generic-password', '-w'],
+    });
+    const destination = (config.tiers as Array<{ destination: Record<string, unknown> }>)[0]
+      .destination;
+
+    expect(destination).toEqual({
+      type: 'nr',
+      licenseKeyCommand: ['/usr/bin/security', 'find-generic-password', '-w'],
+      accountId: '999',
+    });
   });
 
-  it('maps region keys and their aliases', () => {
-    expect(resolveEnvironmentChoice('us', 'eu')).toBe('us');
-    expect(resolveEnvironmentChoice('eu', 'us')).toBe('eu');
-    expect(resolveEnvironmentChoice('gov', 'us')).toBe('gov');
-    expect(resolveEnvironmentChoice('fedramp', 'us')).toBe('gov');
-    expect(resolveEnvironmentChoice('jp', 'us')).toBe('jp');
-    expect(resolveEnvironmentChoice('japan', 'us')).toBe('jp');
+  it('replaces the default tier key command with a newly typed plaintext key', () => {
+    const withCommand = {
+      ...existing,
+      licenseKey: undefined,
+      licenseKeyCommand: ['/usr/bin/security', 'find-generic-password', '-w'],
+      tiers: [
+        {
+          name: 'default',
+          destination: {
+            type: 'nr',
+            licenseKeyCommand: ['/usr/bin/security', 'find-generic-password', '-w'],
+            accountId: '111',
+          },
+          eventTypes: ['*'],
+          metrics: true,
+        },
+      ],
+    };
+
+    const config = buildConfig(withCommand, { ...inputs, mode: 'cloud' });
+    const destination = (config.tiers as Array<{ destination: Record<string, unknown> }>)[0]
+      .destination;
+
+    expect(config).not.toHaveProperty('licenseKeyCommand');
+    expect(destination).toEqual({ type: 'nr', licenseKey: 'NEW-KEY', accountId: '999' });
   });
 
-  it('falls back to the default for unrecognized input, including the literal word "staging"', () => {
-    expect(resolveEnvironmentChoice('nope', 'us')).toBe('us');
-    expect(resolveEnvironmentChoice('5', 'us')).toBe('us');
-    expect(resolveEnvironmentChoice('staging', 'us')).toBe('us');
-  });
+  it('leaves a config without a default tier as it was', () => {
+    const noDefault = { ...existing, tiers: [existing.tiers[1]] };
 
-  it('preserves an existing staging default on a blank answer (not a new interactive selection)', () => {
-    expect(resolveEnvironmentChoice('', 'staging')).toBe('staging');
+    const config = buildConfig(noDefault, { ...inputs, mode: 'cloud' });
+
+    expect(config.tiers).toEqual(noDefault.tiers);
   });
 });
 
@@ -530,7 +649,7 @@ describe('setup-wizard idempotency and env-detection', () => {
     stdoutSpy = jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
     stderrSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
     mockRl = { question: jest.fn(), close: jest.fn() };
-    mockedRl.createInterface.mockReturnValue(mockRl);
+    mockedPrompts.createWizardPrompts.mockReturnValue(scriptedPrompts(mockRl));
     mockedFs.mkdirSync.mockReturnValue(undefined);
     mockedFs.writeFileSync.mockReturnValue(undefined);
     mockedKeyValidator.validateLicenseKey.mockResolvedValue({ valid: true });
@@ -575,6 +694,145 @@ describe('setup-wizard idempotency and env-detection', () => {
     expect(written.accountId).toBe('12345');
   });
 
+  describe('adding a tier', () => {
+    const CLOUD_ANSWERS = ['cloud', '', '', '', '', '', '', '', '', '', 'n'];
+
+    afterEach(() => {
+      tierAnswers = [];
+    });
+
+    function writtenConfig(): Record<string, unknown> {
+      return JSON.parse(mockedFs.writeFileSync.mock.calls[0][1] as string) as Record<
+        string,
+        unknown
+      >;
+    }
+
+    beforeEach(() => {
+      mockedFs.readFileSync.mockReturnValue(
+        JSON.stringify({ accountId: '12345', licenseKey: 'NRLIC-existing', developer: 'alice' }),
+      );
+    });
+
+    it('merges a tier with a key command after the existing account, keeping that account as the default tier', async () => {
+      tierAnswers = [
+        'y',
+        'team',
+        'nr',
+        '2222222',
+        '/usr/local/libexec/team-key',
+        'inherit',
+        'safe',
+        'y',
+        'last',
+      ];
+      sequenceAnswers(...CLOUD_ANSWERS);
+
+      await runSetupWizard();
+
+      const written = writtenConfig();
+      const tiers = written.tiers as Record<string, unknown>[];
+      expect(tiers.map((t) => t.name)).toEqual(['default', 'team']);
+      expect(tiers[0]).toMatchObject({ eventTypes: ['*'], metrics: true });
+      expect(tiers[1]).toMatchObject({
+        destination: {
+          type: 'nr',
+          accountId: '2222222',
+          licenseKeyCommand: ['/usr/local/libexec/team-key'],
+        },
+        metrics: true,
+      });
+      expect(JSON.stringify(tiers[1])).not.toContain('licenseKey"');
+      expect(tiers[1].eventTypes).toContain('AiCodingTask');
+      expect(tiers[1].eventTypes).not.toContain('AiToolCall');
+      expect(written.mode).toBe('cloud');
+    });
+
+    it('puts the tier first when asked, making it the primary tier', async () => {
+      tierAnswers = ['y', 'org', 'nr', '', '/usr/local/libexec/org-key', 'eu', 'all', 'n', 'first'];
+      sequenceAnswers(...CLOUD_ANSWERS);
+
+      await runSetupWizard();
+
+      const tiers = writtenConfig().tiers as Record<string, unknown>[];
+      expect(tiers.map((t) => t.name)).toEqual(['org', 'default']);
+      expect(tiers[0].eventTypes).toEqual(['*']);
+      expect(tiers[0].metrics).toBeUndefined();
+      expect(tiers[0].destination).toMatchObject({ collectorHost: 'eu' });
+    });
+
+    it('writes no collectorHost on a tier that keeps its own account region', async () => {
+      tierAnswers = [
+        'y',
+        'team',
+        'nr',
+        '',
+        '/usr/local/libexec/team-key',
+        'inherit',
+        'safe',
+        'y',
+        'last',
+      ];
+      sequenceAnswers(...CLOUD_ANSWERS);
+
+      await runSetupWizard();
+
+      const tiers = writtenConfig().tiers as { destination: Record<string, unknown> }[];
+      expect(tiers[1].destination).not.toHaveProperty('collectorHost');
+    });
+
+    it('adds a local directory tier', async () => {
+      tierAnswers = ['y', 'archive', 'local', '/var/preflight/archive', 'safe', 'last'];
+      sequenceAnswers(...CLOUD_ANSWERS);
+
+      await runSetupWizard();
+
+      const tiers = writtenConfig().tiers as { name: string; destination: unknown }[];
+      expect(tiers[1]).toMatchObject({
+        name: 'archive',
+        destination: { type: 'local', path: '/var/preflight/archive' },
+      });
+    });
+
+    it('writes no tiers array when the user declines', async () => {
+      sequenceAnswers(...CLOUD_ANSWERS);
+
+      await runSetupWizard();
+
+      expect(writtenConfig().tiers).toBeUndefined();
+    });
+
+    it('does not ask about a tier in local mode', async () => {
+      tierAnswers = ['y', 'team'];
+      sequenceAnswers('local', '', '', '', '', '', '', '', 'n');
+
+      await runSetupWizard();
+
+      expect(tierAnswers).toEqual(['y', 'team']);
+      expect(writtenConfig().tiers).toBeUndefined();
+    });
+
+    it('leaves the config unchanged and says so when the tier would fail to load', async () => {
+      tierAnswers = [
+        'y',
+        'team',
+        'nr',
+        '',
+        '/usr/local/libexec/team-key',
+        'inherit',
+        'custom',
+        'NotAnEventType',
+      ];
+      sequenceAnswers(...CLOUD_ANSWERS);
+
+      await runSetupWizard();
+
+      expect(writtenConfig().tiers).toBeUndefined();
+      const output = stdoutSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('');
+      expect(output).toContain('Tier not added');
+    });
+  });
+
   it('$USER env var auto-populates the developer name when existing config lacks one', async () => {
     const savedUser = process.env.USER;
     process.env.USER = 'Jane Doe';
@@ -603,6 +861,19 @@ describe('setup-wizard idempotency and env-detection', () => {
     await expect(runSetupWizard()).rejects.toThrow('readline closed');
 
     expect(mockedFs.writeFileSync).not.toHaveBeenCalled();
+  });
+
+  it('Ctrl-C at a question reports the cancel and exits 130 without writing config', async () => {
+    mockedFs.readFileSync.mockReturnValue('{}');
+    mockRl.question.mockImplementation(() => Promise.reject(new promptsMod.WizardCancelled()));
+
+    await runSetupWizard();
+
+    expect(process.exitCode).toBe(130);
+    expect(mockedFs.writeFileSync).not.toHaveBeenCalled();
+    const output = stdoutSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('');
+    expect(output).toContain('Setup cancelled');
+    process.exitCode = undefined;
   });
 
   // loadExisting() must validate via ConfigFileSchema and strip unknown top-level
@@ -692,7 +963,7 @@ describe('setupWizard repoUrlEnabled prompt', () => {
     stdoutSpy = jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
     stderrSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
     mockRl = { question: jest.fn(), close: jest.fn() };
-    mockedRl.createInterface.mockReturnValue(mockRl);
+    mockedPrompts.createWizardPrompts.mockReturnValue(scriptedPrompts(mockRl));
     mockedFs.mkdirSync.mockReturnValue(undefined);
     mockedFs.writeFileSync.mockReturnValue(undefined);
     mockedKeyValidator.validateLicenseKey.mockResolvedValue({ valid: true });
@@ -772,7 +1043,7 @@ describe('setupWizard mode branch', () => {
     stdoutSpy = jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
     stderrSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
     mockRl = { question: jest.fn(), close: jest.fn() };
-    mockedRl.createInterface.mockReturnValue(mockRl);
+    mockedPrompts.createWizardPrompts.mockReturnValue(scriptedPrompts(mockRl));
     mockedFs.mkdirSync.mockReturnValue(undefined);
     mockedFs.writeFileSync.mockReturnValue(undefined);
     mockedFs.readFileSync.mockReturnValue('{}');
@@ -900,7 +1171,7 @@ describe('setupWizard input validation', () => {
         throw new Error(`process.exit(${String(code)})`);
       });
     mockRl = { question: jest.fn(), close: jest.fn() };
-    mockedRl.createInterface.mockReturnValue(mockRl);
+    mockedPrompts.createWizardPrompts.mockReturnValue(scriptedPrompts(mockRl));
     mockedFs.mkdirSync.mockReturnValue(undefined);
     mockedFs.writeFileSync.mockReturnValue(undefined);
     mockedFs.readFileSync.mockReturnValue('{}');
@@ -1114,7 +1385,7 @@ describe('setupWizard auto-update step', () => {
     stdoutSpy = jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
     stderrSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
     mockRl = { question: jest.fn(), close: jest.fn() };
-    mockedRl.createInterface.mockReturnValue(mockRl);
+    mockedPrompts.createWizardPrompts.mockReturnValue(scriptedPrompts(mockRl));
     mockedFs.mkdirSync.mockReturnValue(undefined);
     mockedFs.writeFileSync.mockReturnValue(undefined);
     mockedFs.readFileSync.mockReturnValue('{}');
@@ -1282,7 +1553,7 @@ describe('setupWizard daemon install step', () => {
     stdoutSpy = jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
     stderrSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
     mockRl = { question: jest.fn(), close: jest.fn() };
-    mockedRl.createInterface.mockReturnValue(mockRl);
+    mockedPrompts.createWizardPrompts.mockReturnValue(scriptedPrompts(mockRl));
     mockedFs.mkdirSync.mockReturnValue(undefined);
     mockedFs.writeFileSync.mockReturnValue(undefined);
     mockedFs.readFileSync.mockReturnValue('{}');
@@ -1322,6 +1593,29 @@ describe('setupWizard daemon install step', () => {
     const output = stdoutSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('');
     expect(output).toContain('Background dashboard daemon installed');
     expect(output).not.toContain('could not be verified');
+  });
+
+  it('offers to open the running dashboard at the end', async () => {
+    mockedSchedule.resolveBinaryPath.mockReturnValue('/usr/local/bin/preflight');
+    mockedDashboardHealth.waitForHealthyDashboard.mockResolvedValue(true);
+    answers('local', 'tester', '', '', '', '', '', 'n', 'n', 'n', 'y', 'n', '');
+
+    await runSetupWizard();
+
+    const asked = mockRl.question.mock.calls.map((c) => String(c[0]));
+    expect(asked.at(-1)).toContain('Open the dashboard now?');
+    expect(openUrlMod.openUrl).toHaveBeenCalledWith('http://127.0.0.1:7777');
+  });
+
+  it('points to the dashboard as a next step when no daemon is running', async () => {
+    answers('local', 'tester', '', '', '', '', '', 'n', 'n', 'n', 'n', 'n');
+
+    await runSetupWizard();
+
+    const asked = mockRl.question.mock.calls.map((c) => String(c[0]));
+    expect(asked.some((m) => m.includes('Open the dashboard'))).toBe(false);
+    const output = stdoutSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('');
+    expect(output).toContain('Then open the dashboard: http://127.0.0.1:7777');
   });
 
   it('downgrades to a warning when the daemon health-check fails', async () => {
@@ -1381,7 +1675,7 @@ describe('setupWizard auto-update step on an install where update cannot run', (
     stdoutSpy = jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
     stderrSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
     mockRl = { question: jest.fn(), close: jest.fn() };
-    mockedRl.createInterface.mockReturnValue(mockRl);
+    mockedPrompts.createWizardPrompts.mockReturnValue(scriptedPrompts(mockRl));
     mockedFs.mkdirSync.mockReturnValue(undefined);
     mockedFs.writeFileSync.mockReturnValue(undefined);
     mockedFs.readFileSync.mockReturnValue('{}');
@@ -1477,7 +1771,7 @@ describe('setupWizard environment and nrApiKey steps', () => {
     stdoutSpy = jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
     stderrSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
     mockRl = { question: jest.fn(), close: jest.fn() };
-    mockedRl.createInterface.mockReturnValue(mockRl);
+    mockedPrompts.createWizardPrompts.mockReturnValue(scriptedPrompts(mockRl));
     mockedFs.mkdirSync.mockReturnValue(undefined);
     mockedFs.writeFileSync.mockReturnValue(undefined);
     mockedFs.readFileSync.mockReturnValue('{}');
@@ -1570,6 +1864,28 @@ describe('setupWizard environment and nrApiKey steps', () => {
     const writtenJson = mockedFs.writeFileSync.mock.calls[0][1] as string;
     const written = JSON.parse(writtenJson) as Record<string, unknown>;
     expect(Object.keys(written)).not.toContain('collectorHost');
+  });
+
+  it('keeps an existing staging host on a blank environment answer', async () => {
+    mockedFs.readFileSync.mockReturnValue(JSON.stringify({ collectorHost: 'staging' }));
+    answers('cloud', '12345', 'NRLIC-test', '', '', 'tester', '', '', '', '', 'n');
+
+    await runSetupWizard();
+
+    const writtenJson = mockedFs.writeFileSync.mock.calls[0][1] as string;
+    const written = JSON.parse(writtenJson) as Record<string, unknown>;
+    expect(written.collectorHost).toBe('staging');
+  });
+
+  it('moves an existing staging host to a region chosen in the menu', async () => {
+    mockedFs.readFileSync.mockReturnValue(JSON.stringify({ collectorHost: 'staging' }));
+    answers('cloud', '12345', 'NRLIC-test', 'eu', '', 'tester', '', '', '', '', 'n');
+
+    await runSetupWizard();
+
+    const writtenJson = mockedFs.writeFileSync.mock.calls[0][1] as string;
+    const written = JSON.parse(writtenJson) as Record<string, unknown>;
+    expect(written.collectorHost).toBe('eu');
   });
 
   it('--staging flag pre-selects staging and skips the environment question', async () => {
@@ -1897,7 +2213,7 @@ describe('setupWizard environment and nrApiKey steps', () => {
     expect(written.developer).toBe('the_dev');
   });
 
-  it('shows license key hint in bracket format when already set', async () => {
+  it('shows the license key hint when already set', async () => {
     mockedFs.readFileSync.mockReturnValue(
       JSON.stringify({ accountId: '12345', licenseKey: 'NRLIC-existing' }),
     );
@@ -1907,8 +2223,7 @@ describe('setupWizard environment and nrApiKey steps', () => {
 
     const promptMessages = mockRl.question.mock.calls.map((c) => String(c[0]));
     const licensePrompt = promptMessages.find((m) => m.toLowerCase().includes('license key'));
-    expect(licensePrompt).toContain('(already set)');
-    expect(licensePrompt).toMatch(/\[.*\]/); // brackets
+    expect(licensePrompt).toContain('already set');
   });
 });
 
@@ -1926,7 +2241,7 @@ describe('setupWizard WSL CC-mode selection', () => {
     stdoutSpy = jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
     stderrSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
     mockRl = { question: jest.fn(), close: jest.fn() };
-    mockedRl.createInterface.mockReturnValue(mockRl);
+    mockedPrompts.createWizardPrompts.mockReturnValue(scriptedPrompts(mockRl));
     mockedFs.mkdirSync.mockReturnValue(undefined);
     mockedFs.writeFileSync.mockReturnValue(undefined);
     mockedFs.readFileSync.mockReturnValue('{}');
@@ -1999,16 +2314,6 @@ describe('setupWizard WSL CC-mode selection', () => {
     expect(output).toContain('preflight install --windows-cc');
   });
 
-  it("defaults to --linux-cc and prints '3 attempts' message after 3 consecutive invalid inputs", async () => {
-    answers('cloud', '12345', 'NRLIC-test', '', '', 'tester', '', '', '', '', 'y', 'x', 'x', 'x');
-
-    await runSetupWizard();
-
-    expect(mockedCli.runInstallCli).toHaveBeenCalledWith(['install', '--linux-cc']);
-    const output = stdoutSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('');
-    expect(output).toContain('No valid choice entered after 3 attempts');
-  });
-
   it('does not print "Hooks installed." when runInstallCli rejects', async () => {
     mockedPlatform.isWsl.mockReturnValue(false);
     mockedCli.runInstallCli.mockRejectedValueOnce(new Error('hook install failed'));
@@ -2053,7 +2358,7 @@ describe('setupWizard Copilot hooks install step', () => {
     stdoutSpy = jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
     stderrSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
     mockRl = { question: jest.fn(), close: jest.fn() };
-    mockedRl.createInterface.mockReturnValue(mockRl);
+    mockedPrompts.createWizardPrompts.mockReturnValue(scriptedPrompts(mockRl));
     mockedFs.mkdirSync.mockReturnValue(undefined);
     mockedFs.writeFileSync.mockReturnValue(undefined);
     mockedFs.readFileSync.mockReturnValue('{}');
@@ -2187,7 +2492,7 @@ describe('setupWizard macOS Keychain offer', () => {
     stdoutSpy = jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
     stderrSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
     mockRl = { question: jest.fn(), close: jest.fn() };
-    mockedRl.createInterface.mockReturnValue(mockRl);
+    mockedPrompts.createWizardPrompts.mockReturnValue(scriptedPrompts(mockRl));
     mockedFs.mkdirSync.mockReturnValue(undefined);
     mockedFs.writeFileSync.mockReturnValue(undefined);
     mockedFs.readFileSync.mockReturnValue('{}');
@@ -2421,7 +2726,7 @@ describe('setupWizard retention preset', () => {
     stdoutSpy = jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
     stderrSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
     mockRl = { question: jest.fn(), close: jest.fn() };
-    mockedRl.createInterface.mockReturnValue(mockRl);
+    mockedPrompts.createWizardPrompts.mockReturnValue(scriptedPrompts(mockRl));
     mockedFs.mkdirSync.mockReturnValue(undefined);
     mockedFs.writeFileSync.mockReturnValue(undefined);
     mockedFs.readFileSync.mockReturnValue('{}');

@@ -53,6 +53,7 @@ and wiring the hooks that populate this data in the first place.
 - `nr_observe_get_recommendations`
 - `nr_observe_get_personal_insights`
 - `nr_observe_get_platform_comparison`
+- `nr_observe_get_agent_team_cost`
 
 ### Analytics / Extended Analytics
 

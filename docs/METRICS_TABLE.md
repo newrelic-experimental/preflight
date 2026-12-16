@@ -27,7 +27,7 @@ Logs go to the New Relic Logs API whatever the transport setting, and only on th
 
 - `mode: 'local'` sends nothing to New Relic. The ingest manager is never created.
 - With `companionMode` on (set explicitly, or detected when Claude Code's own OTel export points at New Relic), the `ai.cost.*` gauges are not sent, and cost-bearing events from `claude-code` carry `cost_authority: "external"` instead of being dropped.
-- With a `tiers` array, events fan out to several New Relic accounts and local JSONL directories by `eventType`, and each New Relic tier has its own scheduler, retry buffer and backoff. Local tiers append each event to disk at once, with no flush interval or retry buffer. The first New Relic tier is the primary tier. Only it carries the aggregated metrics, logs, OTLP and the send-health counters. Every New Relic tier's scheduler still reports its own [Delivery Self-Monitoring Metrics](#delivery-self-monitoring-metrics) to its own account.
+- With a `tiers` array, events fan out to several New Relic accounts and local JSONL directories by `eventType`, and each New Relic tier has its own scheduler, retry buffer and backoff. Local tiers append each event to disk at once, with no flush interval or retry buffer. The first New Relic tier is the primary tier. It alone carries logs, OTLP and the send-health counters, and it always carries the aggregated metrics. Another New Relic tier receives the same aggregated metrics when it sets `metrics: true`. Every New Relic tier's scheduler still reports its own [Delivery Self-Monitoring Metrics](#delivery-self-monitoring-metrics) to its own account.
 
 ### Transport Routing
 
@@ -300,6 +300,30 @@ Emitted for each anti-pattern detected within a completed task.
 
 Source: `src/transport/nr-ingest.ts` — `antiPatternToNrEvent()`
 
+##### Anti-pattern reference
+
+Each `type` fires when a count reaches 3 within one task. The threshold is the same for all five types and is not configurable. The `suggestion` field is one generic sentence per type (`stuck_loop` varies it by command category), so use the guidance below to decide what to change.
+
+| `type`            | What triggers it                                                                                                                                                                                                                    | Fields to inspect         | What to change                                                                                                                                           |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `thrashing`       | After the agent edits a file, 3 or more failed test runs count against it, until a different file is edited. A passing test run resets that file's count.                                                                           | `file`, `iterations`      | The agent is guessing instead of diagnosing. Have it read the full failure output first, or give it the failing test and the expected behavior up front. |
+| `re_reading`      | The same file is read 3 or more times. Nothing resets the count within the task.                                                                                                                                                    | `file`, `read_count`      | Context may have been compacted and the agent lost the file. Split the task into smaller pieces, or put the key facts in `CLAUDE.md`.                    |
+| `stuck_loop`      | The exact same Bash command runs 3 or more times in a row. Other tool calls in between do not break the streak. A different Bash command does.                                                                                      | `command`, `repeat_count` | Re-running rarely changes the result. Read the output, or change the code or the request, before retrying.                                               |
+| `blind_editing`   | A file is edited or written 3 or more times with no successful test, build or lint run in between. Reading that file resets its count. A successful test, build or lint run resets the count for every file. A failed run does not. | `file`, `edit_count`      | Have the agent verify between edits, or add a "run tests after each change" rule to `CLAUDE.md`.                                                         |
+| `over_delegation` | 3 or more sub-agent calls in the task failed or were interrupted. Successful spawns do not count. This is the only type with no `file` or `command`.                                                                                | `agent_count`             | Find out why the first sub-agent failed (bad prompt, missing tool access, permissions) before spawning another.                                          |
+
+For `stuck_loop`, the `suggestion` text names the command category: test runner, build, git or network. Any other command gets a generic "try a different approach" sentence.
+
+`re_reading`, `stuck_loop` and `blind_editing` are counted per agent, so parallel sub-agents that each do something once do not add up to one pattern. `thrashing` and `over_delegation` are counted across the whole task.
+
+To see where patterns come from, group by task and file:
+
+```sql
+FROM AiAntiPattern SELECT count(*) FACET type, file SINCE 1 week ago
+```
+
+Each event carries `task_id`, and `session_id` when one is available, so you can pivot from a pattern to the task or session that produced it.
+
 #### `AiBudgetWarning`
 
 **What it is:** A record written when spend crosses 50%, 80% or 100% of a budget you configured. Use it to alert before you overspend, and to see which periods or teams run hot.
@@ -569,22 +593,22 @@ Source: `src/transport/nr-ingest.ts` — `turnCostToNrEvents()` and `ingestTurnC
 
 Emitted once, when a skill run opens, for every run. A run opens on a named `Skill` call or on a `/<skill>` prompt. A `slash` run is any prompt Claude Code receives that starts with `/`, so it also covers built-in commands that send a prompt to the model, such as `/init`. Built-ins Claude Code handles locally (`/clear`, `/compact`, `/context`, `/cost`) and unknown commands never reach Preflight. A run whose replies made no tool calls has no `AiToolCall` rows, so this event is what counts it. Its replies produce `AiTurnCost` response rows that carry the run's `skill_name` and `skill_run_id`, so their cost is attributed to the skill. Runs are counted across both event types with `FROM AiToolCall, AiSkillRun SELECT uniqueCount(skill_run_id)`. The event carries no tool, duration, or cost data. Those stay on `AiToolCall` and `AiTurnCost`, which carry the same `skill_run_id` for runs with tool calls.
 
-| Field                 | Type   | Description                                                                                                        |
-| --------------------- | ------ | ------------------------------------------------------------------------------------------------------------------ |
-| `eventType`           | string | Always `"AiSkillRun"`                                                                                              |
-| `event_version`       | number | Always `1`                                                                                                         |
-| `timestamp`           | number | Unix epoch milliseconds when the run opened (the `Skill` call's record time, or the prompt's time for a slash run) |
-| `skill_name`          | string | Skill whose run this is (redacted, as on `AiToolCall`)                                                             |
-| `skill_source`        | string | `tool` or `slash`                                                                                                  |
-| `skill_run_id`        | string | One id per run; matches `skill_run_id` on the run's `AiToolCall` and `AiTurnCost` rows                             |
-| `skill_parent_run_id` | string | The run that was open when this one started; absent when none was                                                  |
-| `developer`           | string | Developer identifier                                                                                               |
-| `app_name`            | string | Application name                                                                                                   |
-| `platform`            | string | Originating platform of the `Skill` call; `"claude-code"` for a `/<skill>` prompt or a call with none              |
-| `session_id`          | string | Session the run belongs to; falls back to the engine's session when the run has none                               |
-| `team_id`             | string | User-defined team label (if configured)                                                                            |
-| `project_id`          | string | Project identifier (if configured)                                                                                 |
-| `org_id`              | string | Organization identifier (if configured)                                                                            |
+| Field                 | Type   | Description                                                                                                               |
+| --------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------- |
+| `eventType`           | string | Always `"AiSkillRun"`                                                                                                     |
+| `event_version`       | number | Always `1`                                                                                                                |
+| `timestamp`           | number | Unix epoch milliseconds when the run opened (the `Skill` call's record time, or the prompt's time for a slash run)        |
+| `skill_name`          | string | Skill whose run this is (redacted, as on `AiToolCall`)                                                                    |
+| `skill_source`        | string | `tool` or `slash`                                                                                                         |
+| `skill_run_id`        | string | One id per run; matches `skill_run_id` on the run's `AiToolCall`, `AiTurnCost`, `AiWorkUnit` and `AiSkillRunSummary` rows |
+| `skill_parent_run_id` | string | The run that was open when this one started; absent when none was                                                         |
+| `developer`           | string | Developer identifier                                                                                                      |
+| `app_name`            | string | Application name                                                                                                          |
+| `platform`            | string | Originating platform of the `Skill` call; `"claude-code"` for a `/<skill>` prompt or a call with none                     |
+| `session_id`          | string | Session the run belongs to; falls back to the engine's session when the run has none                                      |
+| `team_id`             | string | User-defined team label (if configured)                                                                                   |
+| `project_id`          | string | Project identifier (if configured)                                                                                        |
+| `org_id`              | string | Organization identifier (if configured)                                                                                   |
 
 Source: `src/transport/nr-ingest.ts` — `skillRunToNrEvent()` and `ingestSkillRun()`
 
@@ -604,7 +628,7 @@ Cost and tokens are the sums of the run's `AiTurnCost` tool rows, so they cover 
 | `unit_kind`             | string | Always `skill_run`                                                                                                                     |
 | `skill_name`            | string | Skill whose run this is (redacted, as on `AiToolCall`)                                                                                 |
 | `skill_source`          | string | `tool` or `slash`                                                                                                                      |
-| `skill_run_id`          | string | Matches `skill_run_id` on the run's `AiSkillRun`, `AiToolCall` and `AiTurnCost` rows                                                   |
+| `skill_run_id`          | string | Matches `skill_run_id` on the run's `AiSkillRun`, `AiToolCall`, `AiTurnCost` and `AiSkillRunSummary` rows                              |
 | `skill_parent_run_id`   | string | The run that was open when this one started; absent when none was                                                                      |
 | `started_at`            | number | Unix epoch milliseconds when the run opened, the same as its `AiSkillRun` `timestamp`                                                  |
 | `duration_ms`           | number | From open to the run's last activity: its last tool call's end, its turn's `Stop` for a main-agent run, or the next skill in its agent |
@@ -629,6 +653,88 @@ Cost and tokens are the sums of the run's `AiTurnCost` tool rows, so they cover 
 Cost and duration per run by skill: `FROM AiWorkUnit SELECT average(cost_usd), percentile(duration_ms, 50, 90), count(*) FACET skill_name SINCE 30 days ago`.
 
 Source: `src/metrics/skill-run-ledger.ts` and `src/transport/nr-ingest.ts`, `workUnitToNrEvent()` and `ingestWorkUnit()`
+
+#### `AiSkillRunSummary`
+
+**What it is:** One record for each skill run once it ends, with how the run went: how many of its calls failed, how many retry alerts it raised and how many anti-patterns it hit, plus an inferred `outcome`. Use it to see which skills run clean and which fail or loop. It carries no cost, tokens or duration. Those are on the run's `AiWorkUnit` row, and `skill_run_id` joins the two.
+
+It is sent for the same runs as the run's `AiWorkUnit` row, with the same gaps, but it can come later. Preflight waits to see whether the same agent runs the same skill again, and sends the row when that agent opens a skill, makes a call outside one, or stops, when the session ends, or after 10 minutes. A main-agent run that is still open when the agent stops is sent at the next prompt, and running the same skill in a later prompt is not a rerun of it, so only a rerun inside the same turn, or after a turn that ended with no stop, counts. A text-only `/<skill>` run has a row with zero counts. A run that an idle gap closes has one. A run is sent once. The row is not cost-bearing, so companion mode does not tag it.
+
+The counts cover the run's own calls, which are the calls stamped with its `skill_run_id` that were recorded before the row was sent. A call recorded after that is on `AiToolCall` and `AiTurnCost` only, as for `AiWorkUnit`:
+
+- `error_count` counts the calls recorded as unsuccessful, including calls the user denied or interrupted, the same way the session's error count does. It follows a call whose outcome changes after it was recorded, such as an orphan whose late result shows it succeeded.
+- `retry_alert_count` counts the retry or thrash alerts raised by a call in the run. Each alert is also an `AiRetryAlert` row.
+- `anti_pattern_count` counts the anti-patterns found by running the anti-pattern detector over the run's calls alone, up to its first 500 calls. It can differ from the `AiAntiPattern` rows of the task the run sits in, since a task and a run close at different times and cover different calls. A run that a subagent opens counts only the subagent's calls.
+
+`outcome` is a heuristic over the counts above and over whether the same skill ran again straight after the run. It cannot see whether the work was right, so a run can be `succeeded` and still wrong, and a run that did its job after some failed calls reads as worse than it was. Rules, first match wins:
+
+- `unknown`: the run made no calls and the skill did not run again.
+- `failed`: half or more of its calls failed.
+- `partial`: a fifth or more of its calls failed, it raised a retry or thrash alert, it hit an anti-pattern, or the same agent opened the same skill as its next skill. A run with no calls that was rerun is also `partial`.
+- `succeeded`: none of the above, so one failed call among ten or more still counts as clean.
+
+A subagent's run is compared only with that subagent's next skill, and a main-agent run only with the main agent's.
+
+Skill identity tells two versions of a skill apart. On Claude Code, when a run opens, Preflight finds the skill's `SKILL.md` and hashes its bytes. A bare name (`polish`, or `/polish`) is looked for in `~/.claude/skills/<name>/SKILL.md` (origin `user`), then in `.claude/skills/<name>/SKILL.md` from the repository root down to the hook's working directory (origin `repo`; outside a repository only the working directory itself is checked). That is the order Claude Code uses when two skills share a name: personal over project, and the repository root over a nested directory. Skills from a managed (enterprise) settings directory or `--add-dir` are not looked for, and neither is a skill whose command name comes from its frontmatter `name` rather than its directory, so those runs carry no identity. A `plugin:skill` name is looked for in that plugin's install directory, taken from `~/.claude/plugins/installed_plugins.json` (origin `plugin`), and its `.claude-plugin/plugin.json` `author` is the owner. The owner keeps only letters, digits, spaces and basic punctuation; bracketed contact details are dropped, and an author that still holds an `@` or a link gets no owner. The hash is taken once, when Preflight processes the call that opens the run (within a poll or two of the call), so a later edit during the run does not change it. Preflight reads the file as it is then, so runs replayed after a restart carry the file's current hash. It identifies a version and cannot reveal the file's text. It covers the file's raw bytes, so the same text with LF and CRLF line endings hashes differently.
+
+Nothing is guessed. When the file cannot be found, is over 1 MB, or the name is ambiguous (two marketplaces ship the same plugin), `skill_hash` is absent; `skill_origin` is still `plugin` when the plugin is installed. A bare name that matches no file has none of the three. A subagent's run is resolved the same way, from the subagent's own working directory. Runs from other platforms have none. With `highSecurity` on, no file is read and none of the three is sent. Setting `recordContent` to false does not stop the hash, because the file is the skill author's instructions, not session content, and only its digest leaves the machine.
+
+A skill can report its own outcome with `nr_observe_report_skill_outcome`. The row then carries that outcome as `outcome` with `outcome_source: reported`, and `inferred_outcome` keeps what the rules above gave. A model that grades its own work leans optimistic, so filter on `outcome_source` and compare the two before trusting a reported success. The report is accepted while the run is open, closed and waiting on pricing, or held for the next skill; once the row is sent it is too late and the tool returns an error. The row is not rewritten.
+
+| Field                 | Type   | Description                                                                                                                                  |
+| --------------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `eventType`           | string | Always `"AiSkillRunSummary"`                                                                                                                 |
+| `event_version`       | number | Always `1`                                                                                                                                   |
+| `timestamp`           | number | Unix epoch milliseconds when the run ended                                                                                                   |
+| `skill_name`          | string | Skill whose run this is (redacted, as on `AiToolCall`)                                                                                       |
+| `skill_source`        | string | `tool` or `slash`                                                                                                                            |
+| `skill_run_id`        | string | Matches `skill_run_id` on the run's `AiSkillRun`, `AiWorkUnit`, `AiToolCall` and `AiTurnCost` rows                                           |
+| `skill_parent_run_id` | string | The run that was open when this one started; absent when none was                                                                            |
+| `skill_hash`          | string | First 12 hex characters of the SHA-256 of the skill's `SKILL.md` as Preflight saw it when the run opened; absent when the file was not found |
+| `skill_origin`        | string | `plugin`, `repo` or `user`: where the skill's file lives. Never a path; absent when the skill could not be located                           |
+| `skill_owner`         | string | A plugin skill's plugin manifest `author` name (redacted). Absent for `repo` and `user` skills, which have no owner field                    |
+| `started_at`          | number | Unix epoch milliseconds when the run opened, the same as its `AiSkillRun` `timestamp`                                                        |
+| `tool_call_count`     | number | Tool calls made inside the run, the denominator for the counts below                                                                         |
+| `error_count`         | number | Of those, the calls that failed                                                                                                              |
+| `retry_alert_count`   | number | Retry or thrash alerts raised by a call in the run                                                                                           |
+| `anti_pattern_count`  | number | Anti-patterns found in the run's own calls                                                                                                   |
+| `outcome`             | string | `succeeded`, `partial`, `failed` or `unknown`. The reported outcome when `outcome_source` is `reported`                                      |
+| `outcome_source`      | string | `inferred`: Preflight's reading of the run. `reported`: the run's model said so via `nr_observe_report_skill_outcome`                        |
+| `inferred_outcome`    | string | Preflight's own reading of the run, present on every row, so a reported outcome can be compared with it                                      |
+| `outcome_reason`      | string | The reason code the run reported; present only when `outcome_source` is `reported` and a reason was given                                    |
+| `session_id`          | string | Session the run belongs to; falls back to the engine's session when the run has none                                                         |
+| `agent_id`            | string | Subagent that opened the run; absent when the main agent did                                                                                 |
+| `parent_session_id`   | string | Equals `session_id` when set, since a subagent shares its parent's session; absent for a main-agent run                                      |
+| `developer`           | string | Developer identifier                                                                                                                         |
+| `app_name`            | string | Application name                                                                                                                             |
+| `platform`            | string | Same as `AiWorkUnit`; `"claude-code"` when neither the opening call nor the first priced turn has one                                        |
+| `team_id`             | string | User-defined team label (if configured)                                                                                                      |
+| `project_id`          | string | Project identifier (if configured)                                                                                                           |
+| `org_id`              | string | Organization identifier (if configured)                                                                                                      |
+
+How each skill goes: `FROM AiSkillRunSummary SELECT count(*) AS runs, percentage(count(*), WHERE error_count > 0) AS 'runs with a failed call', percentage(count(*), WHERE retry_alert_count > 0 OR anti_pattern_count > 0) AS 'runs with retries or anti-patterns', percentage(count(*), WHERE inferred_outcome = 'succeeded') AS 'inferred successes', average(tool_call_count) FACET skill_name SINCE 30 days ago`. What each skill costs: `FROM AiWorkUnit SELECT average(cost_usd), percentile(duration_ms, 50, 90) FACET skill_name SINCE 30 days ago`. Join the two on `skill_run_id` to put cost beside failures for the same run.
+
+Source: `src/metrics/skill-run-ledger.ts` and `src/transport/nr-ingest.ts`, `skillRunSummaryToNrEvent()` and `ingestSkillRunSummary()`
+
+#### `AiSkillRunNote`
+
+**What it is:** The free-text notes a run's model attached to its reported outcome, one row per report that carried notes. It is separate from `AiSkillRunSummary` because notes are user-authored text: the type is `personal-only`, so a tier other than `default` logs a warning when it is routed there. Notes are cut to 1024 characters and redacted. Nothing is sent unless `recordContent` is on, and `highSecurity` keeps it off.
+
+| Field           | Type   | Description                                                 |
+| --------------- | ------ | ----------------------------------------------------------- |
+| `eventType`     | string | Always `"AiSkillRunNote"`                                   |
+| `event_version` | number | Always `1`                                                  |
+| `timestamp`     | number | Unix epoch milliseconds when the report was made            |
+| `skill_run_id`  | string | Matches `skill_run_id` on the run's `AiSkillRunSummary` row |
+| `notes`         | string | The redacted notes                                          |
+| `session_id`    | string | Session the engine reports for                              |
+| `developer`     | string | Developer identifier                                        |
+| `app_name`      | string | Application name                                            |
+| `team_id`       | string | User-defined team label (if configured)                     |
+| `project_id`    | string | Project identifier (if configured)                          |
+| `org_id`        | string | Organization identifier (if configured)                     |
+
+Source: `src/tools/skill-outcome-tool.ts` and `src/transport/nr-ingest.ts`, `skillRunNoteToNrEvent()` and `ingestSkillRunNote()`
 
 ### Setup Validation
 
@@ -693,6 +799,24 @@ Source: `src/transport/nr-ingest.ts` — `emitSessionGauges()`, reading `ProxyMe
 
 Emitted every 60 seconds alongside session gauges (only when a `CostTracker` is wired in, and not when `companionMode` is enabled). All metrics include `{developer, session_id?, team_id?, project_id?, org_id?, repo_url?}` attributes plus `{model?, provider?}` when a current model is known — `provider` (`anthropic`/`google`/`openai`/`mistral`/`cohere`/`bedrock`) is derived from `model` via `classifyProvider()`.
 
+The `ai.cost.*` gauges below are cumulative per session: every 60 seconds the session's running total is sent again as a new data point. Do not `sum()` them across a time window, because that adds the same session's total once per minute. Take the session's value with `max()` (not `latest()`, which returns null on these summary metrics), then add across sessions: `FROM (FROM Metric SELECT max(ai.cost.session_total_usd) AS cost FACET session_id LIMIT MAX) SELECT sum(cost)`. A ratio of two summed gauges, such as cache hit rate, stays close to the right value because the repetition mostly cancels.
+
+The `ai.git.*` gauges in [Git Metrics](#mcp-server--git-metrics) are cumulative per session too, so read them the same way: `max()` per `session_id`, then add across sessions. Each counts only the git commands that session ran, so the sum no longer repeats a pull request once per later session, and the Cost per PR widgets on the Adoption and Cost dashboard no longer read low for that reason. A session's count can still read low in the cases [Git Metrics](#mcp-server--git-metrics) lists.
+
+`ai.cost.session_total_usd` counts more usage than `AiTurnCost` does, and it can overstate spend for a session that was resumed on an older Preflight:
+
+- **What each source counts.** The gauge counts the main agent's token reports, subagent turns, `nr_observe_report_tokens` self-reports, and byte-size estimates made before a session's first exact report. `AiTurnCost` counts only the main agent's token reports, and only for the session the process owns. Subagent spend is on `AiSubagentTurn.usd`, keyed on `parent_session_id`. For one session, `AiTurnCost` plus `AiSubagentTurn` should add up to the gauge minus the self-reports, the estimates, and the total saved before a restart, so a larger gap points to an inflated gauge. `AiSubagentTurn` can also read high, because a turn Preflight priced but did not count, such as a duplicate it read twice, still sends its `usd`; the check below takes one value per `message_id`.
+- **A `local-<timestamp>` `session_id` is not one session.** A `--local` process has no session of its own, so it sends one total for every session it drained, and no `AiTurnCost` rows carry that id. Leave these ids out when you compare the gauge with `AiTurnCost`.
+- **Sessions resumed before 1.69.0 can read high.** Before 1.69.0 (1.71.0 for subagent turns), a session resumed after Preflight had dropped its saved transcript read position read the whole transcript again and billed every old turn a second time. The inflated total was saved with the session, and the gauge starts from the saved total, so such a session's series starts high and stays high. A fixed Preflight does not lower it. The first resume after upgrading can also bill once more the turns that were billed before the record of billed turns existed, back as far as `retainSessionsDays` (90 by default; with `null` there is no limit). After that the totals are exact.
+
+To check a session, compare the gauge with the events:
+
+```
+FROM Metric SELECT max(ai.cost.session_total_usd) WHERE session_id = '<id>' SINCE 90 days ago
+FROM AiTurnCost SELECT sum(cost_usd) WHERE session_id = '<id>' SINCE 90 days ago
+FROM (FROM AiSubagentTurn SELECT latest(usd) AS usd WHERE parent_session_id = '<id>' FACET message_id LIMIT MAX) SELECT sum(usd) SINCE 90 days ago
+```
+
 | Metric Name                      | Value | How Computed                                                                                     | What it tells you                                                                                                                                 |
 | -------------------------------- | ----- | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ai.cost.session_total_usd`      | USD   | Cumulative session cost across all token reports                                                 | Total estimated spend for the session so far, in US dollars.                                                                                      |
@@ -743,15 +867,15 @@ Source: `src/metrics/api-failure-tracker.ts` — `emitMetrics()`
 
 ### MCP Server — Git Metrics
 
-Emitted every 60 seconds alongside session gauges (only when a `GitEfficiencyTracker` is wired in). Attributes: `{developer, session_id?, team_id?, project_id?, org_id?, repo_url?}`. Each count blends hook-observed git, gh-CLI and GitHub MCP PR tool activity (`create_pull_request`, `merge_pull_request`) with commits hydrated from `git log` at session start — the two sources are deduped upstream (see `GitEfficiencyTracker.hydrateGitLog()`), so there is no separate hook-observed-vs-hydrated breakdown.
+Emitted every 60 seconds alongside session gauges (only when a `GitEfficiencyTracker` is wired in). Attributes: `{developer, session_id?, team_id?, project_id?, org_id?, repo_url?}`. Each count covers only the tool calls whose `session_id` matches the gauge's: git and gh-CLI commands and GitHub MCP PR tools (`create_pull_request`, `merge_pull_request`). Commits read from `git log`, and other sessions the same day, never count toward a session's gauges. The exception is a `--local` dashboard. It forwards the sessions that no live `--stdio` engine owns under its own `local-` id, so its gauges count all of those sessions' tool calls, as its `ai.cost.*` gauges do. The count restarts at local midnight, and a resumed session starts again from zero in its new process. `max()` then keeps only the larger part, so such a session can read low. A tool call whose platform sends no session id counts toward no session.
 
-| Metric Name               | Value | How Computed                                                                                                                                                                                                                                                                                                                                                                                             | What it tells you                                                                                                           |
-| ------------------------- | ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `ai.git.commit_count`     | count | `GitEfficiencyMetrics.commitCount`: commits that are not `--amend` and that `classifyGitSegments` marks succeeded. A chained command reports one exit status, so that mark is inferred from the error text and from bash's `&&`/`\|\|`/`\|` grouping, and a failed commit can still count when `&&` alone joins it to a later step and the text does not show its failure (a gpg signing error, for one) | How many commits you made today, across your sessions, including ones made outside the assistant.                           |
-| `ai.git.push_count`       | count | `GitEfficiencyMetrics.pushCount`: plain and force pushes that `classifyGitSegments` records as succeeded, inferred as for `ai.git.commit_count`                                                                                                                                                                                                                                                          | How many pushes were made today, across your sessions.                                                                      |
-| `ai.git.force_push_count` | count | `GitEfficiencyMetrics.forcePushes`: every force push run, including one that failed                                                                                                                                                                                                                                                                                                                      | How many force pushes were run, including `--force-with-lease` and failed ones. Use it to watch for risky history rewrites. |
-| `ai.git.pr_created`       | count | `GitEfficiencyMetrics.prMetrics.created`                                                                                                                                                                                                                                                                                                                                                                 | How many pull requests were opened today, across your sessions.                                                             |
-| `ai.git.pr_merged`        | count | `GitEfficiencyMetrics.prMetrics.merged`                                                                                                                                                                                                                                                                                                                                                                  | How many pull requests were merged today, across your sessions.                                                             |
+| Metric Name               | Value | How Computed                                                                                                                                                                                                                                                                                                                                                         | What it tells you                                                                                                              |
+| ------------------------- | ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `ai.git.commit_count`     | count | Commits that are not `--amend` and that `classifyGitSegments` marks succeeded. A chained command reports one exit status, so that mark is inferred from the error text and from bash's `&&`/`\|\|`/`\|` grouping, and a failed commit can still count when `&&` alone joins it to a later step and the text does not show its failure (a gpg signing error, for one) | How many commits this session made through a tool call that the hooks saw. Commits made outside the assistant are not counted. |
+| `ai.git.push_count`       | count | Plain and force pushes that `classifyGitSegments` records as succeeded, inferred as for `ai.git.commit_count`                                                                                                                                                                                                                                                        | How many pushes this session made.                                                                                             |
+| `ai.git.force_push_count` | count | Every force push run, including one that failed                                                                                                                                                                                                                                                                                                                      | How many force pushes were run, including `--force-with-lease` and failed ones. Use it to watch for risky history rewrites.    |
+| `ai.git.pr_created`       | count | `gh pr create` runs that succeeded and GitHub MCP creates                                                                                                                                                                                                                                                                                                            | How many pull requests this session opened.                                                                                    |
+| `ai.git.pr_merged`        | count | `gh pr merge` runs that merged and GitHub MCP merges                                                                                                                                                                                                                                                                                                                 | How many pull requests this session merged.                                                                                    |
 
 Source: `src/metrics/git-efficiency-tracker.ts` — `emitMetrics()`
 

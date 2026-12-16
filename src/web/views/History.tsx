@@ -1212,7 +1212,7 @@ export function buildAntiPatternSeries(weeks: WeeklyRow[]): Array<{ week: string
   for (const w of weeks) {
     const counts = w.antiPatternCounts ?? {};
     const total = Object.values(counts).reduce((a, b) => a + b, 0);
-    out.push({ week: w.week || '?', count: total });
+    out.push({ week: w.week || '?', count: Math.round(total * 100) / 100 });
   }
   return out;
 }

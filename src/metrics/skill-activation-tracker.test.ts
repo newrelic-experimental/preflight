@@ -209,6 +209,25 @@ describe('SkillActivationTracker', () => {
     expect(stamp?.name).toBe('eslint');
   });
 
+  it('evicts the least recently recorded session, and reads do not count as a use', () => {
+    const t = new SkillActivationTracker();
+    t.recordPrompt('kept', 'lint', 1000);
+    t.recordPrompt('read-only', 'deploy', 1000);
+    for (let i = 0; i < 48; i++) t.recordToolCall(makeRecord({ sessionId: `other-${i}` }));
+    t.recordToolCall(makeRecord({ sessionId: 'kept', toolUseId: 'u2' }));
+    t.openRun('read-only');
+    t.hasAgent('read-only', 'a1');
+    t.runAt('read-only', 1000);
+    t.getMetrics('read-only');
+
+    t.recordToolCall(makeRecord({ sessionId: 'new' }));
+
+    expect(t.openRun('kept')?.name).toBe('lint');
+    expect(t.openRun('read-only')).toBeNull();
+    expect(t.runAt('read-only', 1000)).toBeNull();
+    expect(t.getMetrics().openRuns.map((run) => run.name)).toEqual(['lint']);
+  });
+
   it('returns an evicted prompted session to gap mode when it reappears', () => {
     const t = new SkillActivationTracker();
     t.recordPrompt('s1', null);
@@ -230,6 +249,18 @@ describe('SkillActivationTracker', () => {
     const stamp = t.recordToolCall(
       makeRecord({ toolUseId: 'u2', timestamp: 1000 + DEFAULT_IDLE_TIMEOUT_MS * 2 }),
     );
+
+    expect(stamp?.name).toBe('lint');
+  });
+
+  it('keeps a prompted run for a call that starts after a long wait', () => {
+    const t = new SkillActivationTracker();
+    t.recordToolCall(makeRecord({ timestamp: 1000 }));
+    t.recordPrompt('s1', 'lint', 2000);
+    const later = 2000 + DEFAULT_IDLE_TIMEOUT_MS * 2;
+    t.recordToolStart('s1', 'u2', later);
+
+    const stamp = t.recordToolCall(makeRecord({ toolUseId: 'u2', timestamp: later }));
 
     expect(stamp?.name).toBe('lint');
   });
@@ -908,5 +939,62 @@ describe('SkillActivationTracker onRunOpened', () => {
 
     expect(opened).toHaveLength(1);
     expect(opened[0]!.ctx).toEqual({ sessionId: null, timestamp: undefined });
+  });
+});
+
+describe('SkillActivationTracker open context cwd', () => {
+  it('passes the hook cwd of a Skill call and of a subagent Skill call to onRunOpened', () => {
+    const { tracker, opened } = makeTrackerWithOpenLog();
+    tracker.recordToolCall(makeRecord({ toolName: 'Skill', skillName: 'lint', cwd: '/work/app' }));
+    tracker.recordToolCall(
+      makeRecord({
+        toolName: 'Skill',
+        skillName: 'fmt',
+        toolUseId: 'u2',
+        agentId: 'agent-1',
+        cwd: '/work/sub',
+      }),
+    );
+
+    expect(opened.map((o) => o.ctx)).toMatchObject([
+      { cwd: '/work/app' },
+      { cwd: '/work/sub', agentId: 'agent-1' },
+    ]);
+  });
+
+  it('passes the prompt cwd of a slash run to onRunOpened', () => {
+    const { tracker, opened } = makeTrackerWithOpenLog();
+    tracker.recordPrompt('s1', 'polish', 1000, '/work/app');
+
+    expect(opened[0]!.ctx.cwd).toBe('/work/app');
+  });
+
+  it('passes the prompt platform of a slash run to onRunOpened', () => {
+    const { tracker, opened } = makeTrackerWithOpenLog();
+    tracker.recordPrompt('s1', 'polish', 1000, '/work/app', 'copilot');
+
+    expect(opened[0]!.ctx.platform).toBe('copilot');
+  });
+
+  it.each(['kiro', 'Kiro'])('opens no run from a %s slash prompt', (platform) => {
+    const { tracker, opened } = makeTrackerWithOpenLog();
+
+    expect(tracker.recordPrompt('s1', 'capture-steer', 1000, '/work/app', platform)).toBeNull();
+    expect(opened).toEqual([]);
+    expect(tracker.openRun('s1')).toBeNull();
+  });
+
+  it('leaves platform out of a slash run context when the prompt carried none', () => {
+    const { tracker, opened } = makeTrackerWithOpenLog();
+    tracker.recordPrompt('s1', 'polish', 1000);
+
+    expect(opened[0]!.ctx).not.toHaveProperty('platform');
+  });
+
+  it('leaves cwd out of the context when the hook reported none', () => {
+    const { tracker, opened } = makeTrackerWithOpenLog();
+    tracker.recordPrompt('s1', 'polish', 1000);
+
+    expect(opened[0]!.ctx).not.toHaveProperty('cwd');
   });
 });

@@ -4,6 +4,7 @@ import type { SkillStamp } from '../storage/types.js';
 
 import {
   createSkillRunEmitter,
+  createSkillRunSummaryEmitter,
   createWorkUnitEmitter,
   type SkillRunSink,
 } from './skill-run-emitter.js';
@@ -14,7 +15,13 @@ const STAMP: SkillStamp = { name: 'code-review', source: 'slash', runId: 'run-1'
 function makeSink() {
   const ingestSkillRun = jest.fn<SkillRunSink['ingestSkillRun']>();
   const ingestWorkUnit = jest.fn<SkillRunSink['ingestWorkUnit']>();
-  return { sink: { ingestSkillRun, ingestWorkUnit }, ingestSkillRun, ingestWorkUnit };
+  const ingestSkillRunSummary = jest.fn<SkillRunSink['ingestSkillRunSummary']>();
+  return {
+    sink: { ingestSkillRun, ingestWorkUnit, ingestSkillRunSummary },
+    ingestSkillRun,
+    ingestWorkUnit,
+    ingestSkillRunSummary,
+  };
 }
 
 describe('createSkillRunEmitter', () => {
@@ -113,6 +120,9 @@ describe('createWorkUnitEmitter', () => {
     endedAt: 2,
     toolCallCount: 0,
     pricedCallCount: 0,
+    errorCount: 0,
+    retryAlertCount: 0,
+    antiPatternCount: 0,
     costUsd: 0,
     inputTokens: 0,
     outputTokens: 0,
@@ -131,5 +141,24 @@ describe('createWorkUnitEmitter', () => {
     emit(run('own'));
     emit(run(null));
     expect(ingestWorkUnit.mock.calls.map(([r]) => r.sessionId)).toEqual(['own', null]);
+  });
+
+  it('sends the summary of only the own session run and a run with no session on --stdio', () => {
+    const { sink, ingestSkillRunSummary } = makeSink();
+    const emit = createSkillRunSummaryEmitter({
+      stdio: true,
+      getOwnSessionId: () => 'own',
+      getSink: () => sink,
+    });
+    const outcome = {
+      outcome: 'succeeded',
+      outcomeSource: 'inferred',
+      inferredOutcome: 'succeeded',
+    } as const;
+    emit(run('other'), outcome);
+    emit(run('own'), outcome);
+    emit(run(null), outcome);
+    expect(ingestSkillRunSummary.mock.calls.map(([r]) => r.sessionId)).toEqual(['own', null]);
+    expect(ingestSkillRunSummary.mock.calls[0]?.[1]).toBe(outcome);
   });
 });

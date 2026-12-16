@@ -5,7 +5,11 @@ import { tmpdir } from 'node:os';
 import type { MetricAggregator } from '../core/index.js';
 import { SessionStore } from '../storage/session-store.js';
 import type { FullSessionSummary } from '../storage/session-store.js';
-import { getWeekDateRange } from '../storage/weekly-summary.js';
+import {
+  WeeklySummaryGenerator,
+  getIsoWeekId,
+  getWeekDateRange,
+} from '../storage/weekly-summary.js';
 import {
   TrendAnalyzer,
   movingAverage,
@@ -13,6 +17,8 @@ import {
   significantChange,
 } from './trend-analyzer.js';
 import { ZERO_QUALITY_PROXY_COUNTS } from './quality-proxy-tracker.js';
+import { localDateKey } from '../lib/date.js';
+import { saveAsWriter } from '../__test-utils__/save-as-writer.js';
 
 let stderrSpy: ReturnType<typeof jest.spyOn>;
 let tmpDir: string;
@@ -34,14 +40,16 @@ afterEach(() => {
 
 function makeSummary(overrides?: Partial<FullSessionSummary>): FullSessionSummary {
   const now = Date.now();
+  // A session ends a minute after it starts unless the test says otherwise.
+  const startTime = overrides?.startTime ?? now - 60_000;
   return {
     sessionId: `sess-${now}-${Math.random().toString(36).slice(2)}`,
     sessionName: null,
     sessionNameSource: null,
     sessionIntent: null,
     repoName: null,
-    startTime: now - 60_000,
-    endTime: now,
+    startTime,
+    endTime: startTime + 60_000,
     durationMs: 60_000,
     toolCallCount: 10,
     developer: 'alice',
@@ -99,7 +107,8 @@ describe('TrendAnalyzer', () => {
     for (let i = 0; i < weeks.length; i++) {
       const { start } = getWeekDateRange(weeks[i]!);
       // Offset by 12h to avoid UTC/local timezone edge cases
-      store.saveSession(
+      saveAsWriter(
+        store,
         makeSummary({
           sessionId: `s-w${i}`,
           startTime: start.getTime() + 43_200_000,
@@ -121,21 +130,24 @@ describe('TrendAnalyzer', () => {
     const { start } = getWeekDateRange('2026-W16');
 
     // 3 sessions in the same week with different costs
-    store.saveSession(
+    saveAsWriter(
+      store,
       makeSummary({
         sessionId: 's1',
         startTime: start.getTime() + 43_200_000,
         estimatedCostUsd: 0.1,
       }),
     );
-    store.saveSession(
+    saveAsWriter(
+      store,
       makeSummary({
         sessionId: 's2',
         startTime: start.getTime() + 43_201_000,
         estimatedCostUsd: 0.25,
       }),
     );
-    store.saveSession(
+    saveAsWriter(
+      store,
       makeSummary({
         sessionId: 's3',
         startTime: start.getTime() + 43_202_000,
@@ -161,7 +173,8 @@ describe('TrendAnalyzer', () => {
     const { start: startB } = getWeekDateRange('2026-W16');
 
     // Week A: efficiency 0.6, cost $0.50, 4 tests run / 3 passed, 20 tool calls / 2 tasks
-    store.saveSession(
+    saveAsWriter(
+      store,
       makeSummary({
         sessionId: 'a1',
         startTime: startA.getTime() + 43_200_000,
@@ -175,7 +188,8 @@ describe('TrendAnalyzer', () => {
     );
 
     // Week B: efficiency 0.8, cost $0.40, 5 tests run / 5 passed, 15 tool calls / 3 tasks
-    store.saveSession(
+    saveAsWriter(
+      store,
       makeSummary({
         sessionId: 'b1',
         startTime: startB.getTime() + 43_200_000,
@@ -211,7 +225,8 @@ describe('TrendAnalyzer', () => {
     const { start: startB } = getWeekDateRange('2026-W16');
 
     // Week A: no efficiency score (efficiencyScore: null)
-    store.saveSession(
+    saveAsWriter(
+      store,
       makeSummary({
         sessionId: 'a-null-eff',
         startTime: startA.getTime() + 43_200_000,
@@ -220,7 +235,8 @@ describe('TrendAnalyzer', () => {
       }),
     );
     // Week B: has real efficiency data
-    store.saveSession(
+    saveAsWriter(
+      store,
       makeSummary({
         sessionId: 'b-real-eff',
         startTime: startB.getTime() + 43_200_000,
@@ -245,7 +261,8 @@ describe('TrendAnalyzer', () => {
     const { start } = getWeekDateRange('2026-W16');
 
     // Alice: high efficiency
-    store.saveSession(
+    saveAsWriter(
+      store,
       makeSummary({
         sessionId: 'alice-1',
         developer: 'alice',
@@ -256,7 +273,8 @@ describe('TrendAnalyzer', () => {
     );
 
     // Bob: lower efficiency
-    store.saveSession(
+    saveAsWriter(
+      store,
       makeSummary({
         sessionId: 'bob-1',
         developer: 'bob',
@@ -286,7 +304,8 @@ describe('TrendAnalyzer', () => {
 
     // Opus sessions: expensive, high efficiency
     for (let i = 0; i < 3; i++) {
-      store.saveSession(
+      saveAsWriter(
+        store,
         makeSummary({
           sessionId: `opus-${i}`,
           model: 'claude-opus-4-20250514',
@@ -298,7 +317,8 @@ describe('TrendAnalyzer', () => {
 
     // Sonnet sessions: cheaper, lower efficiency
     for (let i = 0; i < 2; i++) {
-      store.saveSession(
+      saveAsWriter(
+        store,
         makeSummary({
           sessionId: `sonnet-${i}`,
           model: 'claude-sonnet-4-20250514',
@@ -327,7 +347,8 @@ describe('TrendAnalyzer', () => {
 
     // Previous week (W15)
     const { start: startPrev } = getWeekDateRange('2026-W15');
-    store.saveSession(
+    saveAsWriter(
+      store,
       makeSummary({
         sessionId: 'prev-1',
         startTime: startPrev.getTime() + 43_200_000,
@@ -340,7 +361,8 @@ describe('TrendAnalyzer', () => {
 
     // Current week (W16)
     const { start: startCur } = getWeekDateRange('2026-W16');
-    store.saveSession(
+    saveAsWriter(
+      store,
       makeSummary({
         sessionId: 'cur-1',
         startTime: startCur.getTime() + 43_200_000,
@@ -372,7 +394,8 @@ describe('TrendAnalyzer', () => {
     const analyzer = new TrendAnalyzer({ sessionStore: store });
 
     const { start } = getWeekDateRange('2026-W16');
-    store.saveSession(
+    saveAsWriter(
+      store,
       makeSummary({
         sessionId: 'emit-alice',
         developer: 'alice',
@@ -383,7 +406,8 @@ describe('TrendAnalyzer', () => {
         testPassCount: 4,
       }),
     );
-    store.saveSession(
+    saveAsWriter(
+      store,
       makeSummary({
         sessionId: 'emit-bob',
         developer: 'bob',
@@ -437,7 +461,7 @@ function makeSessionStore(sessions: FullSessionSummary[]): SessionStore {
   mkdirSync(resolve(tmpPath, 'sessions'), { recursive: true });
   const s = new SessionStore({ storagePath: tmpPath });
   for (const session of sessions) {
-    s.saveSession(session);
+    saveAsWriter(s, session);
   }
   return s;
 }
@@ -526,7 +550,7 @@ describe('rankModelsByOutcome', () => {
   it('returns insufficient_data when only 1-2 sessions exist', () => {
     const analyzer = new TrendAnalyzer({ sessionStore: store });
 
-    store.saveSession(makeSummary({ sessionId: 's1', model: 'sonnet' }));
+    saveAsWriter(store, makeSummary({ sessionId: 's1', model: 'sonnet' }));
 
     const report = analyzer.rankModelsByOutcome();
 
@@ -539,7 +563,8 @@ describe('rankModelsByOutcome', () => {
 
     // Model A: 20 sessions with high efficiency (0.9)
     for (let i = 0; i < 20; i++) {
-      store.saveSession(
+      saveAsWriter(
+        store,
         makeSummary({
           sessionId: `a-${i}`,
           model: 'sonnet',
@@ -551,7 +576,8 @@ describe('rankModelsByOutcome', () => {
 
     // Model B: 20 sessions with lower efficiency (0.6)
     for (let i = 0; i < 20; i++) {
-      store.saveSession(
+      saveAsWriter(
+        store,
         makeSummary({
           sessionId: `b-${i}`,
           model: 'opus',
@@ -567,6 +593,8 @@ describe('rankModelsByOutcome', () => {
     expect(report.recommendedModel).toBe('sonnet');
     expect(report.ranked[0]?.model).toBe('sonnet');
     expect(report.ranked[0]?.avgEfficiencyScore).toBeCloseTo(0.9, 1);
+    // Every fixture session passed 2 of 2 test runs.
+    expect(report.ranked[0]?.avgTaskSuccessRate).toBe(1);
     expect(report.ranked[1]?.model).toBe('opus');
     expect(report.ranked[1]?.avgEfficiencyScore).toBeCloseTo(0.6, 1);
   });
@@ -576,7 +604,8 @@ describe('rankModelsByOutcome', () => {
 
     // Sessions with null model
     for (let i = 0; i < 5; i++) {
-      store.saveSession(
+      saveAsWriter(
+        store,
         makeSummary({
           sessionId: `null-${i}`,
           model: null,
@@ -587,7 +616,8 @@ describe('rankModelsByOutcome', () => {
 
     // Real model
     for (let i = 0; i < 20; i++) {
-      store.saveSession(
+      saveAsWriter(
+        store,
         makeSummary({
           sessionId: `sonnet-${i}`,
           model: 'sonnet',
@@ -607,7 +637,8 @@ describe('rankModelsByOutcome', () => {
 
     // Bug fix session (tests + files modified)
     for (let i = 0; i < 10; i++) {
-      store.saveSession(
+      saveAsWriter(
+        store,
         makeSummary({
           sessionId: `bug-${i}`,
           model: 'sonnet',
@@ -621,7 +652,8 @@ describe('rankModelsByOutcome', () => {
 
     // Investigation session (mostly read/grep)
     for (let i = 0; i < 10; i++) {
-      store.saveSession(
+      saveAsWriter(
+        store,
         makeSummary({
           sessionId: `inv-${i}`,
           model: 'opus',
@@ -650,7 +682,8 @@ describe('rankModelsByOutcome', () => {
 
     // Model A: high efficiency, high cost
     for (let i = 0; i < 8; i++) {
-      store.saveSession(
+      saveAsWriter(
+        store,
         makeSummary({
           sessionId: `a-${i}`,
           model: 'sonnet',
@@ -662,7 +695,8 @@ describe('rankModelsByOutcome', () => {
 
     // Model B: same efficiency, lower cost
     for (let i = 0; i < 8; i++) {
-      store.saveSession(
+      saveAsWriter(
+        store,
         makeSummary({
           sessionId: `b-${i}`,
           model: 'haiku',
@@ -683,7 +717,8 @@ describe('rankModelsByOutcome', () => {
 
     // Alice with sonnet: high efficiency
     for (let i = 0; i < 10; i++) {
-      store.saveSession(
+      saveAsWriter(
+        store,
         makeSummary({
           sessionId: `alice-${i}`,
           developer: 'alice',
@@ -695,7 +730,8 @@ describe('rankModelsByOutcome', () => {
 
     // Bob with opus: low efficiency
     for (let i = 0; i < 10; i++) {
-      store.saveSession(
+      saveAsWriter(
+        store,
         makeSummary({
           sessionId: `bob-${i}`,
           developer: 'bob',
@@ -719,7 +755,8 @@ describe('rankModelsByOutcome', () => {
 
     // Model A: 20 sessions with efficiency 0.80
     for (let i = 0; i < 20; i++) {
-      store.saveSession(
+      saveAsWriter(
+        store,
         makeSummary({
           sessionId: `a-${i}`,
           model: 'sonnet',
@@ -731,7 +768,8 @@ describe('rankModelsByOutcome', () => {
 
     // Model B: 20 sessions with efficiency 0.78 (gap = 0.02, below 0.05 threshold)
     for (let i = 0; i < 20; i++) {
-      store.saveSession(
+      saveAsWriter(
+        store,
         makeSummary({
           sessionId: `b-${i}`,
           model: 'opus',
@@ -756,7 +794,8 @@ describe('rankModelsByOutcome', () => {
 
     // 25 sessions with only one model
     for (let i = 0; i < 25; i++) {
-      store.saveSession(
+      saveAsWriter(
+        store,
         makeSummary({
           sessionId: `s-${i}`,
           model: 'sonnet',
@@ -790,7 +829,8 @@ describe('rankModelsByOutcome', () => {
 
     // 20 single-model sonnet sessions with high efficiency.
     for (let i = 0; i < 20; i++) {
-      store.saveSession(
+      saveAsWriter(
+        store,
         makeSummary({
           sessionId: `sonnet-${i}`,
           model: 'sonnet',
@@ -805,7 +845,8 @@ describe('rankModelsByOutcome', () => {
     // these can't be attributed to sonnet alone, and must not be counted in
     // its ranking bucket.
     for (let i = 0; i < 20; i++) {
-      store.saveSession(
+      saveAsWriter(
+        store,
         makeSummary({
           sessionId: `mixed-${i}`,
           model: 'sonnet',
@@ -834,7 +875,8 @@ describe('rankModelsByOutcome', () => {
 
     // Model A: 3 sessions with efficiency 0.9 (meets MIN_SESSIONS_LOW_CONFIDENCE)
     for (let i = 0; i < 3; i++) {
-      store.saveSession(
+      saveAsWriter(
+        store,
         makeSummary({
           sessionId: `a-${i}`,
           model: 'sonnet',
@@ -846,7 +888,8 @@ describe('rankModelsByOutcome', () => {
 
     // Model B: 3 sessions with efficiency 0.5 (gap = 0.4, well above 0.05 threshold)
     for (let i = 0; i < 3; i++) {
-      store.saveSession(
+      saveAsWriter(
+        store,
         makeSummary({
           sessionId: `b-${i}`,
           model: 'opus',
@@ -880,5 +923,259 @@ describe('movingAverage', () => {
 
   it('returns empty array for empty input', () => {
     expect(movingAverage([], 3)).toEqual([]);
+  });
+});
+
+describe('TrendAnalyzer and resumed sessions', () => {
+  const DAY_MS = 86_400_000;
+  // Wednesday noon UTC, the same local date in almost every zone.
+  const midweek = (week: string) => getWeekDateRange(week).start.getTime() + 2.5 * DAY_MS;
+  const calls = (...at: number[]) =>
+    at.map((timestamp) => ({ timestamp, toolName: 'Grep', durationMs: null, success: true }));
+  const started = midweek('2026-W15');
+  const resumed = midweek('2026-W16');
+
+  // Alice's session: started in W15 with $3 and 3 calls, resumed in W16 with
+  // $1 and 1 call, so its W16 counts scale by 0.25. Bob's session is all in W16.
+  beforeEach(() => {
+    saveAsWriter(
+      store,
+      makeSummary({
+        sessionId: 'resumed',
+        startTime: started,
+        endTime: resumed + 3_600_000,
+        estimatedCostUsd: 4,
+        costByDayUsd: { [localDateKey(started)]: 3, [localDateKey(resumed)]: 1 },
+        toolCallCount: 4,
+        timeline: calls(started, started + 1, started + 2, resumed),
+        taskCount: 4,
+        testRunCount: 4,
+        testPassCount: 4,
+        tokensInput: 400,
+        tokensCacheRead: 400,
+        tokensCacheCreation: 400,
+        efficiencyScore: 0.2,
+        antiPatterns: [...Array(4).fill({ type: 'thrashing' }), { type: 'retry' }],
+      }),
+    );
+    saveAsWriter(
+      store,
+      makeSummary({
+        sessionId: 'fresh',
+        developer: 'bob',
+        startTime: resumed,
+        estimatedCostUsd: 1,
+        costByDayUsd: { [localDateKey(resumed)]: 1 },
+        toolCallCount: 1,
+        timeline: calls(resumed),
+        taskCount: 1,
+        testRunCount: 1,
+        testPassCount: 0,
+        tokensInput: 100,
+        tokensCacheRead: 0,
+      }),
+    );
+  });
+
+  it('splits its cost and calls across the weeks it was active in', () => {
+    const analyzer = new TrendAnalyzer({ sessionStore: store });
+
+    const trends = analyzer.computeTrends();
+    expect(trends.weeklyCostTrend).toEqual([
+      { week: '2026-W15', value: 3, sessionCount: 1 },
+      { week: '2026-W16', value: 2, sessionCount: 2 },
+    ]);
+    const w16 = (points: readonly { week: string; value: number }[]) =>
+      points.find((p) => p.week === '2026-W16')?.value;
+    // 1 + 1 calls over 4 × 0.25 + 1 tasks.
+    expect(w16(trends.weeklyToolCallTrend)).toBe(1);
+    // 4 × 0.25 + 0 passed of 4 × 0.25 + 1 runs.
+    expect(w16(trends.weeklyTaskSuccessTrend)).toBe(0.5);
+    // 400 × 0.25 cache reads over those, 400 × 0.25 cache writes and 400 × 0.25 + 100 input.
+    expect(w16(trends.weeklyCacheHitRateTrend)).toBe(0.25);
+    // 0.2 × 0.25 + 0.75 × 1 over 1.25; 4 thrashing and 1 retry, split 0.75 and 0.25.
+    expect(w16(trends.weeklyEfficiencyTrend)).toBe(0.64);
+    expect(trends.weeklyAntiPatternTrend.map((p) => p.counts)).toEqual([
+      { thrashing: 3, retry: 0.75 },
+      { thrashing: 1, retry: 0.25 },
+    ]);
+    expect(analyzer.compareWeeks('2026-W15', '2026-W16').costDelta).toBe(-1);
+    const comparison = analyzer.compareDeveloperToTeam('alice', '2026-W16');
+    expect([comparison.developerCost, comparison.teamCost]).toEqual([1, 2]);
+  });
+
+  it('counts a week that began before `since` only from `since`', () => {
+    const analyzer = new TrendAnalyzer({ sessionStore: store });
+    const since = new Date(started + DAY_MS);
+
+    expect(analyzer.computeTrends({ since }).weeklyCostTrend).toEqual([
+      { week: '2026-W16', value: 2, sessionCount: 2 },
+    ]);
+    expect(analyzer.computeTrends({ since, developer: 'alice' }).weeklyCostTrend).toEqual([
+      { week: '2026-W16', value: 1, sessionCount: 1 },
+    ]);
+  });
+});
+
+describe('TrendAnalyzer weeks a session touched', () => {
+  const DAY_MS = 86_400_000;
+  const midweek = (week: string) => getWeekDateRange(week).start.getTime() + 2.5 * DAY_MS;
+  const weeksOf = () =>
+    new TrendAnalyzer({ sessionStore: store }).computeTrends().weeklyCostTrend.map((p) => p.week);
+
+  it('includes a week where the session made calls but booked no cost', () => {
+    const [w13, w14] = [midweek('2026-W13'), midweek('2026-W14')];
+    saveAsWriter(
+      store,
+      makeSummary({
+        startTime: w13,
+        endTime: w14 + 60_000,
+        costByDayUsd: { [localDateKey(w13)]: 0.05 },
+        toolCallCount: 2,
+        timeline: [w13, w14].map((timestamp) => ({
+          timestamp,
+          toolName: 'Read',
+          durationMs: null,
+          success: true,
+        })),
+      }),
+    );
+
+    expect(weeksOf()).toEqual(['2026-W13', '2026-W14']);
+  });
+});
+
+describe('trends and the weekly summary split a session the same way', () => {
+  const DAY_MS = 86_400_000;
+  const storeOf = (sessions: FullSessionSummary[]) =>
+    ({ loadAllSessions: () => sessions }) as unknown as SessionStore;
+  const calls = (...at: number[]) =>
+    at.map((timestamp) => ({ timestamp, toolName: 'Read', durationMs: null, success: true }));
+
+  const addUp = (counts: Record<string, number>) =>
+    Object.values(counts).reduce((a, b) => a + b, 0);
+  // Each week's cost, or anti-pattern count, from both views, for every week within 8 days of it.
+  function weekCosts(s: FullSessionSummary, antiPatterns = false) {
+    const trend = new TrendAnalyzer({ sessionStore: storeOf([s]) }).computeTrends();
+    const weekly = new WeeklySummaryGenerator({ storagePath: tmpDir, sessionStore: storeOf([s]) });
+    const last = Math.max(s.startTime, s.endTime, ...(s.timeline ?? []).map((t) => t.timestamp));
+    const weeks = new Set<string>();
+    for (let t = s.startTime - 8 * DAY_MS; t <= last + 8 * DAY_MS; t += DAY_MS) {
+      weeks.add(getIsoWeekId(new Date(t)));
+    }
+    const costs: Record<string, [number, number]> = {};
+    for (const week of weeks) {
+      const summary = weekly.generate(week, { persist: false });
+      const trendCost = antiPatterns
+        ? addUp(trend.weeklyAntiPatternTrend.find((p) => p.week === week)?.counts ?? {})
+        : (trend.weeklyCostTrend.find((p) => p.week === week)?.value ?? 0);
+      const weeklyCost = antiPatterns ? addUp(summary.antiPatternCounts) : summary.totalCostUsd;
+      if (trendCost !== 0 || weeklyCost !== 0) costs[week] = [trendCost, weeklyCost];
+    }
+    return costs;
+  }
+
+  const [w49, w50] = [Date.UTC(2026, 11, 1, 12), Date.UTC(2026, 11, 8, 12)];
+  it.each([
+    [
+      'counts an older record with nothing to split it by whole in the week it started',
+      { startTime: Date.UTC(2026, 5, 3, 12), toolCallCount: 0, timeline: [], estimatedCostUsd: 5 },
+      { '2026-W23': [5, 5] },
+    ],
+    [
+      'keeps a cost day in its own week when the session starts the next day',
+      {
+        startTime: Date.UTC(2026, 11, 7, 9),
+        costByDayUsd: { '2026-12-06': 0.6, '2026-12-07': 0.4 },
+      },
+      { '2026-W49': [0.6, 0.6], '2026-W50': [0.4, 0.4] },
+    ],
+    [
+      'splits a record with no end time by its calls',
+      { startTime: w49, endTime: 0, durationMs: 0, toolCallCount: 2, timeline: calls(w49, w50) },
+      { '2026-W49': [0.5, 0.5], '2026-W50': [0.5, 0.5] },
+    ],
+  ] as const)('%s', (_name, overrides, expected) => {
+    const s = makeSummary({ estimatedCostUsd: 1, ...overrides } as Partial<FullSessionSummary>);
+
+    expect(weekCosts(s)).toEqual(expected);
+  });
+
+  it('finds every week of a session resumed across a UTC week boundary', () => {
+    // Saturday 20:00 to Sunday 16:30 in Los Angeles: Sunday 04:00 to Monday 00:30 UTC.
+    const [start, resumed] = [Date.UTC(2026, 11, 6, 4), Date.UTC(2026, 11, 7, 0, 30)];
+    const costs = weekCosts(
+      makeSummary({ startTime: start, endTime: resumed, timeline: calls(start, resumed) }),
+    );
+
+    const weeks = new Set([start, resumed].map((t) => getIsoWeekId(new Date(t))));
+    expect(Object.keys(costs)).toEqual([...weeks]);
+    for (const [trend, weekly] of Object.values(costs)) expect(trend).toBe(weekly);
+  });
+
+  it('keeps an anti-pattern spread over three equal weeks', () => {
+    const days = [2, 9, 16].map((d) => Date.UTC(2026, 11, d, 12));
+    const s = makeSummary({
+      startTime: days[0],
+      endTime: days[2],
+      estimatedCostUsd: 3,
+      costByDayUsd: Object.fromEntries(days.map((t) => [localDateKey(t), 1])),
+      antiPatterns: [{ type: 'thrashing' }],
+    } as Partial<FullSessionSummary>);
+
+    const third = [0.33, 0.33];
+    expect(weekCosts(s, true)).toEqual({ '2026-W49': third, '2026-W50': third, '2026-W51': third });
+  });
+
+  it("adds each session's week totals up to its lifetime cost and anti-patterns", () => {
+    // A seeded generator, so a failure names a session that reproduces.
+    let seed = 1023;
+    const rand = () => {
+      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+      return seed / 2_147_483_648;
+    };
+    const cents = () => Math.round(rand() * 100) / 100 + 0.01;
+    const mismatches: string[] = [];
+    for (let i = 0; i < 300; i++) {
+      const at0 = Date.UTC(2026, 11, 1) + Math.floor(rand() * 40 * DAY_MS);
+      const start = i % 7 ? at0 : getWeekDateRange(getIsoWeekId(new Date(at0))).start.getTime();
+      const span = [0, 600_000, rand() * 3 * DAY_MS, rand() * 20 * DAY_MS][i % 4]!;
+      const at = Array.from({ length: Math.floor(rand() * 6) }, () =>
+        Math.round(start + rand() * span),
+      ).sort((a, b) => a - b);
+      const costByDayUsd: Record<string, number> = {};
+      for (const t of [start - DAY_MS, ...at, ...(i % 5 ? [] : [start + span + DAY_MS])]) {
+        costByDayUsd[localDateKey(t)] = (costByDayUsd[localDateKey(t)] ?? 0) + cents();
+      }
+      const lifetime = Object.values(costByDayUsd).reduce((a, b) => a + b, 0);
+      // Kinds: a day map, no day map, no day map and no end time, nothing to split by.
+      const kind = Math.floor(rand() * 4);
+      const s = makeSummary({
+        sessionId: `random-${i}`,
+        startTime: start,
+        endTime: kind === 2 ? 0 : start + span,
+        durationMs: kind === 2 ? 0 : span,
+        estimatedCostUsd: lifetime,
+        ...(kind === 0 ? { costByDayUsd } : {}),
+        toolCallCount: kind === 3 ? 0 : at.length + (i % 3),
+        timeline: kind === 3 ? [] : calls(...at),
+        antiPatterns: Array.from({ length: i % 4 }, () => ({ type: 'thrashing' })),
+      });
+      const total = Object.values(weekCosts(s)).reduce((sum, [trend, weekly]) => {
+        if (Math.abs(trend - weekly) > 1e-4)
+          mismatches.push(`${s.sessionId} trend ${trend} weekly ${weekly}`);
+        return sum + trend;
+      }, 0);
+      if (Math.abs(total - lifetime) > 1e-3) {
+        mismatches.push(`${s.sessionId} kind ${kind}: ${total} of ${lifetime}`);
+      }
+      // Each week rounds its count to 2 places.
+      const weeks = Object.values(weekCosts(s, true));
+      const count = weeks.reduce((n, [trend, weekly]) => (trend === weekly ? n + trend : NaN), 0);
+      if (!(Math.abs(count - (i % 4)) <= 0.005 * weeks.length + 1e-9))
+        mismatches.push(`${s.sessionId} kind ${kind}: ${count} of ${i % 4} anti-patterns`);
+    }
+
+    expect(mismatches).toEqual([]);
   });
 });

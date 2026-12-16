@@ -1,6 +1,6 @@
 {
   "name": "@newrelic/preflight",
-  "version": "1.76.0",
+  "version": "1.82.0",
   "mcpName": "io.github.newrelic-experimental/preflight",
   "type": "module",
   "license": "Apache-2.0",
@@ -56,6 +56,8 @@
     "dev:web": "vite",
     "test": "jest",
     "test:parallel": "jest --maxWorkers=100%",
+    "capture:platforms": "tsx scripts/capture-platform-fixtures.ts",
+    "smoke:platforms": "tsx scripts/smoke-platform-hooks.ts",
     "test:tz": "tsx scripts/test-tz.ts",
     "test:integration": "jest --testPathPatterns='src/multi-instance\\.integration\\.test\\.ts' --testPathIgnorePatterns=/node_modules/ --testTimeout=120000",
     "test:scenario": "tsx scripts/scenario-both-modes-restart.ts",
@@ -97,6 +99,8 @@
     "prepare": "husky || true"
   },
   "dependencies": {
+    "@clack/core": "1.5.1",
+    "@clack/prompts": "1.8.1",
     "@modelcontextprotocol/sdk": "^1.32.1",
     "@opentelemetry/api": "^1.9.0",
     "@opentelemetry/exporter-logs-otlp-http": "0.221.0",
@@ -147,6 +151,7 @@
     "@typescript-eslint/parser": "8.68.0",
     "@vitejs/plugin-react": "6.0.2",
     "@vitest/coverage-v8": "4.1.12",
+    "ajv": "8.20.0",
     "esbuild": "0.28.2",
     "eslint": "10.9.1",
     "eslint-config-prettier": "^10.1.8",

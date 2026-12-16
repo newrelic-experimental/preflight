@@ -1,4 +1,5 @@
 import { jest, describe, it, expect, beforeEach, afterEach } from '@jest/globals';
+import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, rmSync, writeFileSync, utimesSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -23,6 +24,7 @@ import {
   sanitizeCwdForFilename,
 } from './session-resolver.js';
 import type { ExecFileSyncFn } from './process-ancestry.js';
+import { __resetLogLevelCache } from '../core/logger.js';
 import { redactSensitive } from '../config.js';
 import { createDefaultRegistry } from '../platforms/platform-registry.js';
 import { sessionBreadcrumbWriters } from '../platforms/types.js';
@@ -866,21 +868,177 @@ describe('session-resolver', () => {
         expect(result).toBe('sess-copilot');
       });
 
+      /** A live process standing in for another engine, and a way to end it. */
+      function startOwner(): { pid: number; exit: () => Promise<void> } {
+        const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1e9)'], {
+          stdio: 'ignore',
+        });
+        const exited = new Promise<void>((done) => child.once('exit', () => done()));
+        return {
+          pid: child.pid!,
+          exit: () => {
+            child.kill('SIGKILL');
+            return exited;
+          },
+        };
+      }
+
       it('keeps skipping a parent breadcrumb after its owning engine exits', async () => {
         // The co-located session ending doesn't make its breadcrumb ours.
         const npmExecPid = 88021;
         const hostPid = 88022;
         writeBreadcrumb(hostPid, 'sess-claude-a');
-        const heartbeat = resolve(tmpDir, 'active-sess-claude-a.pid');
+        const owner = startOwner();
+        try {
+          writeFileSync(resolve(tmpDir, 'active-sess-claude-a.pid'), String(owner.pid));
+          setTimeout(() => void owner.exit(), 150);
+
+          const result = await watchUntil(1000, {
+            ppid: npmExecPid,
+            staleId: 'sess-copilot',
+            execFileSync: psRow(hostPid, npmExec).fn,
+          });
+          expect(result).toBe('aborted');
+        } finally {
+          await owner.exit();
+        }
+      });
+
+      it('adopts a parent breadcrumb once its live owner moves to another session', async () => {
+        // Another engine guessed our host's session from the cwd, then
+        // corrected to its own and released ours while it kept running.
+        const npmExecPid = 88025;
+        const hostPid = 88026;
+        writeBreadcrumb(hostPid, 'sess-own');
+        const heartbeat = resolve(tmpDir, 'active-sess-own.pid');
         writeFileSync(heartbeat, String(process.pid));
-        setTimeout(() => writeFileSync(heartbeat, String(DEAD_PID)), 200);
+        setTimeout(() => {
+          rmSync(heartbeat);
+          writeFileSync(resolve(tmpDir, 'active-sess-its-own.pid'), String(process.pid));
+        }, 150);
 
         const result = await watchUntil(1000, {
           ppid: npmExecPid,
-          staleId: 'sess-copilot',
+          staleId: 'sess-guess',
           execFileSync: psRow(hostPid, npmExec).fn,
         });
-        expect(result).toBe('aborted');
+        expect(result).toBe('sess-own');
+      });
+
+      it('keeps skipping a parent breadcrumb whose owner shuts down cleanly', async () => {
+        // A clean shutdown removes the heartbeat first and exits after its
+        // flushes, so the owner is alive without a heartbeat in between.
+        const npmExecPid = 88029;
+        const hostPid = 88030;
+        writeBreadcrumb(hostPid, 'sess-claude-a');
+        const heartbeat = resolve(tmpDir, 'active-sess-claude-a.pid');
+        const owner = startOwner();
+        try {
+          writeFileSync(heartbeat, String(owner.pid));
+          setTimeout(() => rmSync(heartbeat), 150);
+          setTimeout(() => void owner.exit(), 950);
+
+          const result = await watchUntil(2500, {
+            ppid: npmExecPid,
+            staleId: 'sess-copilot',
+            execFileSync: psRow(hostPid, npmExec).fn,
+          });
+          expect(result).toBe('aborted');
+        } finally {
+          await owner.exit();
+        }
+      });
+
+      describe('with debug logs', () => {
+        const liveOwnerLogs = (): number =>
+          stderrSpy.mock.calls.filter((call: unknown[]) =>
+            String(call[0]).includes('its session has a live owner'),
+          ).length;
+
+        beforeEach(() => {
+          process.env.NEW_RELIC_AI_LOG_LEVEL = 'debug';
+          __resetLogLevelCache();
+        });
+
+        afterEach(() => {
+          delete process.env.NEW_RELIC_AI_LOG_LEVEL;
+          __resetLogLevelCache();
+        });
+
+        it('logs a live owner once while it keeps holding the parent breadcrumb', async () => {
+          const npmExecPid = 88031;
+          const hostPid = 88032;
+          writeBreadcrumb(hostPid, 'sess-claude-a');
+          writeFileSync(resolve(tmpDir, 'active-sess-claude-a.pid'), String(process.pid));
+
+          // Ticks at 100, 300 and 800ms all see the same owner.
+          const result = await watchUntil(1000, {
+            ppid: npmExecPid,
+            staleId: 'sess-copilot',
+            execFileSync: psRow(hostPid, npmExec).fn,
+          });
+          expect(result).toBe('aborted');
+          expect(liveOwnerLogs()).toBe(1);
+        });
+
+        it('follows the parent breadcrumb to a new live owner and adopts once that one moves on', async () => {
+          const npmExecPid = 88033;
+          const hostPid = 88034;
+          writeBreadcrumb(hostPid, 'sess-own');
+          const heartbeat = resolve(tmpDir, 'active-sess-own.pid');
+          const first = startOwner();
+          const second = startOwner();
+          try {
+            writeFileSync(heartbeat, String(first.pid));
+            // The 100ms tick sees the first owner and the 300ms tick the
+            // second. The first exits, which must not mark the session a
+            // neighbour's, and the second moves on before the 1800ms tick.
+            setTimeout(() => writeFileSync(heartbeat, String(second.pid)), 150);
+            setTimeout(() => void first.exit(), 400);
+            setTimeout(() => {
+              rmSync(heartbeat);
+              writeFileSync(resolve(tmpDir, 'active-sess-its-own.pid'), String(second.pid));
+            }, 1000);
+
+            const result = await watchUntil(2500, {
+              ppid: npmExecPid,
+              staleId: 'sess-guess',
+              execFileSync: psRow(hostPid, npmExec).fn,
+            });
+            expect(result).toBe('sess-own');
+            expect(liveOwnerLogs()).toBe(2);
+          } finally {
+            await Promise.all([first.exit(), second.exit()]);
+          }
+        });
+      });
+
+      it('keeps skipping a parent breadcrumb whose owner exited, even after a later owner moves on', async () => {
+        const npmExecPid = 88027;
+        const hostPid = 88028;
+        writeBreadcrumb(hostPid, 'sess-claude-a');
+        const heartbeat = resolve(tmpDir, 'active-sess-claude-a.pid');
+        const owner = startOwner();
+        try {
+          writeFileSync(heartbeat, String(owner.pid));
+          setTimeout(() => void owner.exit(), 150);
+          // A later engine takes the session at 600ms, after the 300ms tick
+          // saw the first owner gone, and moves on before the 1800ms tick.
+          setTimeout(() => writeFileSync(heartbeat, String(process.pid)), 600);
+          setTimeout(() => {
+            rmSync(heartbeat);
+            writeFileSync(resolve(tmpDir, 'active-sess-its-own.pid'), String(process.pid));
+          }, 1000);
+
+          const result = await watchUntil(2500, {
+            ppid: npmExecPid,
+            staleId: 'sess-copilot',
+            execFileSync: psRow(hostPid, npmExec).fn,
+          });
+          expect(result).toBe('aborted');
+        } finally {
+          await owner.exit();
+        }
       });
 
       it('never consults the parent level on Linux or Windows', async () => {
@@ -1781,7 +1939,7 @@ describe('breadcrumbs filed by writer', () => {
     expect(kiro.ancestors([1, 424280, 424281])?.sessionId).toBe('sess-old-collector');
   });
 
-  it.each(['kiro', 'copilot', 'copilot-sdk'])(
+  it.each(['kiro', 'copilot', 'copilot-app', 'copilot-sdk'])(
     'hands a %s engine the breadcrumbs of hooks that stamp no engine',
     (platformName) => {
       writeCrumb('unattributed', 'cwd', '-projects-shared', 'sess-unstamped');
@@ -1792,6 +1950,121 @@ describe('breadcrumbs filed by writer', () => {
       expect(engine.cwd('/projects/shared')).toBe('sess-unstamped');
     },
   );
+
+  const STAMPED_HOOK_ENGINES = ['codex', 'droid', 'gemini-cli', 'opencode', 'kilocode'];
+
+  it.each(STAMPED_HOOK_ENGINES)(
+    "hands a %s engine only its own writer's breadcrumbs, never unattributed or another engine's",
+    (platformName) => {
+      const adapter = createDefaultRegistry()
+        .getRegistered()
+        .find((a) => a.platformName === platformName)!;
+      const engine = () => sessionBreadcrumbs(tmpDir, sessionBreadcrumbWriters(adapter));
+      writeCrumb('unattributed', 'ppid', '424242', 'sess-unstamped');
+      writeCrumb('unattributed', 'cwd', '-projects-shared', 'sess-unstamped');
+      for (const other of STAMPED_HOOK_ENGINES.filter((w) => w !== platformName)) {
+        writeCrumb(other, 'ppid', '424242', `sess-${other}`);
+        writeCrumb(other, 'cwd', '-projects-shared', `sess-${other}`);
+      }
+      expect(engine().ppid(424242)).toBeNull();
+      expect(engine().cwd('/projects/shared')).toBeNull();
+      writeCrumb(platformName, 'ppid', '424242', `sess-${platformName}`);
+      writeCrumb(platformName, 'cwd', '-projects-shared', `sess-${platformName}`);
+      expect(engine().ppid(424242)).toBe(`sess-${platformName}`);
+      expect(engine().cwd('/projects/shared')).toBe(`sess-${platformName}`);
+    },
+  );
+
+  describe('a hook with no engine stamp', () => {
+    const writersOf = (platformName: string) =>
+      sessionBreadcrumbWriters(
+        createDefaultRegistry()
+          .getRegistered()
+          .find((a) => a.platformName === platformName)!,
+      );
+    const stampWarnings = () =>
+      stderrSpy.mock.calls.filter((call: unknown[]) => String(call[0]).includes('no engine stamp'))
+        .length;
+
+    /** Runs the resolver for `ms`, then reports what it adopted and how often it flagged a missing stamp. */
+    async function resolveFor(writers: readonly string[], ms: number, during?: () => void) {
+      const abort = new AbortController();
+      const onUnstampedHook = jest.fn();
+      let adopted: string | null = null;
+      const pending = resolveSessionId({
+        writers,
+        claudeJobDir: null,
+        ppid: 424242,
+        ancestorPids: [424242, 424243, 424244],
+        cwd: '/projects/shared',
+        storagePath: tmpDir,
+        signal: abort.signal,
+        onUnstampedHook,
+      }).then(
+        (sid) => (adopted = sid),
+        () => undefined,
+      );
+      if (during) setTimeout(during, ms / 2);
+      await new Promise((r) => setTimeout(r, ms));
+      abort.abort();
+      await pending;
+      return { adopted, flagged: onUnstampedHook.mock.calls.length, warnings: stampWarnings() };
+    }
+
+    it.each(STAMPED_HOOK_ENGINES)(
+      "flags it once, and never adopts its session, when it is a %s server's parent's",
+      async (platformName) => {
+        writeCrumb('unattributed', 'ppid', '424242', 'sess-unstamped');
+        expect(await resolveFor(writersOf(platformName), 900)).toEqual({
+          adopted: null,
+          flagged: 1,
+          warnings: 1,
+        });
+      },
+    );
+
+    it("flags it when it is a server's grandparent's", async () => {
+      writeCrumb('unattributed', 'ppid', '424244', 'sess-unstamped');
+      expect(await resolveFor(['codex'], 400)).toMatchObject({ adopted: null, flagged: 1 });
+    });
+
+    it('stays silent for a cwd match, an unrelated pid or a breadcrumb older than the server', async () => {
+      writeCrumb('unattributed', 'cwd', '-projects-shared', 'sess-same-project');
+      writeCrumb('unattributed', 'ppid', '515151', 'sess-other-engine');
+      const old = new Date(Date.now() - process.uptime() * 1000 - 60_000);
+      utimesSync(writeCrumb('unattributed', 'ppid', '424243', 'sess-old'), old, old);
+      expect(await resolveFor(['codex'], 400)).toEqual({ adopted: null, flagged: 0, warnings: 0 });
+    });
+
+    it("stays silent when the engine's own writer has the session", async () => {
+      writeCrumb('unattributed', 'ppid', '424243', 'sess-unstamped');
+      writeCrumb('codex', 'ppid', '424244', 'sess-codex');
+      expect(await resolveFor(['codex'], 400)).toEqual({
+        adopted: 'sess-codex',
+        flagged: 0,
+        warnings: 0,
+      });
+    });
+
+    it('adopts a stamped breadcrumb that arrives after the flag', async () => {
+      writeCrumb('unattributed', 'ppid', '424242', 'sess-unstamped');
+      const result = await resolveFor(['codex'], 1200, () =>
+        writeCrumb('codex', 'ppid', '424242', 'sess-codex'),
+      );
+      expect(result).toEqual({ adopted: 'sess-codex', flagged: 1, warnings: 1 });
+    });
+
+    it.each(['claude-code', 'kiro', 'copilot', 'generic-mcp', 'cursor', 'amazon-q'])(
+      'stays silent for a %s server, whose hooks need no stamp or which reads them',
+      async (platformName) => {
+        writeCrumb('unattributed', 'ppid', '424242', 'sess-unstamped');
+        expect(await resolveFor(writersOf(platformName), 400)).toMatchObject({
+          flagged: 0,
+          warnings: 0,
+        });
+      },
+    );
+  });
 
   it.each(['generic-mcp', 'cursor'])(
     'hands a %s engine no breadcrumb, even those of hooks that stamp no engine',

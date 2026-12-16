@@ -1,0 +1,500 @@
+import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { resolve } from 'node:path';
+
+import {
+  eventsFor,
+  hookStdin,
+  loadPlatformFixture,
+  type PlatformFixture,
+} from '../../test/fixtures/platforms/platform-fixture.js';
+import { processHook } from './collector-script.js';
+
+type BufferLine = Record<string, unknown>;
+
+let tmpDir: string;
+let bufferPath: string;
+const originalEnv = { ...process.env };
+
+beforeEach(() => {
+  jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
+  tmpDir = resolve(
+    tmpdir(),
+    `nr-fixture-hook-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+  );
+  mkdirSync(tmpDir, { recursive: true });
+  bufferPath = resolve(tmpDir, 'buffer.jsonl');
+  process.env.NEW_RELIC_AI_MCP_STORAGE_PATH = tmpDir;
+  process.env.NEW_RELIC_AI_MCP_BUFFER_PATH = bufferPath;
+  delete process.env.NEW_RELIC_AI_MCP_RECORD_CONTENT;
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
+  rmSync(tmpDir, { recursive: true, force: true });
+  process.env = { ...originalEnv };
+});
+
+/** Pipes every event of a recorded session through the collector as the platform's hook command would. */
+function replay(fixture: PlatformFixture, platformStamp: string): BufferLine[] {
+  process.env.NEW_RELIC_AI_PLATFORM = platformStamp;
+  for (const event of fixture.events) processHook(hookStdin(event));
+  if (!existsSync(bufferPath)) return [];
+  return readFileSync(bufferPath, 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as BufferLine);
+}
+
+const toolLines = (lines: BufferLine[], mode: 'pre' | 'post'): BufferLine[] =>
+  lines.filter((l) => l.mode === mode);
+
+describe.each([
+  ['kiro-cli', 'read-shell-failed-read'],
+  ['kiro-cli', 'write-edit-list'],
+  ['kiro-cli', 'mcp-tool'],
+  ['kiro-cli', 'subagent'],
+  ['kiro-cli', 'parallel-subagents'],
+  ['kiro-cli-v2', 'read-shell'],
+  ['kiro-cli-v2', 'write-edit-list'],
+  ['kiro-cli-v2', 'mcp-tool'],
+  ['kiro-cli-v2', 'subagent'],
+])('collector replaying %s/%s', (platform, scenario) => {
+  const fixture = loadPlatformFixture(platform, scenario);
+
+  it('records every hook event, stamped kiro, under the session the payload names', () => {
+    const lines = replay(fixture, 'kiro');
+    expect(lines).toHaveLength(fixture.events.length);
+    expect(new Set(lines.map((l) => l.platform))).toEqual(new Set(['kiro']));
+    expect(lines.map((l) => l.sessionId)).toEqual(fixture.events.map((e) => e.payload.session_id));
+  });
+
+  it('records each tool under the name Kiro sent', () => {
+    const lines = replay(fixture, 'kiro');
+    const sent = fixture.events
+      .filter((e) => typeof e.payload.tool_name === 'string')
+      .map((e) => e.payload.tool_name);
+    expect(lines.filter((l) => l.mode === 'pre' || l.mode === 'post').map((l) => l.tool)).toEqual(
+      sent,
+    );
+  });
+
+  it('gives a tool call the id Kiro does not send, the same on its pre and its post', () => {
+    const lines = replay(fixture, 'kiro');
+    const pre = toolLines(lines, 'pre');
+    const post = toolLines(lines, 'post');
+    expect(pre.length).toBeGreaterThan(0);
+    expect(fixture.events.every((e) => !('tool_use_id' in e.payload))).toBe(true);
+    expect(new Set(pre.map((l) => l.toolUseId)).size).toBe(pre.length);
+    expect(post.map((l) => l.toolUseId).sort()).toEqual(pre.map((l) => l.toolUseId).sort());
+  });
+});
+
+describe.each([
+  ['kiro-cli', 'read-shell-failed-read', 'execute_bash'],
+  ['kiro-cli-v2', 'read-shell', 'shell'],
+])('collector replaying a %s shell call', (platform, scenario, shellTool) => {
+  it('records the command and its classification on the pre and the post', () => {
+    const fixture = loadPlatformFixture(platform, scenario);
+    const sent = fixture.events.find((e) => e.payload.tool_name === shellTool)!;
+    const command = (sent.payload.tool_input as { command: string }).command;
+    const lines = replay(fixture, 'kiro').filter((l) => l.tool === shellTool);
+    expect(lines.map((l) => l.mode)).toEqual(['pre', 'post']);
+    for (const line of lines) {
+      expect(line.toolInput).toMatchObject({
+        command,
+        bashDestructive: false,
+        bashNetwork: false,
+      });
+    }
+  });
+});
+
+describe('collector replaying a Kiro read that fails', () => {
+  it('records the failed read as a successful post, because Kiro sends no failure hook', () => {
+    const fixture = loadPlatformFixture('kiro-cli', 'read-shell-failed-read');
+    const lines = replay(fixture, 'kiro');
+    const posts = toolLines(lines, 'post');
+    expect(posts).toHaveLength(3);
+    expect(posts.every((l) => l.success === true)).toBe(true);
+  });
+});
+
+describe.each([
+  ['read-shell-failed-read'],
+  ['write-edit-list'],
+  ['mcp-tool'],
+  ['subagent'],
+  ['denied'],
+  ['installed-project-file'],
+  ['shell-nonzero-exit'],
+  ['shell-grep-no-match'],
+  ['shell-unfinished-killed-background'],
+])('collector replaying copilot-cli-pascal/%s', (scenario) => {
+  const fixture = loadPlatformFixture('copilot-cli-pascal', scenario);
+
+  it('records every tool call under the name and id Copilot sent', () => {
+    const lines = replay(fixture, 'copilot');
+    const sentPre = eventsFor(fixture, 'PreToolUse').map((e) => [
+      e.payload.tool_name,
+      e.payload.tool_use_id,
+    ]);
+    expect(toolLines(lines, 'pre').map((l) => [l.tool, l.toolUseId])).toEqual(sentPre);
+    expect(new Set(lines.map((l) => l.platform))).toEqual(new Set(['copilot']));
+  });
+});
+
+describe.each([
+  [
+    'kiro-cli',
+    'invoke_sub_agent',
+    {
+      description: 'Using a sub-agent to list the files in the workspace directory as requested.',
+      promptLength: 'List the files in the directory /work/project and return the result.'.length,
+      name: 'semantic_reviewer',
+    },
+  ],
+  [
+    'kiro-cli-v2',
+    'subagent',
+    {
+      description: 'Listing files in the current directory',
+      promptLength: 'List the files in the current directory'.length,
+    },
+  ],
+])('collector replaying a %s subagent call', (platform, tool, expected) => {
+  it(`records the metadata of ${tool} on its pre and its post, and no prompt text`, () => {
+    const lines = replay(loadPlatformFixture(platform, 'subagent'), 'kiro');
+    const calls = lines.filter((l) => l.tool === tool);
+    expect(calls.map((l) => l.mode)).toEqual(['pre', 'post']);
+    for (const call of calls) expect(call.toolInput).toEqual(expected);
+  });
+});
+
+describe('collector replaying a Copilot call that fails', () => {
+  it('records the failure as a post with success false and the error text', () => {
+    const fixture = loadPlatformFixture('copilot-cli-pascal', 'read-shell-failed-read');
+    const failed = eventsFor(fixture, 'PostToolUseFailure')[0]!;
+    const posts = toolLines(replay(fixture, 'copilot'), 'post');
+    const post = posts.find((l) => l.toolUseId === failed.payload.tool_use_id)!;
+    expect(post.success).toBe(false);
+    expect(post.error).toBe(failed.payload.error);
+    expect(posts.filter((l) => l.success === true)).toHaveLength(2);
+  });
+});
+
+describe('collector replaying a Copilot call a deny rule refused', () => {
+  it('records the pre and no post, because Copilot never sends one', () => {
+    const fixture = loadPlatformFixture('copilot-cli-pascal', 'denied');
+    const lines = replay(fixture, 'copilot');
+    expect(toolLines(lines, 'pre')).toHaveLength(1);
+    expect(toolLines(lines, 'post')).toHaveLength(0);
+  });
+});
+
+describe('collector replaying Copilot file tools that send the file as path', () => {
+  it('records the file and the sizes of a create and an edit, and no file for a glob', () => {
+    const pre = toolLines(
+      replay(loadPlatformFixture('copilot-cli-pascal', 'write-edit-list'), 'copilot'),
+      'pre',
+    );
+    const input = (tool: string) => pre.find((l) => l.tool === tool)!.toolInput;
+    expect(input('Write')).toMatchObject({
+      file_path: '/work/project/greeting.txt',
+      contentLength: 12,
+    });
+    expect(input('Edit')).toMatchObject({
+      file_path: '/work/project/greeting.txt',
+      oldStringLength: 5,
+      newStringLength: 9,
+      isDelete: false,
+    });
+    expect(input('Glob')).not.toHaveProperty('file_path');
+  });
+
+  it('records the file a read opened', () => {
+    const pre = toolLines(
+      replay(loadPlatformFixture('copilot-cli-pascal', 'read-shell-failed-read'), 'copilot'),
+      'pre',
+    );
+    expect(pre.find((l) => l.tool === 'Read')!.toolInput).toMatchObject({
+      file_path: '/work/project/notes.txt',
+    });
+  });
+});
+
+describe('collector replaying repository-level Copilot file tools', () => {
+  it('records the file and the sizes of a create and an edit, and no file for a glob', () => {
+    const pre = toolLines(
+      replay(loadPlatformFixture('copilot-cli', 'write-edit-list'), 'copilot'),
+      'pre',
+    );
+    const input = (tool: string) => pre.find((l) => l.tool === tool)!.toolInput;
+    expect(input('create')).toMatchObject({
+      file_path: '/work/project/greeting.txt',
+      contentLength: 12,
+    });
+    expect(input('edit')).toMatchObject({
+      file_path: '/work/project/greeting.txt',
+      oldStringLength: 5,
+      newStringLength: 9,
+    });
+    expect(input('glob')).not.toHaveProperty('file_path');
+  });
+
+  it('records the file a view opened', () => {
+    const pre = toolLines(
+      replay(loadPlatformFixture('copilot-cli', 'read-shell-failed-read'), 'copilot'),
+      'pre',
+    );
+    expect(pre.find((l) => l.tool === 'view')!.toolInput).toMatchObject({
+      file_path: '/work/project/notes.txt',
+    });
+  });
+});
+
+describe.each([
+  ['read-shell-failed-read'],
+  ['write-edit-list'],
+  ['mcp-tool'],
+  ['subagent'],
+  ['denied'],
+  ['shell-nonzero-exit'],
+  ['shell-grep-no-match'],
+])('collector replaying copilot-cli/%s', (scenario) => {
+  const fixture = loadPlatformFixture('copilot-cli', scenario);
+  const sentPre = fixture.events.filter((e) => e.hook === 'preToolUse');
+  const sentPost = fixture.events.filter(
+    (e) => e.hook === 'postToolUse' || e.hook === 'postToolUseFailure',
+  );
+
+  it('records every tool call under the name and id Copilot sent', () => {
+    const lines = replay(fixture, 'copilot');
+    expect(toolLines(lines, 'pre').map((l) => [l.tool, l.toolUseId])).toEqual(
+      sentPre.map((e) => [e.payload.toolName, e.payload.toolCallId]),
+    );
+    expect(toolLines(lines, 'post').map((l) => [l.tool, l.toolUseId])).toEqual(
+      sentPost.map((e) => [e.payload.toolName, e.payload.toolCallId]),
+    );
+  });
+
+  it('records each session under the id the payload names', () => {
+    const lines = replay(fixture, 'copilot');
+    expect(new Set(lines.map((l) => l.sessionId))).toEqual(
+      new Set(fixture.events.map((e) => e.payload.sessionId)),
+    );
+  });
+});
+
+describe('collector replaying a repository-level Copilot call that fails', () => {
+  it('records the failure as a post with success false and the error text', () => {
+    const fixture = loadPlatformFixture('copilot-cli', 'read-shell-failed-read');
+    const failed = fixture.events.find((e) => e.hook === 'postToolUseFailure')!;
+    const posts = toolLines(replay(fixture, 'copilot'), 'post');
+    const post = posts.find((l) => l.toolUseId === failed.payload.toolCallId)!;
+    expect(post.success).toBe(false);
+    expect(post.error).toBe(failed.payload.error);
+    expect(posts.filter((l) => l.success === true)).toHaveLength(2);
+  });
+});
+
+describe.each([
+  ['copilot-cli-pascal', 'PostToolUse', 'Bash'],
+  ['copilot-cli', 'postToolUse', 'bash'],
+])('collector replaying a %s shell command that exits non-zero', (platform, hook, rawTool) => {
+  const posts = (): BufferLine[] =>
+    toolLines(replay(loadPlatformFixture(platform, 'shell-nonzero-exit'), 'copilot'), 'post');
+
+  it('records the exit code the result text states, and a failure for a non-zero one', () => {
+    const shellPosts = posts().filter((l) => l.tool === rawTool);
+    expect(shellPosts).toHaveLength(2);
+    const byExit = Object.fromEntries(
+      shellPosts.map((l) => [(l.toolOutput as { exitCode: number }).exitCode, l.success]),
+    );
+    expect(byExit).toEqual({ 0: true, 3: false });
+  });
+
+  it('sends a successful result type for the non-zero exit, so only the text says it failed', () => {
+    const fixture = loadPlatformFixture(platform, 'shell-nonzero-exit');
+    const failing = fixture.events
+      .filter((e) => e.hook === hook)
+      .map((e) => (e.payload.tool_result ?? e.payload.toolResult) as Record<string, string>)
+      .find((r) => (r.text_result_for_llm ?? r.textResultForLlm).includes('exit code 3'))!;
+    expect(failing.result_type ?? failing.resultType).toBe('success');
+  });
+});
+
+describe.each([
+  ['copilot-cli-pascal', 'Bash'],
+  ['copilot-cli', 'bash'],
+])('collector replaying a %s grep that matches nothing', (platform, rawTool) => {
+  it('records exit code 1 and keeps the call successful, as Claude Code does', () => {
+    const posts = toolLines(
+      replay(loadPlatformFixture(platform, 'shell-grep-no-match'), 'copilot'),
+      'post',
+    ).filter((l) => l.tool === rawTool);
+    expect(posts).toHaveLength(1);
+    expect(posts[0].toolOutput).toEqual({ exitCode: 1 });
+    expect(posts[0].success).toBe(true);
+  });
+});
+
+describe.each([
+  ['grep -rn alpha src', 1, true],
+  ['rg beta src | head', 1, false],
+  ['cd src && diff a b', 1, true],
+  ['FOO=1 /usr/bin/grep x y', 1, true],
+  ['test -f /missing', 1, true],
+  ['[ -f /missing ]', 1, true],
+  ['grep x y && false', 1, false],
+  ['grep -E "foo|bar" src', 1, true],
+  ["rg 'foo|bar' src", 1, true],
+  ['grep "a;b" src', 1, true],
+  ['grep -rn "a && b" src', 1, true],
+  ['grep "a \\" b|c" src', 1, true],
+  ['git commit -m "x; grep y"', 1, false],
+  ['git commit -m x', 1, false],
+  ['grep x y', 2, false],
+  ['grep x y', 0, true],
+  [undefined, 1, false],
+])('Copilot shell command %s exiting %s', (command, exitCode, expectSuccess) => {
+  it(`records success ${String(expectSuccess)}`, () => {
+    process.env.NEW_RELIC_AI_PLATFORM = 'copilot';
+    processHook(
+      JSON.stringify({
+        hook_event_name: 'PostToolUse',
+        session_id: 's',
+        tool_use_id: 't',
+        tool_name: 'Bash',
+        tool_input: command === undefined ? {} : { command },
+        tool_result: {
+          result_type: 'success',
+          text_result_for_llm: `<shellId: 0 completed with exit code ${String(exitCode)}>`,
+        },
+      }),
+    );
+    const post = readFileSync(bufferPath, 'utf8')
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => JSON.parse(l) as BufferLine)
+      .find((l) => l.mode === 'post')!;
+    expect(post.success).toBe(expectSuccess);
+    expect(post.toolOutput).toEqual({ exitCode });
+  });
+});
+
+describe('collector reading the exit code from Copilot result text', () => {
+  const post = (tool: string, result: Record<string, unknown>): BufferLine => {
+    process.env.NEW_RELIC_AI_PLATFORM = 'copilot';
+    processHook(
+      JSON.stringify({
+        hook_event_name: 'PostToolUse',
+        session_id: 's',
+        tool_use_id: 't',
+        tool_name: tool,
+        tool_input: { command: 'echo x' },
+        tool_result: result,
+      }),
+    );
+    return readFileSync(bufferPath, 'utf8')
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => JSON.parse(l) as BufferLine)
+      .find((l) => l.mode === 'post')!;
+  };
+
+  it('takes the last trailer when the command output holds an earlier look-alike', () => {
+    const text = '<shellId: 1 completed with exit code 0>\n<shellId: 0 completed with exit code 1>';
+    expect(post('Bash', { text_result_for_llm: text }).toolOutput).toEqual({ exitCode: 1 });
+  });
+
+  it('ignores a trailer that is not at the end of the text', () => {
+    const text = '<shellId: 0 completed with exit code 1>\nmore output';
+    expect(post('Bash', { text_result_for_llm: text }).toolOutput).toBeUndefined();
+  });
+
+  it('does not read a Claude Code Bash result whose stdout holds a trailer', () => {
+    const line = post('Bash', { stdout: '<shellId: 0 completed with exit code 3>', stderr: '' });
+    expect(line.toolOutput).toBeUndefined();
+    expect(line.success).toBe(true);
+  });
+});
+
+describe('collector replaying Copilot shell results that state no exit code', () => {
+  const posts = (): BufferLine[] =>
+    toolLines(
+      replay(
+        loadPlatformFixture('copilot-cli-pascal', 'shell-unfinished-killed-background'),
+        'copilot',
+      ),
+      'post',
+    );
+
+  it('records no exit code and keeps success for a command still running and a background start', () => {
+    const noExit = posts().filter((l) => l.tool === 'Bash' && l.toolOutput === undefined);
+    expect(noExit).toHaveLength(2);
+    expect(noExit.every((l) => l.success === true)).toBe(true);
+  });
+
+  it('records a killed command as exit 137 and a failure', () => {
+    const killed = posts().find(
+      (l) => (l.toolOutput as { exitCode?: number } | undefined)?.exitCode === 137,
+    )!;
+    expect(killed.tool).toBe('Bash');
+    expect(killed.success).toBe(false);
+  });
+
+  it('leaves the read_bash tool, which is not a shell command, alone', () => {
+    const read = posts().find((l) => l.tool === 'read_bash')!;
+    expect(read.toolOutput).toBeUndefined();
+    expect(read.success).toBe(true);
+  });
+});
+
+describe('collector replaying a repository-level Copilot call a deny rule refused', () => {
+  it('records the pre and no post, because Copilot never sends one', () => {
+    const lines = replay(loadPlatformFixture('copilot-cli', 'denied'), 'copilot');
+    expect(toolLines(lines, 'pre')).toHaveLength(1);
+    expect(toolLines(lines, 'post')).toHaveLength(0);
+  });
+});
+
+describe('collector reading a camelCase payload', () => {
+  it('leaves a payload with no tool field alone unless the engine is Copilot', () => {
+    process.env.NEW_RELIC_AI_PLATFORM = 'kiro';
+    processHook(JSON.stringify({ sessionId: 's-1', prompt: 'hello' }));
+    expect(existsSync(bufferPath)).toBe(false);
+  });
+
+  it.each([
+    [{ prompt: '/review this' }, 'user_prompt_submit', { slashCommand: 'review' }],
+    [{ source: 'new' }, 'session_start', { source: 'new' }],
+  ])('reads %j as a session event when the engine is Copilot', (fields, mode, extra) => {
+    process.env.NEW_RELIC_AI_PLATFORM = 'copilot';
+    processHook(JSON.stringify({ sessionId: 's-1', cwd: '/w', ...fields }));
+    const lines = readFileSync(bufferPath, 'utf8').split('\n').filter(Boolean);
+    expect(lines).toHaveLength(1);
+    expect(JSON.parse(lines[0]!)).toMatchObject({ mode, sessionId: 's-1', ...extra });
+  });
+
+  it('records the input and output a repository-level call carries', () => {
+    const fixture = loadPlatformFixture('copilot-cli', 'read-shell-failed-read');
+    const lines = replay(fixture, 'copilot');
+    const shellId = 'toolu_fixture-call-0002';
+    const pre = toolLines(lines, 'pre').find((l) => l.toolUseId === shellId)!;
+    const post = toolLines(lines, 'post').find((l) => l.toolUseId === shellId)!;
+    expect(pre.inputSize).toBeGreaterThan(0);
+    expect(pre.toolInput).toMatchObject({ bashDestructive: false, bashNetwork: false });
+    expect(post.outputSize).toBeGreaterThan(0);
+  });
+
+  it('records the pattern of a glob', () => {
+    const glob = toolLines(
+      replay(loadPlatformFixture('copilot-cli', 'write-edit-list'), 'copilot'),
+      'pre',
+    ).find((l) => l.tool === 'glob')!;
+    expect(glob.toolInput).toMatchObject({ pattern: '*' });
+  });
+});

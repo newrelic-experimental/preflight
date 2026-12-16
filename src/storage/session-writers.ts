@@ -10,13 +10,17 @@ import {
   combineSessionFiles,
   deserializeFullSessionSummary,
   exactTotalsOf,
+  heldIn,
+  isSavedCall,
   subtractCallUsageParts,
   subtractSummaries,
+  withSharedLedgerCost,
   warnOnce,
+  type CallIdentity,
   type FullSessionSummary,
   type SerializedFullSessionSummary,
 } from './session-store.js';
-import { isAwaitingLatePost, type ReplayTimelineEntry } from './types.js';
+import { preferredCopiesFirst, type ReplayTimelineEntry } from './types.js';
 
 /**
  * Each writer's files for session `<sid>` live in `sessions/.writers/<sid>/`,
@@ -27,7 +31,7 @@ export const WRITERS_DIR = '.writers';
 export const LEGACY_PREFIX = 'legacy.';
 
 /** The code path that saves a contribution. Two producers in one process are two writers. */
-export type Producer = 'engine' | 'aggregator' | 'homelab';
+export type Producer = 'engine' | 'aggregator' | 'homelab' | 'backfill';
 
 export type SaveResult =
   | {
@@ -55,8 +59,8 @@ export function newWriterId(producer: Producer): string {
   return `${producer}.${process.pid}.${Date.now().toString(36)}.${randomBytes(4).toString('hex')}`;
 }
 
-export function writerFileBody({ summary, retracted }: WriterContribution): string {
-  return JSON.stringify({ version: 1, retracted, summary }, null, 2) + '\n';
+export function writerFileBody(file: WriterContribution | LegacyCapture): string {
+  return JSON.stringify({ version: 1, ...file }, null, 2) + '\n';
 }
 
 function tmpPathFor(path: string): string {
@@ -94,15 +98,19 @@ export function createOnce(path: string, body: string): void {
  * One writer's own share of a session: only what this process drained, never a
  * total seeded from the saved file. Hook events and transcript turns are each
  * drained once, so shares add, except a call two writers hold: one whose pre
- * and post two engines drained, or one an engine replayed at adoption that the
- * rollup it saved then also holds. Its counts must include every call its
- * timeline holds, under that entry's tool name, so the fold can take the
- * repeat back out.
+ * and post two engines drained, one an engine replayed at adoption that the
+ * rollup it saved then also holds, or one an engine forwarded to the homelab
+ * server. Its counts must include every call its timeline holds, under that
+ * entry's tool name, so the fold can take the repeat back out.
  */
 export interface WriterContribution {
   readonly summary: FullSessionSummary;
   /** This writer saw a real token report replace the session's byte estimates. */
   readonly retracted: boolean;
+}
+
+export interface LegacyCapture extends WriterContribution {
+  readonly leftToWriters: readonly CallIdentity[];
 }
 
 const NO_ESTIMATES: ByteEstimateLedger = {
@@ -118,21 +126,24 @@ const NO_ESTIMATES: ByteEstimateLedger = {
  * so the result does not depend on the order they are listed in. One call two
  * writers both hold counts once, in the counts and the success rate, where both
  * timelines carry it: by its toolUseId, else by its timestamp and tool name.
- * Retraction is a fact about the session, so one retracted writer drops every
- * writer's estimates.
+ * Retraction is a fact about the session, so one retracted writer without a
+ * usage ledger drops every writer's estimates (see `retracts`).
  */
 export function foldWriterContributions(
   contributions: readonly [WriterContribution, ...WriterContribution[]],
 ): FullSessionSummary {
-  const retracted = contributions.some((c) => c.retracted);
+  const retracted = contributions.some(retracts);
   const summaries = contributions
     .map((c) => (retracted ? withoutEstimates(c.summary) : c.summary))
     .sort(byWriteOrder);
   const repeatsOf = repeatedCalls(summaries);
   const sum = {
-    ...summaries
-      .map((s, i) => withoutTimelineEntries(s, repeatsOf[i]))
-      .reduce((a, b) => addSummaries(a, b)),
+    ...withSharedLedgerCost(
+      summaries
+        .map((s, i) => withoutTimelineEntries(s, repeatsOf[i]))
+        .reduce((a, b) => addSummaries(a, b)),
+      summaries,
+    ),
     ...standingOutcome(summaries),
     toolSuccessRate: foldedToolSuccessRate(summaries),
   };
@@ -177,16 +188,22 @@ function standingOutcome(
 export function captureLegacyIndex(
   index: readonly IndexFile[],
   writers: readonly WriterContribution[],
-): WriterContribution[] {
+): LegacyCapture[] {
   return index
     .filter((f) => !f.isProjection)
     .map(({ summary }) => {
+      const retracted = savedRetraction(summary);
       const held = writers.filter((w) => mayHold(summary, w.summary));
-      const left =
-        held.length === 0
-          ? summary
-          : subtractSummaries(summary, foldWriterContributions(held as [WriterContribution]));
-      return { summary: withTimelineCalls(left), retracted: savedRetraction(summary) };
+      if (held.length === 0)
+        return { summary: withTimelineCalls(summary), retracted, leftToWriters: [] };
+      const heldFold = foldWriterContributions(held as [WriterContribution]);
+      return {
+        summary: withTimelineCalls(subtractSummaries(summary, heldFold)),
+        retracted,
+        leftToWriters: (summary.timeline ?? [])
+          .filter(heldIn(heldFold.timeline ?? []))
+          .map(({ toolUseId, timestamp, toolName }) => ({ toolUseId, timestamp, toolName })),
+      };
     });
 }
 
@@ -242,18 +259,13 @@ function repeatedCalls(inWriteOrder: readonly FullSessionSummary[]): ReplayTimel
   const anyKept = callIndex();
   const kept = inWriteOrder.map(() => callIndex());
   const repeats = inWriteOrder.map((): ReplayTimelineEntry[] => []);
-  const newestFirst = [...inWriteOrder.keys()].reverse();
-  for (const awaitingPost of [false, true]) {
-    for (const i of newestFirst) {
-      for (const e of inWriteOrder[i].timeline ?? []) {
-        if (isAwaitingLatePost(e) !== awaitingPost) continue;
-        if (anyKept.has(e) && kept.some((other, j) => j !== i && other.has(e))) {
-          repeats[i].push(e);
-        } else {
-          kept[i].add(e);
-          anyKept.add(e);
-        }
-      }
+  const copies = inWriteOrder.flatMap((s, i) => (s.timeline ?? []).map((e) => ({ i, e })));
+  for (const { i, e } of preferredCopiesFirst(copies, (c) => c.e)) {
+    if (anyKept.has(e) && kept.some((other, j) => j !== i && other.has(e))) {
+      repeats[i].push(e);
+    } else {
+      kept[i].add(e);
+      anyKept.add(e);
     }
   }
   return repeats;
@@ -290,7 +302,7 @@ export interface IndexFile {
 
 export interface WriterFiles {
   readonly writers: readonly WriterContribution[];
-  readonly legacyCaptures: readonly WriterContribution[];
+  readonly legacyCaptures: readonly LegacyCapture[];
 }
 
 export function readWriterFiles(sessionsDir: string, sessionId: string): WriterFiles | null {
@@ -299,7 +311,7 @@ export function readWriterFiles(sessionsDir: string, sessionId: string): WriterF
     (name) => name.endsWith('.json') && !name.startsWith('.'),
   );
   const writers: WriterContribution[] = [];
-  const legacyCaptures: WriterContribution[] = [];
+  const legacyCaptures: LegacyCapture[] = [];
   for (const name of names.sort()) {
     let raw: string;
     try {
@@ -316,7 +328,7 @@ export function readWriterFiles(sessionsDir: string, sessionId: string): WriterF
     } else if (name.startsWith(LEGACY_PREFIX)) {
       legacyCaptures.push(parsed);
     } else {
-      writers.push(parsed);
+      writers.push({ summary: parsed.summary, retracted: parsed.retracted });
     }
   }
   return writers.length + legacyCaptures.length === 0 ? null : { writers, legacyCaptures };
@@ -331,18 +343,31 @@ export function foldSessionFiles(
   const parts = legacy.length > 0 ? [...files.writers, combineCaptures(legacy)] : files.writers;
   return {
     summary: foldWriterContributions(parts as [WriterContribution]),
-    retracted: parts.some((p) => p.retracted),
+    retracted: parts.some(retracts),
   };
 }
 
 /**
- * Captures combine as index files do. Captures that share a call are views of
- * one history, each taken later, so they max-merge. An older build's own file
- * beside the pre-upgrade index shares none and adds.
+ * Whether a share retracts the session's estimates. One that carries a usage
+ * ledger does not: the report that retired its estimates is in that ledger,
+ * and the union retires each writer's estimates made before it, not after.
  */
-function combineCaptures(captures: readonly WriterContribution[]): WriterContribution {
+function retracts(c: WriterContribution): boolean {
+  return c.retracted && c.summary.usageLedger === undefined;
+}
+
+function combineCaptures(captures: readonly LegacyCapture[]): WriterContribution {
+  const calls = new Map(
+    captures.map((c) => [c.summary, [...(c.summary.timeline ?? []), ...c.leftToWriters]]),
+  );
+  const callsOf = (s: FullSessionSummary) => calls.get(s) ?? [];
   return {
-    summary: combineSessionFiles(captures.map((c) => c.summary)),
+    summary: withTimelineCalls(
+      combineSessionFiles(
+        captures.map((c) => c.summary),
+        callsOf,
+      ),
+    ),
     retracted: captures.some((c) => c.retracted),
   };
 }
@@ -355,7 +380,7 @@ export function listDirOrEmpty(dir: string): string[] {
   }
 }
 
-function parseWriterFile(raw: string, sessionId: string): WriterContribution | null {
+function parseWriterFile(raw: string, sessionId: string): LegacyCapture | null {
   let doc: unknown;
   try {
     doc = JSON.parse(raw);
@@ -363,9 +388,19 @@ function parseWriterFile(raw: string, sessionId: string): WriterContribution | n
     return null;
   }
   if (typeof doc !== 'object' || doc === null) return null;
-  const { version, retracted, summary } = doc as Record<string, unknown>;
+  const { version, retracted, summary, leftToWriters } = doc as Record<string, unknown>;
   if (version !== 1 || typeof retracted !== 'boolean') return null;
   if (typeof summary !== 'object' || summary === null) return null;
   const parsed = deserializeFullSessionSummary(summary as SerializedFullSessionSummary);
-  return parsed.sessionId === sessionId ? { summary: parsed, retracted } : null;
+  if (parsed.sessionId !== sessionId) return null;
+  return { summary: parsed, retracted, leftToWriters: parseCalls(leftToWriters) };
+}
+
+function parseCalls(raw: unknown): CallIdentity[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(isSavedCall).map(({ toolUseId, timestamp, toolName }) => ({
+    toolUseId: typeof toolUseId === 'string' ? toolUseId : undefined,
+    timestamp,
+    toolName,
+  }));
 }

@@ -10,7 +10,7 @@ import { createHash as createHash2 } from "node:crypto";
 var AFTER_ESCAPE = String.raw`\\[nrtbf]|\\u[0-9a-fA-F]{4}|(?:\x1b|\\u001[bB])\[[0-9;]{0,20}m|%[0-9a-fA-F]{2}`;
 var CONTINUATION = String.raw`(?:\\\r?\n|\\\\\\n)`;
 var REDACTION_PATTERNS = [
-  /(?:sk-|ghp_|gho_|ghs_|github_pat_|xoxb-|xoxp-|Bearer\s+)[A-Za-z0-9_-]{20,200}/g,
+  /(?:sk-|ghp_|gho_|ghs_|github_pat_|xoxb-|xoxp-|Bearer(?:\s|\\{1,2}[ \t])+)[A-Za-z0-9_-]{20,200}/g,
   /-----BEGIN[^-\n]{0,100}-----[A-Za-z0-9+/=\r\n. ]{0,65536}-----END[^-\n]{0,100}-----/g,
   /\bAKIA[0-9A-Z]{16}\b/g,
   /\bAIzaSy[0-9A-Za-z_-]{33}\b/g,
@@ -39,12 +39,17 @@ var EOF = -1;
 var CLOSE = -2;
 var PLAIN = -3;
 var MAX_QUOTED_PART = 4096;
+var REDACTED = "[REDACTED]";
 var charTable = (chars) => Uint8Array.from({ length: 128 }, (_, c) => chars.includes(String.fromCharCode(c)) ? 1 : 0);
 var OPERATORS = ";|&()<>`";
 var OPERATOR = charTable(OPERATORS);
 var SPECIAL = charTable(`	
 \v\f\r ${OPERATORS}"'\\$`);
 var QUOTING = charTable(`"'\\$`);
+var KEPT = charTable(`	
+\v\f\r ${OPERATORS}"'\\$#`);
+var JSON_BLANK = charTable("nrt");
+var JSON_SEPARATOR = charTable(",:");
 var isSpace = (c) => c === 32 || c >= 9 && c <= 13;
 var isBlank = (c) => c === 32 || c === 9;
 var isOperator = (c) => c >= 0 && c < 128 && OPERATOR[c] === 1;
@@ -78,16 +83,20 @@ function unitAt(text, i, context) {
     return escaped === 116 ? 9 : PLAIN;
   }
   if (context === "comment") return c === LF ? CLOSE : c;
+  if (beforeInnerQuote(text, i, context)) return CLOSE;
   return c === SINGLE_QUOTE && context !== "none" ? CLOSE : c;
+}
+function beforeInnerQuote(text, i, context) {
+  const c = text.charCodeAt(i);
+  return context === "single" && (c === BACKSLASH || c === DOLLAR) && quoteWidth(text, i + 1) > 1;
 }
 function unitLength(text, i, context) {
   return context === "double" && text.charCodeAt(i) === BACKSLASH && i + 1 < text.length ? 2 : 1;
 }
 var OUTLASTED = -1;
 var UNCLOSED = -2;
-function readValue(text, from, context, inside = "none") {
-  const end = readParts(text, from, context, inside);
-  return end < 0 ? bareWord(text, from, context) : end;
+function wordEnd(text, from, context, parts) {
+  return parts < 0 ? bareWord(text, from, context) : parts;
 }
 function readParts(text, from, context, inside) {
   let i = from;
@@ -124,48 +133,92 @@ function readParts(text, from, context, inside) {
 }
 function afterEscaped(text, from, context) {
   const escaped = unitAt(text, from, context);
-  if (escaped === EOF || escaped === CLOSE) return from;
+  if (escaped === EOF || escaped === CLOSE && !beforeInnerQuote(text, from, context)) return from;
   const i = from + unitLength(text, from, context);
   return escaped === CR && unitAt(text, i, context) === LF ? i + unitLength(text, i, context) : i;
 }
-function bareWord(text, from, context) {
+var endsCommand = (c) => isOperator(c) || c === LF || c === CR;
+function bareWord(text, from, context, ends = isBlankOrOperator) {
   let i = from;
   for (; ; ) {
     i = skipPlain(text, i);
     const c = unitAt(text, i, context);
-    if (c === EOF || c === CLOSE || isBlankOrOperator(c)) return i;
+    if (c === EOF || c === CLOSE || ends(c)) return i;
     i += unitLength(text, i, context);
     if (c === BACKSLASH) i = afterEscaped(text, i, context);
   }
 }
 function valueEnd(text, from, quote) {
-  let end = readValue(text, from, quote);
-  for (let close = reopenedClose(text, end, quote); close >= 0; ) {
-    end = readValue(text, close + 1, quote);
-    close = reopenedClose(text, end, quote);
+  for (let at = from; ; ) {
+    const parts = readParts(text, at, quote, "none");
+    const end = parts === OUTLASTED ? outlastedEnd(text, at, quote) : wordEnd(text, at, quote, parts);
+    const close = reopenedClose(text, end, quote);
+    if (close < 0) return end;
+    at = close + quoteWidth(text, end);
   }
-  return end;
+}
+function outlastedEnd(text, from, quote) {
+  const end = bareWord(text, from, quote, endsCommand);
+  return unitAt(text, end, quote) === CLOSE && !mayEndCommand(text, from, end) && !(quote === "double" && substitutes(text, from)) ? end : bareWord(text, from, quote);
+}
+function mayEndCommand(text, from, end) {
+  if (text.slice(from, end).includes(REDACTED)) return true;
+  for (let i = from; i < end; i++) {
+    if (text.charCodeAt(i) !== BACKSLASH) continue;
+    const after = text.charCodeAt(i + 1);
+    if (isOperator(after) || after === LF || after === CR || after === 110 || after === 114)
+      return true;
+  }
+  return false;
+}
+function substitutes(text, from) {
+  for (let i = from - 1; i >= 0; i--) {
+    const c = text.charCodeAt(i);
+    if (c === 96 || c === 40 && text.charCodeAt(i - 1) === DOLLAR) return true;
+    if (c !== DOUBLE_QUOTE) continue;
+    let k = i;
+    while (k > 0 && text.charCodeAt(k - 1) === BACKSLASH) k--;
+    if ((i - k) % 2 === 0) return false;
+  }
+  return true;
 }
 function reopenedClose(text, at, quote) {
   if (quote === "comment" || unitAt(text, at, quote) !== CLOSE) return -1;
-  return plainPartClose(text, at, 1);
+  return plainPartClose(text, at, quoteWidth(text, at));
+}
+function quoteWidth(text, at) {
+  if (text.startsWith(`'\\''`, at)) return 4;
+  return text.startsWith(`'"'"'`, at) ? 5 : 1;
 }
 function plainPartClose(text, at, width) {
   const limit = at + width + MAX_QUOTED_PART;
   const word = skipPlain(text, at + width);
-  let i = word;
-  while (isBlank(text.charCodeAt(i)) && text.charCodeAt(i + 1) !== HASH) {
-    i = skipPlain(text, i + 1);
-  }
+  const i = plainRun(text, word);
   const closes = text.slice(i, i + width) === text.slice(at, at + width);
   return closes && (i === word || i <= limit) ? i : -1;
 }
-function plainTail(text, from, quote) {
+function plainRun(text, from) {
+  if (text.charCodeAt(from) === HASH && isBlank(text.charCodeAt(from - 1))) return from;
+  let i = skipPlain(text, from);
+  while (isBlank(text.charCodeAt(i)) && text.charCodeAt(i + 1) !== HASH) {
+    i = skipPlain(text, i + 1);
+  }
+  return i;
+}
+function plainTail(text, from, quote, spans) {
+  let start = from;
   for (let end = skipPlain(text, from); ; ) {
-    const c = text.charCodeAt(end);
-    const width = quote === "double" && c === BACKSLASH && text.charCodeAt(end + 1) === DOUBLE_QUOTE ? 2 : c === SINGLE_QUOTE || c === DOUBLE_QUOTE ? 1 : 0;
-    const close = width === 0 ? -1 : plainPartClose(text, end, width);
-    if (close < 0) return end;
+    const ansi = text.charCodeAt(end) === DOLLAR && text.charCodeAt(end + 1) === SINGLE_QUOTE;
+    const at = ansi ? end + 1 : end;
+    const c = text.charCodeAt(at);
+    const width = quote === "double" && c === BACKSLASH && text.charCodeAt(at + 1) === DOUBLE_QUOTE ? 2 : c === SINGLE_QUOTE || c === DOUBLE_QUOTE ? 1 : 0;
+    const close = width === 0 ? -1 : plainPartClose(text, at, width);
+    if (close < 0) return spans === void 0 ? end : pushValue(spans, start, start, end);
+    if (ansi && spans !== void 0 && start === from) {
+      pushValue(spans, start, start, end);
+      pushValue(spans, at + 1, at + 1, close);
+      start = close + 1;
+    }
     end = skipPlain(text, close + width);
   }
 }
@@ -218,15 +271,68 @@ function pushValue(spans, spanStart, from, end) {
   if (end > from) spans.push(spanStart, end);
   return end;
 }
+function breaksWord(text, from, end) {
+  for (let i = from; i < end; i++) {
+    const c = text.charCodeAt(i);
+    if (isBlankOrOperator(c) || c === HASH) return true;
+    if (c === BACKSLASH && i + 1 < end && JSON_BLANK[text.charCodeAt(i + 1)] === 1) return true;
+  }
+  return false;
+}
+function pairsAlike(text, from, end) {
+  let single = 0;
+  let double = 0;
+  for (let i = from; i < end; i++) {
+    const c = text.charCodeAt(i);
+    if (c === BACKSLASH || c === DOLLAR) return false;
+    if (c === SINGLE_QUOTE) single++;
+    else if (c === DOUBLE_QUOTE) double++;
+  }
+  return (single === 0 || double === 0) && (single + double) % 2 === 0;
+}
 function hideValue(text, quote, spans, start, word, end) {
-  let i = Math.max(start, word);
+  const from = Math.max(start, word);
+  let i = from;
   while (i < end && QUOTING[text.charCodeAt(i)] !== 1) i++;
-  if (i === end || !outlastsQuote(text, word, end, quote))
-    return pushValue(spans, start, word, end);
+  if (i === end) return pushValue(spans, start, word, end);
+  const nested = quote !== "none" && quote !== "comment";
+  if (nested && end - from <= MAX_QUOTED_PART && !pairsAlike(text, from, end) && !breaksWord(text, from, end) && !text.slice(from, end).includes(REDACTED))
+    return hideBetween(text, spans, start, end, from);
+  if (!outlastsQuote(text, word, end, quote)) return pushValue(spans, start, word, end);
+  return hideBetween(text, spans, start, end, from);
+}
+function hideToWordBreak(text, spans, from, end) {
+  let i = from;
   for (; i < end; i++) {
-    if (QUOTING[text.charCodeAt(i)] !== 1) continue;
+    const c = text.charCodeAt(i);
+    if (isBlankOrOperator(c)) break;
+    if (c !== BACKSLASH) continue;
+    let next = i + 1;
+    while (next < end && text.charCodeAt(next) === BACKSLASH) next++;
+    const after = text.charCodeAt(next);
+    if (next < end && (isBlankOrOperator(after) || JSON_BLANK[after] === 1)) break;
+    i = next;
+  }
+  return hideBetween(text, spans, from, i, from);
+}
+function hideBetween(text, spans, start, end, from, splitters = true) {
+  const kept = splitters ? KEPT : QUOTING;
+  for (let i = from; i < end; i++) {
+    const c = text.charCodeAt(i);
+    let next = i + 1;
+    if (c === BACKSLASH) {
+      while (next < end && text.charCodeAt(next) === BACKSLASH) next++;
+      const after = text.charCodeAt(next);
+      if (next < end && kept[after] !== 1 && (!splitters || JSON_BLANK[after] !== 1)) {
+        i = next;
+        continue;
+      }
+      next = Math.min(next + 1, end);
+    } else if (KEPT[c] !== 1 && !(JSON_SEPARATOR[c] === 1 && text.charCodeAt(i - 1) === DOUBLE_QUOTE))
+      continue;
     pushValue(spans, start, start, i);
-    start = i + 1;
+    start = next;
+    i = next - 1;
   }
   return pushValue(spans, start, start, end);
 }
@@ -237,13 +343,16 @@ function outlastsQuote(text, from, end, quote) {
     if (partsEnd < 0) return partsEnd === OUTLASTED;
     const close = reopenedClose(text, partsEnd, quote);
     if (close < 0 || close >= end) return false;
-    i = close + 1;
+    i = close + quoteWidth(text, partsEnd);
   }
 }
 var QUOTE = String.raw`\\"|"|'`;
+var INNER_QUOTE = String.raw`'(?:\\{1,2}'|\\?"'\\?")'`;
+var WORD_QUOTE = String.raw`${INNER_QUOTE}|${QUOTE}`;
 var KEY_HEADER = String.raw`(?:x-)?(?:api-?key|auth-token|access-token)`;
 var AUTH_HEADER = String.raw`(?:proxy-)?authorization`;
-var CREDENTIAL_HEADER = String.raw`(?:${KEY_HEADER}(?:[ \t]{0,4}:[ \t]{0,4}|[ \t]{1,4})|${AUTH_HEADER}[ \t]{0,4}:[ \t]{0,4}basic[ \t]{1,4})`;
+var BLANK = String.raw`(?:\\{0,2}[ \t])`;
+var CREDENTIAL_HEADER = String.raw`(?:${KEY_HEADER}(?:[ \t]{0,4}:[ \t]{0,4}|${BLANK}{1,4})|${AUTH_HEADER}${BLANK}{0,4}:${BLANK}{0,4}basic${BLANK}{1,4})`;
 var HEADER = new RegExp(
   String.raw`((?:-H|--(?:proxy-)?header)(?:[\s=]|${CONTINUATION}){0,8}(${QUOTE})?)${CREDENTIAL_HEADER}`,
   "gi"
@@ -252,9 +361,9 @@ var CURL_HEADER = new RegExp(
   String.raw`((?:${CONTINUATION})*(${QUOTE})?)${CREDENTIAL_HEADER}`,
   "iy"
 );
-var UNESCAPED_QUOTE = String.raw`(?:(?<!\\)(${QUOTE}))`;
+var UNESCAPED_QUOTE = String.raw`(?:(?<!\\)(${WORD_QUOTE}))`;
 var HEADER_WORD = new RegExp(
-  String.raw`:(?<=${UNESCAPED_QUOTE}?(?:${KEY_HEADER}|${AUTH_HEADER}):)(${QUOTE})?(?:(?<=${KEY_HEADER}:(?:${QUOTE})?)|[ \t]{0,4}basic[ \t]{1,4})`,
+  String.raw`:(?<=${UNESCAPED_QUOTE}?(?:${KEY_HEADER}|${AUTH_HEADER}):)(${WORD_QUOTE})?(?:(?<=${KEY_HEADER}:(?:${WORD_QUOTE})?)|${BLANK}{0,4}basic${BLANK}{1,4})`,
   "gi"
 );
 var quoteOpenedBy = (opener, quote) => {
@@ -262,38 +371,96 @@ var quoteOpenedBy = (opener, quote) => {
   return opener === '"' || opener === '\\"' && quote === "double" ? "double" : "none";
 };
 var closesQuote = (text, end, outside, inside) => inside !== "none" && unitAt(text, end, outside) === (inside === "double" ? DOUBLE_QUOTE : SINGLE_QUOTE);
-function pushGlued(text, spans, close, outside) {
-  const next = close + unitLength(text, close, outside);
+function pushGlued(text, spans, close, outside, width = unitLength(text, close, outside), empty = false) {
+  const next = close + width;
+  if (empty) return plainTail(text, next, outside, spans);
   return pushValue(spans, next, next, plainTail(text, next, outside));
+}
+function hideHeaderValue(text, spans, start, from, end, parts) {
+  if (parts >= 0 || end === from) {
+    const dollar = text.charCodeAt(end - 1) === DOLLAR && text.charCodeAt(end) === SINGLE_QUOTE && text.charCodeAt(end - 2) !== BACKSLASH;
+    return pushValue(spans, start, from, dollar ? end - 1 : end);
+  }
+  const comment = text.charCodeAt(from) === HASH && text.charCodeAt(from - 2) !== BACKSLASH;
+  return hideBetween(text, spans, start, end, comment ? Math.max(start, from - 1) : from, false);
+}
+function nameRuleReadsOn(text, colon, end, quote) {
+  ENDS_IN_SECRET_NAME.lastIndex = colon;
+  if (!ENDS_IN_SECRET_NAME.test(text)) return false;
+  const close = isBlank(unitAt(text, end, quote)) ? plainRun(text, end) : end;
+  if (unitAt(text, close, quote) !== CLOSE) return false;
+  return close > end || valueEnd(text, close + 1, quote) > close + 1;
 }
 var headerValue = (text, match, quote, spans) => {
   const start = match.index + match[1].length;
   const from = match.index + match[0].length;
   const inside = quoteOpenedBy(match[2], quote);
   const close = reopenedClose(text, start - (match[2]?.length ?? 0), quote);
-  const end = close >= 0 ? close : readValue(text, from, quote, inside);
+  const parts = close >= 0 ? close : readParts(text, from, quote, inside);
+  const end = wordEnd(text, from, quote, parts);
   if (inside === "none") hideValue(text, quote, spans, start, from, end);
-  else pushValue(spans, start, from, end);
-  return close >= 0 || closesQuote(text, end, quote, inside) ? pushGlued(text, spans, end, quote) : end;
+  else hideHeaderValue(text, spans, start, from, end, parts);
+  return close >= 0 || closesQuote(text, end, quote, inside) ? pushGlued(text, spans, end, quote, void 0, end === from) : end;
 };
+var INNER_QUOTE_WORD = new RegExp(String.raw`^(?:${INNER_QUOTE})$`);
+var isInnerQuote = (opener) => opener !== void 0 && INNER_QUOTE_WORD.test(opener);
+var INNER_QUOTE_FORMS = [`'\\''`, `'"'"'`];
+var ESCAPED_INNER_QUOTE_FORMS = [`'\\\\''`, `'\\"'\\"'`];
+function innerQuoteWidth(text, at, opener) {
+  const forms = /\\[\\"]/.test(opener) ? ESCAPED_INNER_QUOTE_FORMS : INNER_QUOTE_FORMS;
+  return forms.find((form) => text.startsWith(form, at))?.length ?? 0;
+}
+function innerPartClose(text, from, opener, quote) {
+  for (let i = skipPlain(text, from); i - from <= MAX_QUOTED_PART; i = skipPlain(text, i)) {
+    if (innerQuoteWidth(text, i, opener) > 0) return i;
+    const unit = unitAt(text, i, quote);
+    if (unit === EOF || unit === SINGLE_QUOTE) return -1;
+    if (unit === CLOSE && !beforeInnerQuote(text, i, quote)) return -1;
+    i += unitLength(text, i, quote);
+  }
+  return -1;
+}
+function innerHeaderWord(text, match, opener, quote, spans) {
+  const after = match[2];
+  const start = match.index + 1 + (after?.length ?? 0);
+  const from = match.index + match[0].length;
+  if (after !== void 0 && isInnerQuote(match[1]) && from === start) {
+    return pushGlued(text, spans, match.index + 1, quote, after.length);
+  }
+  const close = after === void 0 ? innerPartClose(text, from, opener, quote) : plainPartClose(text, match.index + 1, after.length);
+  if (close < 0 && after === void 0) return quotedHeaderWord(text, match, "'", quote, spans);
+  if (close < 0) return pushValue(spans, start, from, plainRun(text, from));
+  const plain = plainRun(text, from);
+  const end = /^[\\$]+$/.test(text.slice(plain, close)) ? plain : close;
+  pushValue(spans, start, from, end);
+  return pushGlued(text, spans, close, quote, innerQuoteWidth(text, close, opener));
+}
 var headerWordValue = (text, match, quote, spans) => {
+  const opener = match[2] ?? match[1];
+  if (isInnerQuote(opener)) return innerHeaderWord(text, match, opener, quote, spans);
+  return quotedHeaderWord(text, match, match[1], quote, spans);
+};
+function quotedHeaderWord(text, match, nameQuote, quote, spans) {
   const after = match[2];
   const from = match.index + match[0].length;
   const start = match.index + 1 + (after?.length ?? 0);
-  const close = after !== void 0 ? reopenedClose(text, match.index + 1, quote) : match[1] !== void 0 ? reopenedClose(
+  const close = after !== void 0 ? reopenedClose(text, match.index + 1, quote) : nameQuote !== void 0 ? reopenedClose(
     text,
-    text.lastIndexOf(match[1], match.index),
-    quoteOpenedBy(match[1], quote)
+    text.lastIndexOf(nameQuote, match.index),
+    quoteOpenedBy(nameQuote, quote)
   ) : -1;
-  const before = quote === "none" ? void 0 : match[1];
+  const before = quote === "none" ? void 0 : nameQuote;
   const beforeOpensQuote = quoteOpenedBy(before, "none") === (quote === "ansi" ? "single" : quote);
-  const outside = after !== void 0 ? quote : before === void 0 ? quoteOpenedBy(match[1], quote) : beforeOpensQuote ? "none" : quote;
+  const outside = after !== void 0 ? quote : before === void 0 ? quoteOpenedBy(nameQuote, quote) : beforeOpensQuote ? "none" : quote;
   const inside = quoteOpenedBy(after ?? before, outside);
   if (close < 0 && inside === "none") return from;
-  const end = close >= 0 ? close : readValue(text, from, outside, inside);
-  pushValue(spans, start, from, end);
+  const parts = close >= 0 ? close : readParts(text, from, outside, inside);
+  const end = wordEnd(text, from, outside, parts);
+  const laterRuleReadsOn = parts < 0 && (nameQuote !== void 0 && plainTail(text, end, outside) > end || nameRuleReadsOn(text, match.index, end, outside));
+  if (laterRuleReadsOn) pushValue(spans, start, from, end);
+  else hideHeaderValue(text, spans, start, from, end, parts);
   return close >= 0 || closesQuote(text, end, outside, inside) ? pushGlued(text, spans, end, outside) : end;
-};
+}
 var SECRET_NAME = String.raw`(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSPHRASE|PRIVATE_KEY)`;
 var SECRET_WORD = String.raw`(?:token|password|passwd|secret|(?:api|access|secret|private)[-_]?key)`;
 var SECRET_KEY = new RegExp(
@@ -301,6 +468,7 @@ var SECRET_KEY = new RegExp(
   "i"
 );
 var NAME = new RegExp(String.raw`${SECRET_NAME}(?![a-z])\s*[=:]\s*`, "gi");
+var ENDS_IN_SECRET_NAME = new RegExp(String.raw`(?<=${SECRET_NAME})`, "iy");
 var FLAG = new RegExp(
   String.raw`-(?<=(?:^|[^\w-]|${AFTER_ESCAPE})-)-?(?:[a-z0-9]+[-_])*${SECRET_WORD}(?:=[ \t]*|(?:[ \t]|${CONTINUATION})+(?![ \t-]|${CONTINUATION}))`,
   "gi"
@@ -419,6 +587,7 @@ var CURL_LONG_CREDENTIAL = /* @__PURE__ */ new Set([
 var CURL_TAKES_VALUE = charTable("AbcCdDeEFHKmoPQrtTuUwxXyYz");
 var CURL_CREDENTIAL = charTable("btuU");
 var ONLY_QUOTES = /^(?:\\*["'])*$/;
+var QUOTED = /["']/;
 function curlLongName(word) {
   const equals = word.indexOf("=");
   return (equals < 0 ? word : word.slice(0, equals)).replace(/["'\\]/g, "");
@@ -428,8 +597,10 @@ var curlShortValue = (c) => {
   if (c === CURL_SHORT_HEADER) return "header";
   return CURL_CREDENTIAL[c] === 1 ? "credential" : "other";
 };
-function redactCurlValue(text, quote, spans, kind, start, from, end) {
-  if (kind === "credential") hideValue(text, quote, spans, start, from, end);
+function redactCurlValue(text, quote, spans, kind, start, from, end, flag = "none") {
+  if (kind === "credential" && flag === "none") hideValue(text, quote, spans, start, from, end);
+  else if (kind === "credential" && flag === "inside") hideBetween(text, spans, from, end, from);
+  else if (kind === "credential") hideToWordBreak(text, spans, from, end);
   if (kind !== "header") return;
   CURL_HEADER.lastIndex = from;
   const header = CURL_HEADER.exec(text);
@@ -439,7 +610,7 @@ var curlCredentials = (text, match, quote, spans) => {
   let pending;
   return commandWords(text, match, quote, (from, end) => {
     if (pending !== void 0) {
-      redactCurlValue(text, quote, spans, pending.kind, pending.start, from, end);
+      redactCurlValue(text, quote, spans, pending.kind, pending.start, from, end, pending.flag);
       pending = void 0;
       return;
     }
@@ -450,18 +621,21 @@ var curlCredentials = (text, match, quote, spans) => {
       if (word.includes("=")) {
         if (credential) hideValue(text, quote, spans, from, from, end);
       } else if (credential || CURL_LONG_TAKES_VALUE.has(name)) {
-        pending = { start: from, kind: credential ? "credential" : "other" };
+        pending = { start: from, kind: credential ? "credential" : "other", flag: "none" };
       }
       return;
     }
-    if (word[0] !== "-") return;
+    if (name[0] !== "-") return;
     for (let k = 1; k < word.length; k++) {
       const c = word.charCodeAt(k);
       if (c >= 128 || CURL_TAKES_VALUE[c] !== 1) continue;
       const start = k === 1 ? from : from + k;
       const kind = curlShortValue(c);
-      if (ONLY_QUOTES.test(word.slice(k + 1))) pending = { start, kind };
-      else redactCurlValue(text, quote, spans, kind, start, from + k + 1, end);
+      const flag = word[0] !== "-" ? "leading" : QUOTED.test(word.slice(0, k)) ? "inside" : "none";
+      if (ONLY_QUOTES.test(word.slice(k + 1))) pending = { start, kind, flag };
+      else if (flag === "none" || kind !== "credential")
+        redactCurlValue(text, quote, spans, kind, start, from + k + 1, end);
+      else redactCurlValue(text, quote, spans, kind, from, from, end, flag);
       return;
     }
   });
@@ -505,7 +679,7 @@ function redactSecrets(text, counts) {
   return result;
 }
 function applyRule(text, rule, counts) {
-  if (rule instanceof RegExp && counts === void 0) return text.replace(rule, "[REDACTED]");
+  if (rule instanceof RegExp && counts === void 0) return text.replace(rule, REDACTED);
   const pattern = rule instanceof RegExp ? rule : rule.start;
   const quotes = rule instanceof RegExp ? void 0 : new QuoteTracker(text);
   const spans = [];
@@ -525,7 +699,7 @@ function applyRule(text, rule, counts) {
   if (spans.length === 0) return text;
   const kept = [text.slice(0, spans[0])];
   for (let k = 1; k < spans.length; k += 2) kept.push(text.slice(spans[k], spans[k + 1]));
-  return kept.join("[REDACTED]");
+  return kept.join(REDACTED);
 }
 
 // src/record-content-gate.ts
@@ -656,6 +830,9 @@ function decodeObject(raw) {
   }
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value : void 0;
 }
+function isMcpErrorResult(result) {
+  return decodeObject(result)?.isError === true;
+}
 function parseSelfReport(args) {
   const fail = (reason) => ({ ok: false, reason });
   const a = decodeObject(args);
@@ -762,13 +939,15 @@ function isClaudeCodeHook(env, sessionId) {
     return false;
   return CLAUDE_CODE_ENV_SIGNALS.some((key) => env[key] !== void 0);
 }
-function breadcrumbWriter(env, sessionId) {
+function breadcrumbWriter(env, sessionId, cursorVersion) {
   for (const key of ENGINE_ENV_KEYS) {
     const name = canonicalPlatformName(env[key]);
     if (name === "generic-mcp") return UNATTRIBUTED_BREADCRUMB_WRITER;
     if (name !== void 0) return name;
   }
-  return isClaudeCodeHook(env, sessionId) ? CLAUDE_CODE_PLATFORM_NAME : UNATTRIBUTED_BREADCRUMB_WRITER;
+  if (isClaudeCodeHook(env, sessionId)) return CLAUDE_CODE_PLATFORM_NAME;
+  if (cursorVersion !== void 0 || env.CURSOR_VERSION !== void 0) return "cursor";
+  return UNATTRIBUTED_BREADCRUMB_WRITER;
 }
 
 // src/storage/hook-buffer.ts
@@ -1272,24 +1451,26 @@ function tokenize(command) {
   return command.split(/\s+/).filter((t) => t.length > 0);
 }
 function stripEnvTokens(tokens) {
-  while (tokens.length > 0 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0] ?? "")) {
-    tokens.shift();
-  }
+  let i = 0;
+  while (i < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i] ?? "")) i++;
+  tokens.splice(0, i);
 }
 function stripSudoTokens(tokens) {
-  while (tokens.length > 0 && tokens[0] === "sudo") {
-    tokens.shift();
-    while (tokens.length > 0) {
-      const flag = tokens[0] ?? "";
+  let i = 0;
+  while (i < tokens.length && tokens[i] === "sudo") {
+    i++;
+    while (i < tokens.length) {
+      const flag = tokens[i] ?? "";
       if (!flag.startsWith("-")) break;
-      tokens.shift();
-      const next = tokens[0];
+      i++;
+      const next = tokens[i];
       if (next === void 0 || next.startsWith("-")) continue;
       if (SUDO_VALUE_SHORT_FLAG.test(flag) || SUDO_VALUE_LONG_FLAGS.has(flag)) {
-        tokens.shift();
+        i++;
       }
     }
   }
+  tokens.splice(0, i);
 }
 function firstSegment(command) {
   const idx = command.search(SEGMENT_SPLIT_RE);
@@ -1397,11 +1578,20 @@ var MINTED_ID_PREFIX = "minted-";
 var CLAIM_SUFFIX = ".claimed";
 var OPEN_ENTRY_TTL_MS = 40 * 6e4;
 var MAX_LISTINGS = 5;
+var FAILURE_AFTER_POST_MS = 2 * 6e4;
+var COMPLETED_BY = { post: "done", failure: "failed" };
+var MAX_INPUT_KEY_CHARS = 64 * 1024;
 function mintedIdsDir(bufferPath) {
   return join(dirname2(bufferPath), MINTED_IDS_DIR_PREFIX + basename(bufferPath, ".jsonl"));
 }
 function toolKey(tool) {
-  const name = tool.toLowerCase();
+  return fnvKey(tool.toLowerCase());
+}
+function inputKey(input) {
+  const text = JSON.stringify(input) ?? "";
+  return fnvKey(`${text.length}:${text.slice(0, MAX_INPUT_KEY_CHARS)}`);
+}
+function fnvKey(name) {
   let a = 2166136261;
   let b = 16777619;
   for (let i = 0; i < name.length; i++) {
@@ -1410,17 +1600,23 @@ function toolKey(tool) {
   }
   return (a >>> 0).toString(16).padStart(8, "0") + (b >>> 0).toString(16).padStart(8, "0");
 }
+function parseState(rest) {
+  if (rest.length === 0) return { kind: "open" };
+  if (rest.length === 1) return { kind: "counted", lateUntil: Number(rest[0]) };
+  const [mark, completedAt, inputKey2] = rest;
+  if (inputKey2 === void 0) return void 0;
+  const by = mark === COMPLETED_BY.failure ? "failure" : "post";
+  return { kind: "completed", by, completedAt: Number(completedAt), inputKey: inputKey2 };
+}
 function parseEntry(name) {
   if (name.endsWith(CLAIM_SUFFIX)) return void 0;
-  const [mintedAt, key, id, lateUntil, extra] = name.split(".");
-  if (key === void 0 || id === void 0 || extra !== void 0) return void 0;
-  return {
-    name,
-    mintedAt: Number(mintedAt),
-    key,
-    id,
-    lateUntil: lateUntil === void 0 ? void 0 : Number(lateUntil)
-  };
+  const [mintedAt, key, id, ...rest] = name.split(".");
+  if (key === void 0 || id === void 0) return void 0;
+  const state = parseState(rest);
+  return state && { name, mintedAt: Number(mintedAt), key, id, state };
+}
+function openName(entry) {
+  return `${entry.mintedAt}.${entry.key}.${entry.id}`;
 }
 function listEntries(dir) {
   try {
@@ -1438,26 +1634,36 @@ function mintToolUseId(bufferPath, tool, at) {
       flag: "wx",
       mode: 384
     });
+    for (const entry of listEntries(dir) ?? []) {
+      if (entry.state.kind === "completed") claim(join(dir, entry.name), unlinkSync3);
+    }
     return id;
   } catch {
     return void 0;
   }
 }
-function takeMintedToolUseId(bufferPath, tool, at) {
+function takeMintedToolUseId(bufferPath, tool, at, post) {
   const dir = mintedIdsDir(bufferPath);
   const key = toolKey(tool);
+  const input = inputKey(post.input);
+  const mark = COMPLETED_BY[post.failure ? "failure" : "post"];
+  const keep = (entry) => (path) => renameSync(path, join(dir, `${openName(entry)}.${mark}.${at}.${input}`));
   for (let listing = 0; listing < MAX_LISTINGS; listing++) {
     const entries = listEntries(dir)?.filter((entry) => entry.key === key);
     if (entries === void 0) return void 0;
-    const open = entries.filter((entry) => entry.lateUntil === void 0);
-    const counted = entries.filter((entry) => entry.lateUntil !== void 0);
+    const followed = (by) => entries.filter(
+      (entry) => post.failure && entry.state.kind === "completed" && entry.state.by === by && entry.state.inputKey === input
+    );
+    const open = entries.filter((entry) => entry.state.kind === "open");
+    const counted = entries.filter((entry) => entry.state.kind === "counted");
     let contended = false;
-    for (const entry of [...open, ...counted]) {
-      if (!claim(join(dir, entry.name), unlinkSync3)) {
+    for (const entry of [...followed("post"), ...open, ...counted, ...followed("failure")]) {
+      const expired = entry.state.kind === "open" ? at - entry.mintedAt > OPEN_ENTRY_TTL_MS : entry.state.kind === "counted" ? at > entry.state.lateUntil : at - entry.state.completedAt > FAILURE_AFTER_POST_MS;
+      const act = expired ? unlinkSync3 : keep(entry);
+      if (!claim(join(dir, entry.name), act)) {
         contended = true;
         continue;
       }
-      const expired = entry.lateUntil === void 0 ? at - entry.mintedAt > OPEN_ENTRY_TTL_MS : at > entry.lateUntil;
       if (!expired) return entry.id;
     }
     if (!contended) return void 0;
@@ -1634,14 +1840,14 @@ function recordedContent(value, maxLen) {
   });
   return truncate(content, maxLen);
 }
-var REDACTED = "[REDACTED]";
+var REDACTED2 = "[REDACTED]";
 var isScalar = (x) => typeof x === "string" || typeof x === "number";
 var namesSecret = (x) => typeof x === "string" && SECRET_KEY.test(x);
 var PAIR_NAME = /^(?:name|key)$/i;
 var PAIR_VALUE = /^value$/i;
 var isPair = (v) => v.length === 2 && namesSecret(v[0]) && !String(v[0]).startsWith("-");
 var hideAll = (x) => {
-  if (isScalar(x)) return REDACTED;
+  if (isScalar(x)) return REDACTED2;
   if (Array.isArray(x)) return x.map(hideAll);
   if (x === null || typeof x !== "object") return x;
   return Object.fromEntries(Object.entries(x).map(([k, e]) => [k, hideAll(e)]));
@@ -1677,8 +1883,8 @@ function hideArgs(value, room) {
     end += 1 + words[j].length;
     if (j === 0 || j < first || j > last) return arg;
     probed += end;
-    if (probed > MAX_ARG_PROBE_CHARS) return REDACTED;
-    return redact(command.slice(0, end)).endsWith(` ${alone[j]}`) ? arg : REDACTED;
+    if (probed > MAX_ARG_PROBE_CHARS) return REDACTED2;
+    return redact(command.slice(0, end)).endsWith(` ${alone[j]}`) ? arg : REDACTED2;
   });
 }
 function countLines(text) {
@@ -1806,6 +2012,9 @@ function mcpPrInputMeta(input, action) {
   }
   return meta;
 }
+function fileKeyFallback(meta, obj) {
+  if (meta.file_path === void 0 && typeof obj.path === "string") meta.file_path = obj.path;
+}
 function extractInputMeta(toolName, input) {
   if (input === null || input === void 0 || typeof input !== "object") return void 0;
   const obj = input;
@@ -1816,16 +2025,22 @@ function extractInputMeta(toolName, input) {
   if (prAction !== void 0) Object.assign(meta, mcpPrInputMeta(obj, prAction));
   switch (toolName) {
     case "Read":
+    case "view":
+      fileKeyFallback(meta, obj);
       if (typeof obj.offset === "number") meta.offset = obj.offset;
       if (typeof obj.limit === "number") meta.limit = obj.limit;
       break;
     case "Write":
     case "create_file":
-      if (typeof obj.content === "string") {
-        meta.contentLength = obj.content.length;
-        meta.lineCount = obj.content.length > 0 ? countLines(obj.content) : 0;
+    case "create": {
+      fileKeyFallback(meta, obj);
+      const content = typeof obj.content === "string" ? obj.content : obj.file_text;
+      if (typeof content === "string") {
+        meta.contentLength = content.length;
+        meta.lineCount = content.length > 0 ? countLines(content) : 0;
       }
       break;
+    }
     // VS Code Copilot's find-and-replace edit tools. Field names are camelCase
     // (oldString/newString) per the hooks FAQ; tool names from toolNames.ts in
     // microsoft/vscode (extensions/copilot/src/extension/tools/common/).
@@ -1852,17 +2067,22 @@ function extractInputMeta(toolName, input) {
       if (typeof obj.isBackground === "boolean") meta.run_in_background = obj.isBackground;
       break;
     case "Edit":
-      if (typeof obj.old_string === "string") {
-        meta.oldStringLength = obj.old_string.length;
-        meta.oldLineCount = obj.old_string.length > 0 ? countLines(obj.old_string) : 0;
+    case "edit": {
+      fileKeyFallback(meta, obj);
+      const oldString = typeof obj.old_string === "string" ? obj.old_string : obj.old_str;
+      const newString = typeof obj.new_string === "string" ? obj.new_string : obj.new_str;
+      if (typeof oldString === "string") {
+        meta.oldStringLength = oldString.length;
+        meta.oldLineCount = oldString.length > 0 ? countLines(oldString) : 0;
       }
-      if (typeof obj.new_string === "string") {
-        meta.newStringLength = obj.new_string.length;
-        meta.newLineCount = obj.new_string.length > 0 ? countLines(obj.new_string) : 0;
-        meta.isDelete = obj.new_string.length === 0;
+      if (typeof newString === "string") {
+        meta.newStringLength = newString.length;
+        meta.newLineCount = newString.length > 0 ? countLines(newString) : 0;
+        meta.isDelete = newString.length === 0;
       }
       if (typeof obj.replace_all === "boolean") meta.replace_all = obj.replace_all;
       break;
+    }
     // Amazon Kiro. Tool names and tool_input field names captured from a live
     // Kiro install (42.08, macOS) — `read_file` sends {path, offset, limit} and
     // `str_replace` sends {path, oldStr, newStr, replace_all}. Two deltas from
@@ -1902,8 +2122,17 @@ function extractInputMeta(toolName, input) {
     // auto-enabled without Git Bash (code.claude.com/docs/en/tools-reference,
     // /setup, /env-vars) — same command/description/timeout/run_in_background
     // input shape as Bash.
+    //
+    // Kiro's shell tools send the same `command` string: `execute_bash` on
+    // engine v3 and `shell` on engine v2 (recorded in test/fixtures/platforms/
+    // kiro-cli and kiro-cli-v2). Only `command` is read; the background-run
+    // field is named differently across Kiro versions, so it is not depended on.
     case "Bash":
+    case "bash":
+    // Copilot CLI repository-level hooks send the raw name
     case "PowerShell":
+    case "execute_bash":
+    case "shell":
       if (typeof obj.command === "string") Object.assign(meta, bashCommandInput(obj.command));
       if (typeof obj.description === "string") meta.description = redact(obj.description);
       if (typeof obj.timeout === "number") meta.timeout = obj.timeout;
@@ -1916,10 +2145,12 @@ function extractInputMeta(toolName, input) {
       if (typeof obj.output_mode === "string") meta.output_mode = obj.output_mode;
       break;
     case "Glob":
+    case "glob":
       if (typeof obj.pattern === "string") meta.pattern = obj.pattern;
       if (typeof obj.path === "string") meta.path = obj.path;
       break;
     case "Agent":
+    case "task":
       if (typeof obj.description === "string") meta.description = obj.description;
       if (typeof obj.subagent_type === "string") meta.subagent_type = obj.subagent_type;
       if (typeof obj.prompt === "string") meta.promptLength = obj.prompt.length;
@@ -1929,6 +2160,21 @@ function extractInputMeta(toolName, input) {
       if (typeof obj.team_name === "string") meta.team_name = obj.team_name;
       if (typeof obj.isolation === "string") meta.isolation = obj.isolation;
       if (typeof obj.model === "string") meta.model = obj.model;
+      break;
+    // Kiro's subagent tools, recorded from live hook payloads. Neither sends a
+    // `description`; the short statement of what the call is for stands in
+    // (`explanation` on the V3 engine, `__tool_use_purpose` on V2). The prompt
+    // or task text is not kept in the metadata, only its length. With content
+    // recording on, the whole tool_input is stored as inputContent regardless.
+    case "invoke_sub_agent":
+      if (typeof obj.explanation === "string") meta.description = redact(obj.explanation);
+      if (typeof obj.prompt === "string") meta.promptLength = obj.prompt.length;
+      if (typeof obj.name === "string") meta.name = obj.name;
+      break;
+    case "subagent":
+      if (typeof obj.__tool_use_purpose === "string")
+        meta.description = redact(obj.__tool_use_purpose);
+      if (typeof obj.task === "string") meta.promptLength = obj.task.length;
       break;
     case "AskUserQuestion":
       if (Array.isArray(obj.questions)) meta.questions = new Array(obj.questions.length);
@@ -1944,6 +2190,14 @@ function extractInputMeta(toolName, input) {
     case "Skill":
       if (typeof obj.skill === "string") meta.skill = obj.skill.slice(0, 128);
       if (typeof obj.args === "string") meta.argsLength = obj.args.length;
+      break;
+    // Kiro CLI 3.10.2 (V3 engine) loads a skill, and an auto-included steering
+    // file, through `disclose_context` with `tool_input: {"name": "<name>"}`
+    // (hook payloads captured live; https://kiro.dev/docs/skills/). The name
+    // alone cannot tell the two apart, so it is kept as `skill` here and only
+    // becomes a skill name when the response confirms a skill load.
+    case "disclose_context":
+      if (typeof obj.name === "string") meta.skill = obj.name.slice(0, 128);
       break;
   }
   return Object.keys(meta).length > 0 ? meta : void 0;
@@ -1970,7 +2224,33 @@ function findCreatedPr(output) {
   }
   return prs.size === 1 ? [...prs.values()][0] : void 0;
 }
+var COPILOT_SHELL_EXIT_RE = /<shellId: [^\s>]+ completed with exit code (\d{1,3})>\s*$/;
+var QUOTED_SPAN_RE = /"(?:[^"\\]|\\.)*"|'[^']*'/g;
+var EXIT_ONE_IS_ANSWER = /* @__PURE__ */ new Set(["grep", "egrep", "fgrep", "rg", "diff", "test", "["]);
+function isShellFailure(exitCode, command) {
+  if (exitCode === 0) return false;
+  if (exitCode !== 1 || typeof command !== "string") return true;
+  const unquoted = command.replace(QUOTED_SPAN_RE, '""');
+  const last = unquoted.split(/&&|\|\||;|\||\n/).pop() ?? "";
+  const words = last.trim().split(/\s+/);
+  while (words.length > 1 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0])) words.shift();
+  const program = (words[0] ?? "").split("/").pop() ?? "";
+  return !EXIT_ONE_IS_ANSWER.has(program);
+}
+function copilotShellExitCode(toolName, response) {
+  if (toolName !== "Bash" && toolName !== "bash") return void 0;
+  if (response === null || typeof response !== "object" || Array.isArray(response))
+    return void 0;
+  const obj = response;
+  const text = obj.text_result_for_llm ?? obj.textResultForLlm;
+  if (typeof text !== "string") return void 0;
+  const match = COPILOT_SHELL_EXIT_RE.exec(text);
+  return match === null ? void 0 : Number(match[1]);
+}
 function extractOutputMeta(toolName, output, input) {
+  if (toolName === "disclose_context" && typeof output === "string") {
+    return output.startsWith("Skill directory: ") ? { skillLoaded: true } : void 0;
+  }
   if (output === null || output === void 0 || typeof output !== "object") return void 0;
   const obj = output;
   if (mcpPrToolAction(toolName) === "create") {
@@ -2037,6 +2317,30 @@ function getWindsurfToolInfo(data) {
   return data.tool_info !== null && typeof data.tool_info === "object" ? data.tool_info : {};
 }
 var stderrSinkInstalled = false;
+function normalizeCopilotCliPayload(data, isCopilotEngine) {
+  if (data.hook_event_name !== void 0 || data.agent_action_name !== void 0) return data;
+  const raw = data;
+  const hasTool = typeof raw.toolName === "string";
+  if (!hasTool && !(isCopilotEngine && typeof raw.sessionId === "string")) return data;
+  let hook;
+  if (hasTool) {
+    hook = "error" in raw ? "PostToolUseFailure" : "toolResult" in raw ? "PostToolUse" : "PreToolUse";
+  } else if ("prompt" in raw) hook = "UserPromptSubmit";
+  else if ("source" in raw) hook = "SessionStart";
+  else if ("reason" in raw) hook = "SessionEnd";
+  if (hook === void 0) return data;
+  return {
+    ...data,
+    hook_event_name: hook,
+    session_id: raw.sessionId,
+    ...hasTool && {
+      tool_name: raw.toolName,
+      tool_input: raw.toolArgs,
+      tool_result: raw.toolResult,
+      tool_use_id: raw.toolCallId
+    }
+  };
+}
 var POST_ONLY_EVENTS = /* @__PURE__ */ new Set(["beforereadfile", "afterfileedit"]);
 function processHook(raw, cliEvent) {
   let data;
@@ -2045,9 +2349,13 @@ function processHook(raw, cliEvent) {
   } catch {
     return;
   }
+  data = normalizeCopilotCliPayload(
+    data,
+    ENGINE_ENV_KEYS.some((key) => canonicalPlatformName(process.env[key]) === "copilot")
+  );
   const sessionId = data.session_id ?? data.conversation_id ?? data.trajectory_id ?? data.conversationId;
   if (typeof data.session_id === "string" && data.session_id.length > 0) {
-    const writer = breadcrumbWriter(process.env, data.session_id);
+    const writer = breadcrumbWriter(process.env, data.session_id, data.cursor_version);
     const storageDir = process.env.NEW_RELIC_AI_MCP_STORAGE_PATH ?? DEFAULT_STORAGE_DIR;
     if (writer === UNATTRIBUTED_BREADCRUMB_WRITER) {
       const unknownNames = ENGINE_ENV_KEYS.filter(
@@ -2097,12 +2405,16 @@ function processHook(raw, cliEvent) {
     const toolResponse = data.tool_response ?? data.tool_result;
     const responseObj = toolResponse !== null && typeof toolResponse === "object" && !Array.isArray(toolResponse) ? toolResponse : void 0;
     const responseSuccess = responseObj === void 0 ? void 0 : responseObj.success !== void 0 ? responseObj.success : responseObj.result_type !== void 0 ? responseObj.result_type !== "failure" : void 0;
+    const copilotExitCode = copilotShellExitCode(toolName, toolResponse);
     event = {
       mode: "post",
       tool: toolName,
       timestamp,
       outputSize: sizeOf(toolResponse),
-      success: typeof responseSuccess === "boolean" ? responseSuccess : true
+      success: copilotExitCode !== void 0 && isShellFailure(
+        copilotExitCode,
+        data.tool_input?.command
+      ) ? false : typeof responseSuccess === "boolean" ? responseSuccess : true
     };
     if (typeof data.duration_ms === "number" && Number.isFinite(data.duration_ms) && data.duration_ms >= 0) {
       event.nativeDurationMs = data.duration_ms;
@@ -2110,7 +2422,12 @@ function processHook(raw, cliEvent) {
     const postInputMeta = extractInputMeta(toolName, data.tool_input);
     if (postInputMeta !== void 0) event.toolInput = postInputMeta;
     const outputMeta = extractOutputMeta(toolName, toolResponse, data.tool_input);
-    if (outputMeta !== void 0) event.toolOutput = outputMeta;
+    if (outputMeta !== void 0 || copilotExitCode !== void 0) {
+      event.toolOutput = {
+        ...outputMeta,
+        ...copilotExitCode !== void 0 && { exitCode: copilotExitCode }
+      };
+    }
     if (recordContent && toolResponse !== void 0) {
       event.outputContent = recordedContent(toolResponse, maxContentLen);
     }
@@ -2201,7 +2518,7 @@ function processHook(raw, cliEvent) {
       mode: "post",
       tool: mcpTool,
       timestamp,
-      success: true,
+      success: !isMcpErrorResult(data.result_json),
       outputSize: sizeOf(data.result_json)
     };
     selfReportCall = {
@@ -2307,7 +2624,7 @@ function processHook(raw, cliEvent) {
       mode: "post",
       tool: mcpTool,
       timestamp,
-      success: true,
+      success: !isMcpErrorResult(toolInfo.mcp_result),
       outputSize: sizeOf(toolInfo.mcp_result)
     };
     selfReportCall = {
@@ -2423,7 +2740,10 @@ function processHook(raw, cliEvent) {
       mkdirSync3(bufferDir, { recursive: true, mode: 448 });
     }
     if (event.toolUseId === void 0 && (event.mode === "pre" || event.mode === "post") && !POST_ONLY_EVENTS.has(eventName ?? "")) {
-      const id = event.mode === "pre" ? mintToolUseId(bufferPath, String(event.tool), timestamp) : takeMintedToolUseId(bufferPath, String(event.tool), timestamp);
+      const id = event.mode === "pre" ? mintToolUseId(bufferPath, String(event.tool), timestamp) : takeMintedToolUseId(bufferPath, String(event.tool), timestamp, {
+        failure: eventName === "posttoolusefailure",
+        input: data.tool_input
+      });
       if (id !== void 0) event.toolUseId = id;
     }
     const line = JSON.stringify(event) + "\n";

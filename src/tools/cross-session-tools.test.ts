@@ -12,6 +12,8 @@ import { resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { SessionStore } from '../storage/session-store.js';
 import type { FullSessionSummary } from '../storage/session-store.js';
+import { saveAsWriter } from '../__test-utils__/save-as-writer.js';
+import { localDateKey } from '../lib/date.js';
 import { WeeklySummaryGenerator } from '../storage/weekly-summary.js';
 import { TrendAnalyzer } from '../metrics/trend-analyzer.js';
 import { CollaborationProfiler } from '../metrics/collaboration-profile.js';
@@ -25,6 +27,7 @@ import { ZERO_QUALITY_PROXY_COUNTS } from '../metrics/quality-proxy-tracker.js';
 import type { ToolCallRecord } from '../storage/types.js';
 import {
   handleGetSessionHistory,
+  handleGetAgentTeamCost,
   handleGetWeeklySummary,
   handleGetTrends,
   handleGetCollaborationProfile,
@@ -151,9 +154,47 @@ describe('Cross-session tool handlers', () => {
   // 1. get_session_history
   // -------------------------------------------------------------------------
 
+  it('handleGetAgentTeamCost sums a team from persisted sessions and rejects a bad date', () => {
+    saveAsWriter(
+      store,
+      makeSummary({
+        sessionId: '1a2b3c4d-lead',
+        estimatedCostUsd: 1.5,
+        startTime: Date.now() - 2000,
+      }),
+    );
+    saveAsWriter(
+      store,
+      makeSummary({
+        sessionId: 'tm-1',
+        teamName: 'session-1a2b3c4d',
+        teammateName: 'coder',
+        estimatedCostUsd: 0.5,
+        startTime: Date.now() - 1000,
+      }),
+    );
+
+    const parsed = JSON.parse(handleGetAgentTeamCost(store, {}).content[0]!.text);
+    expect(parsed.count).toBe(1);
+    expect(parsed.teams[0]).toMatchObject({
+      team_name: 'session-1a2b3c4d',
+      lead_session_id: '1a2b3c4d-lead',
+      total_cost_usd: 2,
+    });
+    expect(parsed.teams[0].members[1]).toMatchObject({ role: 'teammate', teammate_name: 'coder' });
+
+    const bad = JSON.parse(
+      handleGetAgentTeamCost(store, { limit: 'abc' as unknown as number }).content[0]!.text,
+    );
+    expect(bad.count).toBe(1);
+
+    expect(handleGetAgentTeamCost(store, { since: 'nope' })).toMatchObject({ isError: true });
+  });
+
   it('handleGetSessionHistory returns paginated session summaries', () => {
     for (let i = 0; i < 5; i++) {
-      store.saveSession(
+      saveAsWriter(
+        store,
         makeSummary({
           sessionId: `sess-${i}`,
           startTime: Date.now() - (5 - i) * 86_400_000,
@@ -171,6 +212,38 @@ describe('Cross-session tool handlers', () => {
     expect(parsed.sessions[0]).toHaveProperty('estimated_cost_usd');
   });
 
+  it('handleGetSessionHistory lists a session resumed after `since`, and not one that ended before it', () => {
+    const now = Date.now();
+    const started = now - 10 * 86_400_000;
+    for (const [sessionId, end] of [
+      ['resumed', now - 2 * 86_400_000],
+      ['ended', started + 60_000],
+    ] as const) {
+      saveAsWriter(
+        store,
+        makeSummary({
+          sessionId,
+          startTime: started,
+          endTime: end,
+          toolCallCount: 2,
+          timeline: [started, end].map((timestamp) => ({
+            timestamp,
+            toolName: 'Read',
+            durationMs: null,
+            success: true,
+          })),
+        }),
+      );
+    }
+
+    const since = new Date(now - 7 * 86_400_000).toISOString();
+    const parsed = JSON.parse(handleGetSessionHistory(store, { since }).content[0]!.text);
+
+    expect(parsed.sessions.map((s: { session_id: string }) => s.session_id)).toEqual(['resumed']);
+    const bobs = handleGetSessionHistory(store, { since, developer: 'bob' });
+    expect(JSON.parse(bobs.content[0]!.text).count).toBe(0);
+  });
+
   it('handleGetSessionHistory returns error for invalid since date', () => {
     const result = handleGetSessionHistory(store, { since: 'not-a-date' });
     const parsed = JSON.parse(result.content[0]!.text);
@@ -180,13 +253,14 @@ describe('Cross-session tool handlers', () => {
   });
 
   it('handleGetSessionHistory exposes skills as the sorted keys of skillBreakdown', () => {
-    store.saveSession(
+    saveAsWriter(
+      store,
       makeSummary({
         sessionId: 'sess-with-skills',
         skillBreakdown: { simplify: 2, 'pstack:how': 1 },
       }),
     );
-    store.saveSession(makeSummary({ sessionId: 'sess-no-skills', skillBreakdown: {} }));
+    saveAsWriter(store, makeSummary({ sessionId: 'sess-no-skills', skillBreakdown: {} }));
 
     const result = handleGetSessionHistory(store, {});
     const parsed = JSON.parse(result.content[0]!.text);
@@ -206,7 +280,8 @@ describe('Cross-session tool handlers', () => {
   // -------------------------------------------------------------------------
 
   it('handleGetWeeklySummary with "latest" returns current week data', () => {
-    store.saveSession(
+    saveAsWriter(
+      store,
       makeSummary({
         sessionId: 'this-week',
         startTime: Date.now() - 86_400_000,
@@ -271,14 +346,16 @@ describe('Cross-session tool handlers', () => {
   it('handleGetTrends returns weekly efficiency data points', () => {
     // Create sessions across 2 weeks
     const now = Date.now();
-    store.saveSession(
+    saveAsWriter(
+      store,
       makeSummary({
         sessionId: 'week-1',
         startTime: now - 10 * 86_400_000,
         efficiencyScore: 0.6,
       }),
     );
-    store.saveSession(
+    saveAsWriter(
+      store,
       makeSummary({
         sessionId: 'week-2',
         startTime: now - 3 * 86_400_000,
@@ -303,7 +380,7 @@ describe('Cross-session tool handlers', () => {
   // -------------------------------------------------------------------------
 
   it('handleGetCollaborationProfile falls back to the configured developer, not "unknown"', () => {
-    store.saveSession(makeSummary({ sessionId: 's-dev', userMessages: 10, toolCallCount: 20 }));
+    saveAsWriter(store, makeSummary({ sessionId: 's-dev', userMessages: 10, toolCallCount: 20 }));
     const profiler = new CollaborationProfiler({ sessionStore: store });
 
     const result = handleGetCollaborationProfile(profiler, {}, 'alice');
@@ -324,7 +401,8 @@ describe('Cross-session tool handlers', () => {
   });
 
   it('handleGetCollaborationProfile returns dimension scores and classification', () => {
-    store.saveSession(
+    saveAsWriter(
+      store,
       makeSummary({
         sessionId: 's1',
         userMessages: 10,
@@ -366,7 +444,8 @@ describe('Cross-session tool handlers', () => {
       } as Partial<ToolCallRecord>),
     );
 
-    store.saveSession(
+    saveAsWriter(
+      store,
       makeSummary({
         sessionId: 'before-1',
         startTime: changeTimestamp - 86_400_000,
@@ -374,7 +453,8 @@ describe('Cross-session tool handlers', () => {
         estimatedCostUsd: 4,
       }),
     );
-    store.saveSession(
+    saveAsWriter(
+      store,
       makeSummary({
         sessionId: 'after-1',
         startTime: changeTimestamp + 86_400_000,
@@ -429,7 +509,8 @@ describe('Cross-session tool handlers', () => {
   });
 
   it('handleGetCostPerOutcome reads persisted sessions when a session store is given', () => {
-    store.saveSession(
+    saveAsWriter(
+      store,
       makeSummary({
         sessionId: 'cpo-1',
         toolCallCount: 4,
@@ -440,7 +521,8 @@ describe('Cross-session tool handlers', () => {
         estimatedCostUsd: 2,
       }),
     );
-    store.saveSession(
+    saveAsWriter(
+      store,
       makeSummary({
         sessionId: 'cpo-2',
         toolCallCount: 2,
@@ -464,6 +546,39 @@ describe('Cross-session tool handlers', () => {
     expect(parsed.total_cost).toBe(3);
     expect(parsed.outcome_distribution.feature.count).toBe(1);
     expect(parsed.outcome_distribution.configuration.count).toBe(1);
+  });
+
+  it('handleGetCostPerOutcome counts a resumed session as the share of its outcome since `since`', () => {
+    const now = Date.now();
+    const [old, today] = [now - 30 * 86_400_000, now - 3_600_000];
+    // A $10 bug fix from 30 days ago resumed for $0.10, and a fresh $8 one.
+    for (const [startTime, costByDayUsd, usd] of [
+      [old, { [localDateKey(old)]: 10, [localDateKey(today)]: 0.1 }, 10.1],
+      [today, { [localDateKey(today)]: 8 }, 8],
+    ] as const) {
+      const bugFix = { testRunCount: 1, testPassCount: 1, filesModified: ['/src/a.ts'] };
+      const times = { startTime, endTime: today + 60_000, estimatedCostUsd: usd, costByDayUsd };
+      saveAsWriter(
+        store,
+        makeSummary({ sessionId: usd === 8 ? 'fresh' : 'old', ...bugFix, ...times }),
+      );
+    }
+
+    const since = new Date(now - 7 * 86_400_000).toISOString();
+    const result = handleGetCostPerOutcome(
+      new CostPerOutcomeAnalyzer(),
+      new TaskDetector(),
+      { since },
+      store,
+    );
+
+    // $8.10 over 1 + 0.1 / 10.1 bug fixes.
+    expect(JSON.parse(result.content[0]!.text).total_tasks).toBe(1.01);
+    expect(JSON.parse(result.content[0]!.text).outcome_distribution.bug_fix).toEqual({
+      count: 1.01,
+      totalCost: 8.1,
+      avgCost: 8.0206,
+    });
   });
 
   it('handleGetCostPerOutcome filters tasks by since parameter', () => {
@@ -556,7 +671,8 @@ describe('Cross-session tool handlers', () => {
 
   it('handleGetRecommendations returns prioritized list with evidence', () => {
     // High correction rate → generates recommendations
-    store.saveSession(
+    saveAsWriter(
+      store,
       makeSummary({
         sessionId: 's1',
         userMessages: 20,
@@ -606,14 +722,16 @@ describe('Cross-session tool handlers', () => {
 
     // Create sessions with strong recommendation
     for (let i = 0; i < 20; i++) {
-      store.saveSession(
+      saveAsWriter(
+        store,
         makeSummary({
           sessionId: `sonnet-${i}`,
           model: 'sonnet',
           efficiencyScore: 0.9,
         }),
       );
-      store.saveSession(
+      saveAsWriter(
+        store,
         makeSummary({
           sessionId: `opus-${i}`,
           model: 'opus',
@@ -651,7 +769,8 @@ describe('Cross-session tool handlers', () => {
 
     // Alice with sonnet (better) and opus (worse) for comparison
     for (let i = 0; i < 20; i++) {
-      store.saveSession(
+      saveAsWriter(
+        store,
         makeSummary({
           sessionId: `alice-sonnet-${i}`,
           developer: 'alice',
@@ -661,7 +780,8 @@ describe('Cross-session tool handlers', () => {
       );
     }
     for (let i = 0; i < 20; i++) {
-      store.saveSession(
+      saveAsWriter(
+        store,
         makeSummary({
           sessionId: `alice-opus-${i}`,
           developer: 'alice',
@@ -673,7 +793,8 @@ describe('Cross-session tool handlers', () => {
 
     // Bob with only haiku (should not affect Alice's recommendation)
     for (let i = 0; i < 20; i++) {
-      store.saveSession(
+      saveAsWriter(
+        store,
         makeSummary({
           sessionId: `bob-haiku-${i}`,
           developer: 'bob',
@@ -699,14 +820,16 @@ describe('Cross-session tool handlers', () => {
   // -------------------------------------------------------------------------
 
   it('handleGetPlatformComparison returns per-platform efficiency data', () => {
-    store.saveSession(
+    saveAsWriter(
+      store,
       makeSummary({
         sessionId: 'cc-1',
         efficiencyScore: 0.8,
         platform: 'claude-code',
       } as Partial<FullSessionSummary>),
     );
-    store.saveSession(
+    saveAsWriter(
+      store,
       makeSummary({
         sessionId: 'cur-1',
         efficiencyScore: 0.6,
@@ -730,14 +853,16 @@ describe('Cross-session tool handlers', () => {
   // -------------------------------------------------------------------------
 
   it('handleGetPlatformComparison returns per-platform cost data', () => {
-    store.saveSession(
+    saveAsWriter(
+      store,
       makeSummary({
         sessionId: 'cc-cost',
         estimatedCostUsd: 1.5,
         platform: 'claude-code',
       } as Partial<FullSessionSummary>),
     );
-    store.saveSession(
+    saveAsWriter(
+      store,
       makeSummary({
         sessionId: 'ws-cost',
         estimatedCostUsd: 0.75,
@@ -758,7 +883,8 @@ describe('Cross-session tool handlers', () => {
   // -------------------------------------------------------------------------
 
   it('handleGetPlatformComparison defaults sessions without platform to claude-code', () => {
-    store.saveSession(
+    saveAsWriter(
+      store,
       makeSummary({
         sessionId: 'no-platform',
         efficiencyScore: 0.7,
@@ -778,7 +904,8 @@ describe('Cross-session tool handlers', () => {
 
   it('handleGetPlatformComparison error_rate uses weighted formula across sessions', () => {
     // Session A: 1 call, 100% tool failure rate → contributes 1 failed call
-    store.saveSession(
+    saveAsWriter(
+      store,
       makeSummary({
         sessionId: 'er-a',
         toolCallCount: 1,
@@ -787,7 +914,8 @@ describe('Cross-session tool handlers', () => {
       } as Partial<FullSessionSummary>),
     );
     // Session B: 100 calls, 10% tool failure rate → contributes 10 failed calls
-    store.saveSession(
+    saveAsWriter(
+      store,
       makeSummary({
         sessionId: 'er-b',
         toolCallCount: 100,
@@ -807,7 +935,8 @@ describe('Cross-session tool handlers', () => {
   });
 
   it('handleGetPlatformComparison error_rate returns 0 when platform has no tool calls', () => {
-    store.saveSession(
+    saveAsWriter(
+      store,
       makeSummary({
         sessionId: 'er-zero',
         toolCallCount: 0,
@@ -828,7 +957,8 @@ describe('Cross-session tool handlers', () => {
 
   it('handleGetPlatformComparison error_rate reflects tool failures, not test pass rate', () => {
     // Platform with 0 test runs but 50% tool failure — old code showed 0% error rate
-    store.saveSession(
+    saveAsWriter(
+      store,
       makeSummary({
         sessionId: 'no-tests',
         toolCallCount: 10,
@@ -850,7 +980,7 @@ describe('Cross-session tool handlers', () => {
   // -------------------------------------------------------------------------
 
   it('handleGetPlatformComparison tags each platform bucket with its visibility level', () => {
-    store.saveSession(makeSummary({ sessionId: 'vis-cc', platform: 'claude-code' }));
+    saveAsWriter(store, makeSummary({ sessionId: 'vis-cc', platform: 'claude-code' }));
 
     const result = handleGetPlatformComparison(store, {});
     const parsed = JSON.parse(result.content[0]!.text);
@@ -859,10 +989,12 @@ describe('Cross-session tool handlers', () => {
   });
 
   it('handleGetPlatformComparison omits the caveat when only one visibility level is present', () => {
-    store.saveSession(
+    saveAsWriter(
+      store,
       makeSummary({ sessionId: 'same-1', platform: 'claude-code' } as Partial<FullSessionSummary>),
     );
-    store.saveSession(
+    saveAsWriter(
+      store,
       makeSummary({ sessionId: 'same-2', platform: 'cursor' } as Partial<FullSessionSummary>),
     );
 
@@ -873,10 +1005,12 @@ describe('Cross-session tool handlers', () => {
   });
 
   it('handleGetPlatformComparison adds a caveat when compared platforms span different visibility levels', () => {
-    store.saveSession(
+    saveAsWriter(
+      store,
       makeSummary({ sessionId: 'mix-1', platform: 'claude-code' } as Partial<FullSessionSummary>),
     );
-    store.saveSession(
+    saveAsWriter(
+      store,
       makeSummary({ sessionId: 'mix-2', platform: 'zed' } as Partial<FullSessionSummary>),
     );
 
@@ -890,7 +1024,7 @@ describe('Cross-session tool handlers', () => {
   // unbounded developer / notes inputs
   it('handleGetSessionHistory truncates developer over 256 chars', () => {
     const longDev = 'a'.repeat(300);
-    store.saveSession(makeSummary({ sessionId: 'dev-long', developer: 'a'.repeat(256) }));
+    saveAsWriter(store, makeSummary({ sessionId: 'dev-long', developer: 'a'.repeat(256) }));
     // Should not throw; developer filter is truncated, returning 0 or 1 sessions
     const result = handleGetSessionHistory(store, { developer: longDev });
     expect(result.content[0]).toBeDefined();
@@ -1114,7 +1248,7 @@ describe('Cross-session tool handlers', () => {
     });
 
     it('handleGetSessionHistory with limit: 0 does not crash', () => {
-      store.saveSession(makeSummary({ sessionId: 'lim-zero' }));
+      saveAsWriter(store, makeSummary({ sessionId: 'lim-zero' }));
       const result = handleGetSessionHistory(store, { limit: 0 });
       const parsed = JSON.parse(result.content[0]!.text);
       expect(parsed.sessions).toBeInstanceOf(Array);
@@ -1365,7 +1499,7 @@ describe('Cross-session tool handlers', () => {
       const configFilePath = resolve(tmpDir, 'config.json');
       const webhookUrl = 'https://hooks.slack.com/services/T000/B000/XXXX';
       writeFileSync(configFilePath, JSON.stringify({ digestWebhookUrl: webhookUrl }), 'utf-8');
-      store.saveSession(makeSummary({ sessionId: 'digest-week', estimatedCostUsd: 1.5 }));
+      saveAsWriter(store, makeSummary({ sessionId: 'digest-week', estimatedCostUsd: 1.5 }));
       const generator = new WeeklySummaryGenerator({ storagePath: tmpDir, sessionStore: store });
 
       const fetchSpy = jest
@@ -1434,7 +1568,7 @@ describe('Cross-session tool handlers', () => {
 
   describe('handleGetPersonalInsights()', () => {
     it('delegates to PersonalCoach.generate() and returns its result verbatim', () => {
-      store.saveSession(makeSummary({ sessionId: 'insights-1', developer: 'alice' }));
+      saveAsWriter(store, makeSummary({ sessionId: 'insights-1', developer: 'alice' }));
       const generator = new WeeklySummaryGenerator({ storagePath: tmpDir, sessionStore: store });
 
       const result = handleGetPersonalInsights(generator, 'alice');
@@ -1451,6 +1585,7 @@ describe('registerCrossSessionTools()', () => {
     const { tools, handlers } = registerCrossSessionTools({});
     expect(tools).toEqual([]);
     expect(Object.keys(handlers).sort()).toEqual([
+      'nr_observe_get_agent_team_cost',
       'nr_observe_get_claudemd_impact',
       'nr_observe_get_collaboration_profile',
       'nr_observe_get_cost_per_outcome',
@@ -1538,6 +1673,7 @@ describe('registerCrossSessionTools()', () => {
       developer: 'alice',
     });
     expect(tools.map((t: { name: string }) => t.name).sort()).toEqual([
+      'nr_observe_get_agent_team_cost',
       'nr_observe_get_claudemd_impact',
       'nr_observe_get_collaboration_profile',
       'nr_observe_get_cost_per_outcome',

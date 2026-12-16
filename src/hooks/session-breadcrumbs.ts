@@ -45,13 +45,23 @@ export function isClaudeCodeHook(env: NodeJS.ProcessEnv, sessionId: unknown): bo
   return CLAUDE_CODE_ENV_SIGNALS.some((key) => env[key] !== undefined);
 }
 
-export function breadcrumbWriter(env: NodeJS.ProcessEnv, sessionId: string): string {
+/**
+ * Cursor puts `cursor_version` in every agent hook payload and `CURSOR_VERSION`
+ * in every hook's env, including the Claude Code hooks it runs from
+ * `~/.claude/settings.json`. A Claude Code hook whose session Claude Code's
+ * env names stays Claude Code's even when it inherits Cursor's env.
+ */
+export function breadcrumbWriter(
+  env: NodeJS.ProcessEnv,
+  sessionId: string,
+  cursorVersion: unknown,
+): string {
   for (const key of ENGINE_ENV_KEYS) {
     const name = canonicalPlatformName(env[key]);
     if (name === 'generic-mcp') return UNATTRIBUTED_BREADCRUMB_WRITER;
     if (name !== undefined) return name;
   }
-  return isClaudeCodeHook(env, sessionId)
-    ? CLAUDE_CODE_PLATFORM_NAME
-    : UNATTRIBUTED_BREADCRUMB_WRITER;
+  if (isClaudeCodeHook(env, sessionId)) return CLAUDE_CODE_PLATFORM_NAME;
+  if (cursorVersion !== undefined || env.CURSOR_VERSION !== undefined) return 'cursor';
+  return UNATTRIBUTED_BREADCRUMB_WRITER;
 }

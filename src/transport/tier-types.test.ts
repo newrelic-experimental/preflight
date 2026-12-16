@@ -13,7 +13,7 @@ import {
 import { resolve } from 'node:path';
 
 describe('KNOWN_EVENT_TYPES', () => {
-  it('enumerates exactly the 14 event types NrIngestManager emits', () => {
+  it('enumerates exactly the 17 event types NrIngestManager emits', () => {
     expect([...KNOWN_EVENT_TYPES].sort()).toEqual(
       [
         'AiAntiPattern',
@@ -26,6 +26,8 @@ describe('KNOWN_EVENT_TYPES', () => {
         'AiProxyRequest',
         'AiRetryAlert',
         'AiSkillRun',
+        'AiSkillRunNote',
+        'AiSkillRunSummary',
         'AiSubagentTurn',
         'AiToolCall',
         'AiTurnCost',
@@ -57,6 +59,7 @@ describe('EVENT_TYPE_SENSITIVITY', () => {
         'AiRetryAlert',
         'AiTurnCost',
         'AiSkillRun',
+        'AiSkillRunSummary',
         'AiWorkUnit',
         'AiContextSnapshot',
         'AiBudgetWarning',
@@ -67,7 +70,14 @@ describe('EVENT_TYPE_SENSITIVITY', () => {
 
   it('marks raw-detail-bearing event types personal-only (spec categorization table)', () => {
     expect([...PERSONAL_ONLY_EVENT_TYPES].sort()).toEqual(
-      ['AiToolCall', 'AiMcpToolCall', 'AiWorkflowRun', 'AiAntiPattern', 'AiAuditEvent'].sort(),
+      [
+        'AiToolCall',
+        'AiMcpToolCall',
+        'AiWorkflowRun',
+        'AiAntiPattern',
+        'AiAuditEvent',
+        'AiSkillRunNote',
+      ].sort(),
     );
   });
 
@@ -238,8 +248,123 @@ describe('validateTiers()', () => {
     expect(summarizeTiers([tier])[0]).toEqual({
       name: tier.name,
       type: 'nr',
+      region: 'us',
       primary: true,
+      metrics: true,
       eventTypes: tier.eventTypes,
+    });
+  });
+
+  describe('collectorHost', () => {
+    it('keeps a trimmed collectorHost on an nr destination and leaves it off otherwise', () => {
+      const [withHost, without] = validateTiers([
+        makeNrTier({
+          destination: { type: 'nr', licenseKey: 'lk', collectorHost: ' eu ' },
+        }),
+        makeNrTier({ name: 'team' }),
+      ]);
+      expect(withHost.destination).toEqual({ type: 'nr', licenseKey: 'lk', collectorHost: 'eu' });
+      expect(without.destination).not.toHaveProperty('collectorHost');
+    });
+
+    it.each([[''], ['  '], [5], [null]])('rejects collectorHost %p', (value) => {
+      expect(() =>
+        validateTiers([
+          makeNrTier({ destination: { type: 'nr', licenseKey: 'lk', collectorHost: value } }),
+        ]),
+      ).toThrow('collectorHost must be a non-empty string');
+    });
+
+    it('rejects collectorHost on a local tier', () => {
+      expect(() =>
+        validateTiers([
+          makeNrTier(),
+          makeLocalTier({ destination: { type: 'local', path: '/x', collectorHost: 'eu' } }),
+        ]),
+      ).toThrow("destination.type='local'");
+    });
+  });
+
+  describe('metrics', () => {
+    it('leaves a tier without metrics unflagged', () => {
+      const [tier] = validateTiers([makeNrTier()]);
+      expect(tier).not.toHaveProperty('metrics');
+    });
+
+    it('keeps metrics: true on a non-primary nr tier', () => {
+      const resolved = validateTiers([makeNrTier(), makeNrTier({ name: 'team', metrics: true })]);
+      expect(resolved[1].metrics).toBe(true);
+      expect(summarizeTiers(resolved)[1].metrics).toBe(true);
+    });
+
+    it('drops metrics: false so the resolved shape matches an unset tier', () => {
+      const [, team] = validateTiers([makeNrTier(), makeNrTier({ name: 'team', metrics: false })]);
+      expect(team).not.toHaveProperty('metrics');
+    });
+
+    it('throws when metrics is not a boolean', () => {
+      expect(() => validateTiers([makeNrTier({ metrics: 'yes' })])).toThrow(
+        /Tier "personal" metrics must be true or false/,
+      );
+    });
+
+    it('throws when a local tier sets metrics: true', () => {
+      expect(() => validateTiers([makeNrTier(), makeLocalTier({ metrics: true })])).toThrow(
+        /Tier "org" sets metrics: true on a destination.type='local' tier/,
+      );
+    });
+
+    it('accepts metrics: false on a local tier', () => {
+      expect(() => validateTiers([makeNrTier(), makeLocalTier({ metrics: false })])).not.toThrow();
+    });
+  });
+
+  describe('logs', () => {
+    it('leaves a tier without logs unflagged', () => {
+      const [tier] = validateTiers([makeNrTier()]);
+      expect(tier).not.toHaveProperty('logs');
+    });
+
+    it('keeps logs: false on the primary tier', () => {
+      const [primary] = validateTiers([makeNrTier({ logs: false })]);
+      expect(primary.logs).toBe(false);
+    });
+
+    it('drops logs: true so the resolved shape matches an unset tier', () => {
+      const [tier] = validateTiers([makeNrTier({ logs: true })]);
+      expect(tier).not.toHaveProperty('logs');
+    });
+
+    it('throws when logs is not a boolean', () => {
+      expect(() => validateTiers([makeNrTier({ logs: 'no' })])).toThrow(
+        /Tier "personal" logs must be true or false/,
+      );
+    });
+
+    it('throws when a local tier sets logs', () => {
+      expect(() => validateTiers([makeNrTier(), makeLocalTier({ logs: false })])).toThrow(
+        /Tier "org" sets logs on a destination.type='local' tier/,
+      );
+    });
+
+    it('warns about a non-default primary tier without naming audit entries when logs is false', () => {
+      validateTiers([makeNrTier({ name: 'central', logs: false })]);
+      validateTiers([makeNrTier({ name: 'central' })]);
+      const warnings = stderrSpy.mock.calls
+        .map((call: unknown[]) => JSON.stringify(call[0]))
+        .filter((line: string) => line.includes('Primary tier is not named'));
+      expect(warnings).toHaveLength(2);
+      expect(warnings[0]).not.toContain('NR Logs API audit entries');
+      expect(warnings[1]).toContain('NR Logs API audit entries');
+    });
+
+    it('keeps the audit-entries warning when only a later nr tier sets logs: false', () => {
+      validateTiers([makeNrTier({ name: 'central' }), makeNrTier({ name: 'second', logs: false })]);
+      const warnings = stderrSpy.mock.calls
+        .map((call: unknown[]) => JSON.stringify(call[0]))
+        .filter((line: string) => line.includes('Primary tier is not named'));
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain('NR Logs API audit entries');
     });
   });
 
@@ -414,16 +539,80 @@ describe('summarizeTiers', () => {
         type: 'local',
         path: '/data/org',
         primary: false,
+        metrics: false,
         eventTypes: ['AiCodingTask'],
       },
-      { name: 'personal', type: 'nr', accountId: '111', primary: true, eventTypes: ['*'] },
-      { name: 'team', type: 'nr', accountId: '222', primary: false, eventTypes: ['AiToolCall'] },
+      {
+        name: 'personal',
+        type: 'nr',
+        accountId: '111',
+        region: 'us',
+        primary: true,
+        metrics: true,
+        eventTypes: ['*'],
+      },
+      {
+        name: 'team',
+        type: 'nr',
+        accountId: '222',
+        region: 'us',
+        primary: false,
+        metrics: false,
+        eventTypes: ['AiToolCall'],
+      },
     ]);
     expect(primaryTierName(tiers)).toBe('personal');
   });
 
   it('never includes a license key', () => {
     expect(JSON.stringify(summarizeTiers(tiers))).not.toContain('SECRET');
+  });
+
+  it('reports metrics for the primary tier and for a non-primary nr tier that opted in', () => {
+    const summary = summarizeTiers([...tiers.slice(0, 2), { ...tiers[2], metrics: true as const }]);
+    expect(summary.map((t) => [t.name, t.metrics])).toEqual([
+      ['org', false],
+      ['personal', true],
+      ['team', true],
+    ]);
+  });
+
+  it('reports each nr tier region: its own host, else the top-level host, else the key prefix', () => {
+    const summary = summarizeTiers(
+      [
+        {
+          ...tiers[1],
+          destination: { type: 'nr' as const, licenseKey: 'SECRET-KEY', collectorHost: 'eu' },
+        },
+        tiers[2],
+        {
+          ...tiers[2],
+          name: 'prefixed',
+          destination: { type: 'nr' as const, licenseKey: 'eu01xx' },
+        },
+        {
+          ...tiers[2],
+          name: 'literal',
+          destination: {
+            type: 'nr' as const,
+            licenseKey: 'SECRET-KEY-2',
+            collectorHost: 'collector.example.com',
+          },
+        },
+      ],
+      'staging',
+    );
+    expect(summary.map((t) => [t.name, t.region])).toEqual([
+      ['personal', 'eu'],
+      ['team', 'staging'],
+      ['prefixed', 'staging'],
+      ['literal', 'collector.example.com'],
+    ]);
+    expect(
+      summarizeTiers([{ ...tiers[2], destination: { type: 'nr', licenseKey: 'eu01xx' } }])[0]
+        .region,
+    ).toBe('eu');
+    expect(summarizeTiers([tiers[0]])[0]).not.toHaveProperty('region');
   });
 
   it('has no primary when there are no nr tiers', () => {

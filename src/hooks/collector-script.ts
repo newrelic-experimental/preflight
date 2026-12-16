@@ -26,6 +26,7 @@ import { UNATTRIBUTED_BREADCRUMB_WRITER } from '../platforms/types.js';
 import {
   claimReport,
   hookSelfReportLine,
+  isMcpErrorResult,
   releaseReport,
   SESSION_ID_RE,
   type HookReportCall,
@@ -620,10 +621,11 @@ interface HookInput {
   // Cursor (https://cursor.com/docs/agent/hooks) sends a different field
   // vocabulary per hook type instead of the uniform tool_name/tool_input
   // Claude Code and Kiro use. conversation_id is Cursor's closest analog to
-  // session_id — Cursor never sends session_id. command/file_path/content/
-  // edits are confirmed via a real JSON example from Cursor's own team:
-  // https://blog.gitbutler.com/cursor-hooks-deep-dive
+  // session_id, which Cursor sends only on sessionStart and sessionEnd.
+  // command/file_path/content/edits are confirmed via a real JSON example from
+  // Cursor's own team: https://blog.gitbutler.com/cursor-hooks-deep-dive
   conversation_id?: string;
+  cursor_version?: string;
   command?: string;
   file_path?: string;
   content?: string;
@@ -684,6 +686,15 @@ function mcpPrInputMeta(
 }
 
 /**
+ * Copilot CLI sends the file of its `Read`, `Write` and `Edit` calls as `path`
+ * where Claude Code sends `file_path`. Only those tools read it: `Glob` and
+ * `Grep` send `path` too, as a search root, and that is not a file.
+ */
+function fileKeyFallback(meta: Record<string, unknown>, obj: Record<string, unknown>): void {
+  if (meta.file_path === undefined && typeof obj.path === 'string') meta.file_path = obj.path;
+}
+
+/**
  * Extract only the metadata fields from tool_input that the tool-specific
  * parsers need. Full content strings are replaced with their lengths to
  * avoid writing sensitive data to the JSONL buffer on disk.
@@ -704,16 +715,23 @@ function extractInputMeta(toolName: string, input: unknown): Record<string, unkn
 
   switch (toolName) {
     case 'Read':
+    case 'view': // Copilot CLI repository-level hooks send the raw name
+      fileKeyFallback(meta, obj);
       if (typeof obj.offset === 'number') meta.offset = obj.offset;
       if (typeof obj.limit === 'number') meta.limit = obj.limit;
       break;
     case 'Write':
-    case 'create_file': // VS Code Copilot — same `content` field shape
-      if (typeof obj.content === 'string') {
-        meta.contentLength = obj.content.length;
-        meta.lineCount = obj.content.length > 0 ? countLines(obj.content) : 0;
+    case 'create_file':
+    case 'create': {
+      // VS Code Copilot — same `content` field shape. Copilot CLI sends `file_text`.
+      fileKeyFallback(meta, obj);
+      const content = typeof obj.content === 'string' ? obj.content : obj.file_text;
+      if (typeof content === 'string') {
+        meta.contentLength = content.length;
+        meta.lineCount = content.length > 0 ? countLines(content) : 0;
       }
       break;
+    }
     // VS Code Copilot's find-and-replace edit tools. Field names are camelCase
     // (oldString/newString) per the hooks FAQ; tool names from toolNames.ts in
     // microsoft/vscode (extensions/copilot/src/extension/tools/common/).
@@ -740,17 +758,23 @@ function extractInputMeta(toolName: string, input: unknown): Record<string, unkn
       if (typeof obj.isBackground === 'boolean') meta.run_in_background = obj.isBackground;
       break;
     case 'Edit':
-      if (typeof obj.old_string === 'string') {
-        meta.oldStringLength = obj.old_string.length;
-        meta.oldLineCount = obj.old_string.length > 0 ? countLines(obj.old_string) : 0;
+    case 'edit': {
+      // Copilot CLI names the strings `old_str`/`new_str`.
+      fileKeyFallback(meta, obj);
+      const oldString = typeof obj.old_string === 'string' ? obj.old_string : obj.old_str;
+      const newString = typeof obj.new_string === 'string' ? obj.new_string : obj.new_str;
+      if (typeof oldString === 'string') {
+        meta.oldStringLength = oldString.length;
+        meta.oldLineCount = oldString.length > 0 ? countLines(oldString) : 0;
       }
-      if (typeof obj.new_string === 'string') {
-        meta.newStringLength = obj.new_string.length;
-        meta.newLineCount = obj.new_string.length > 0 ? countLines(obj.new_string) : 0;
-        meta.isDelete = obj.new_string.length === 0;
+      if (typeof newString === 'string') {
+        meta.newStringLength = newString.length;
+        meta.newLineCount = newString.length > 0 ? countLines(newString) : 0;
+        meta.isDelete = newString.length === 0;
       }
       if (typeof obj.replace_all === 'boolean') meta.replace_all = obj.replace_all;
       break;
+    }
     // Amazon Kiro. Tool names and tool_input field names captured from a live
     // Kiro install (42.08, macOS) — `read_file` sends {path, offset, limit} and
     // `str_replace` sends {path, oldStr, newStr, replace_all}. Two deltas from
@@ -790,8 +814,16 @@ function extractInputMeta(toolName: string, input: unknown): Record<string, unkn
     // auto-enabled without Git Bash (code.claude.com/docs/en/tools-reference,
     // /setup, /env-vars) — same command/description/timeout/run_in_background
     // input shape as Bash.
+    //
+    // Kiro's shell tools send the same `command` string: `execute_bash` on
+    // engine v3 and `shell` on engine v2 (recorded in test/fixtures/platforms/
+    // kiro-cli and kiro-cli-v2). Only `command` is read; the background-run
+    // field is named differently across Kiro versions, so it is not depended on.
     case 'Bash':
+    case 'bash': // Copilot CLI repository-level hooks send the raw name
     case 'PowerShell':
+    case 'execute_bash':
+    case 'shell':
       if (typeof obj.command === 'string') Object.assign(meta, bashCommandInput(obj.command));
       if (typeof obj.description === 'string') meta.description = redact(obj.description);
       if (typeof obj.timeout === 'number') meta.timeout = obj.timeout;
@@ -804,10 +836,12 @@ function extractInputMeta(toolName: string, input: unknown): Record<string, unkn
       if (typeof obj.output_mode === 'string') meta.output_mode = obj.output_mode;
       break;
     case 'Glob':
+    case 'glob': // Copilot CLI repository-level hooks
       if (typeof obj.pattern === 'string') meta.pattern = obj.pattern;
       if (typeof obj.path === 'string') meta.path = obj.path;
       break;
     case 'Agent':
+    case 'task': // Copilot CLI repository-level hooks
       if (typeof obj.description === 'string') meta.description = obj.description;
       if (typeof obj.subagent_type === 'string') meta.subagent_type = obj.subagent_type;
       if (typeof obj.prompt === 'string') meta.promptLength = obj.prompt.length;
@@ -817,6 +851,21 @@ function extractInputMeta(toolName: string, input: unknown): Record<string, unkn
       if (typeof obj.team_name === 'string') meta.team_name = obj.team_name;
       if (typeof obj.isolation === 'string') meta.isolation = obj.isolation;
       if (typeof obj.model === 'string') meta.model = obj.model;
+      break;
+    // Kiro's subagent tools, recorded from live hook payloads. Neither sends a
+    // `description`; the short statement of what the call is for stands in
+    // (`explanation` on the V3 engine, `__tool_use_purpose` on V2). The prompt
+    // or task text is not kept in the metadata, only its length. With content
+    // recording on, the whole tool_input is stored as inputContent regardless.
+    case 'invoke_sub_agent':
+      if (typeof obj.explanation === 'string') meta.description = redact(obj.explanation);
+      if (typeof obj.prompt === 'string') meta.promptLength = obj.prompt.length;
+      if (typeof obj.name === 'string') meta.name = obj.name;
+      break;
+    case 'subagent':
+      if (typeof obj.__tool_use_purpose === 'string')
+        meta.description = redact(obj.__tool_use_purpose);
+      if (typeof obj.task === 'string') meta.promptLength = obj.task.length;
       break;
     case 'AskUserQuestion':
       if (Array.isArray(obj.questions)) meta.questions = new Array(obj.questions.length);
@@ -833,6 +882,14 @@ function extractInputMeta(toolName: string, input: unknown): Record<string, unkn
       // Capped because it becomes a per-skill map key and an NR facet downstream.
       if (typeof obj.skill === 'string') meta.skill = obj.skill.slice(0, 128);
       if (typeof obj.args === 'string') meta.argsLength = obj.args.length;
+      break;
+    // Kiro CLI 3.10.2 (V3 engine) loads a skill, and an auto-included steering
+    // file, through `disclose_context` with `tool_input: {"name": "<name>"}`
+    // (hook payloads captured live; https://kiro.dev/docs/skills/). The name
+    // alone cannot tell the two apart, so it is kept as `skill` here and only
+    // becomes a skill name when the response confirms a skill load.
+    case 'disclose_context':
+      if (typeof obj.name === 'string') meta.skill = obj.name.slice(0, 128);
       break;
   }
 
@@ -875,6 +932,46 @@ function findCreatedPr(
   return prs.size === 1 ? [...prs.values()][0] : undefined;
 }
 
+// Copilot CLI ends a finished shell command's result text with
+// `<shellId: N completed with exit code M>` (recorded on 1.0.125 for exit codes
+// 0, 3 and 137, under both hooks files). A command still running at its wait
+// limit, and a background start, print other lines with no exit code, so they
+// match nothing here and record none.
+const COPILOT_SHELL_EXIT_RE = /<shellId: [^\s>]+ completed with exit code (\d{1,3})>\s*$/;
+
+const QUOTED_SPAN_RE = /"(?:[^"\\]|\\.)*"|'[^']*'/g;
+
+// Programs whose exit 1 means "no match", "differs" or "false" rather than an
+// error. Claude Code records that exit as an ordinary result, not a failure.
+const EXIT_ONE_IS_ANSWER = new Set(['grep', 'egrep', 'fgrep', 'rg', 'diff', 'test', '[']);
+
+/** Whether an exit code is a failure for the shell command that returned it. A
+ *  pipeline or `&&`/`;` list exits with its last command, so that one decides;
+ *  a command that cannot be read this way counts as a failure. */
+function isShellFailure(exitCode: number, command: unknown): boolean {
+  if (exitCode === 0) return false;
+  if (exitCode !== 1 || typeof command !== 'string') return true;
+  // Quoted text is blanked first, so a `|`, `;` or `&&` inside a search pattern is not a separator.
+  const unquoted = command.replace(QUOTED_SPAN_RE, '""');
+  const last = unquoted.split(/&&|\|\||;|\||\n/).pop() ?? '';
+  const words = last.trim().split(/\s+/);
+  while (words.length > 1 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0])) words.shift();
+  const program = (words[0] ?? '').split('/').pop() ?? '';
+  return !EXIT_ONE_IS_ANSWER.has(program);
+}
+
+/** The exit code Copilot CLI states in a shell result's text, or undefined. */
+function copilotShellExitCode(toolName: string, response: unknown): number | undefined {
+  if (toolName !== 'Bash' && toolName !== 'bash') return undefined;
+  if (response === null || typeof response !== 'object' || Array.isArray(response))
+    return undefined;
+  const obj = response as Record<string, unknown>;
+  const text = obj.text_result_for_llm ?? obj.textResultForLlm;
+  if (typeof text !== 'string') return undefined;
+  const match = COPILOT_SHELL_EXIT_RE.exec(text);
+  return match === null ? undefined : Number(match[1]);
+}
+
 /**
  * Extract only the metadata fields from tool_response that the tool-specific
  * parsers need.
@@ -884,6 +981,12 @@ function extractOutputMeta(
   output: unknown,
   input?: unknown,
 ): Record<string, unknown> | undefined {
+  // Kiro answers a skill load with a plain string that begins `Skill
+  // directory: <path>`; a steering load's string has no such line. Only that
+  // yes/no leaves here, never the text, which is the skill's body.
+  if (toolName === 'disclose_context' && typeof output === 'string') {
+    return output.startsWith('Skill directory: ') ? { skillLoaded: true } : undefined;
+  }
   if (output === null || output === undefined || typeof output !== 'object') return undefined;
   const obj = output as Record<string, unknown>;
 
@@ -968,6 +1071,41 @@ function getWindsurfToolInfo(data: HookInput): Record<string, unknown> {
 
 let stderrSinkInstalled = false;
 
+/**
+ * GitHub Copilot CLI sends a different payload from a hooks file in the
+ * repository (`.github/hooks/`) than from one in `~/.copilot/hooks/`: camelCase
+ * fields and no event name. Rewrites it onto the fields the shared pipeline
+ * reads and returns the event it infers from which fields are present. Returns
+ * `data` unchanged when the payload names its event or is not this shape.
+ * Session events carry no tool field, so they are read only when the engine
+ * stamp is `copilot`.
+ */
+function normalizeCopilotCliPayload(data: HookInput, isCopilotEngine: boolean): HookInput {
+  if (data.hook_event_name !== undefined || data.agent_action_name !== undefined) return data;
+  const raw = data as Record<string, unknown>;
+  const hasTool = typeof raw.toolName === 'string';
+  if (!hasTool && !(isCopilotEngine && typeof raw.sessionId === 'string')) return data;
+  let hook: string | undefined;
+  if (hasTool) {
+    hook =
+      'error' in raw ? 'PostToolUseFailure' : 'toolResult' in raw ? 'PostToolUse' : 'PreToolUse';
+  } else if ('prompt' in raw) hook = 'UserPromptSubmit';
+  else if ('source' in raw) hook = 'SessionStart';
+  else if ('reason' in raw) hook = 'SessionEnd';
+  if (hook === undefined) return data;
+  return {
+    ...data,
+    hook_event_name: hook,
+    session_id: raw.sessionId as string,
+    ...(hasTool && {
+      tool_name: raw.toolName as string,
+      tool_input: raw.toolArgs,
+      tool_result: raw.toolResult,
+      tool_use_id: raw.toolCallId as string | undefined,
+    }),
+  };
+}
+
 // Cursor fires no pre for these, so their post has no minted id to take.
 const POST_ONLY_EVENTS: ReadonlySet<string> = new Set(['beforereadfile', 'afterfileedit']);
 
@@ -984,11 +1122,14 @@ function processHook(raw: string, cliEvent?: string): void {
   } catch {
     return; // Malformed JSON — skip silently
   }
+  data = normalizeCopilotCliPayload(
+    data,
+    ENGINE_ENV_KEYS.some((key) => canonicalPlatformName(process.env[key]) === 'copilot'),
+  );
 
-  // Cursor (https://cursor.com/docs/agent/hooks) never sends session_id —
-  // conversation_id is its closest analog (one per chat, like a Claude Code
-  // session). Claude Code and Kiro always send session_id, so this only
-  // takes effect for Cursor events.
+  // Cursor (https://cursor.com/docs/agent/hooks) sends session_id only on
+  // sessionStart and sessionEnd, equal to conversation_id, its closest analog
+  // (one per chat, like a Claude Code session).
   // Windsurf (https://docs.windsurf.com/de/windsurf/cascade/hooks) never sends
   // session_id either — trajectory_id is its closest analog, the same role
   // conversation_id plays for Cursor.
@@ -1007,7 +1148,7 @@ function processHook(raw: string, cliEvent?: string): void {
   // ancestry-based session-resolution model, so extending this to
   // conversation_id would be a guess, not a fix.
   if (typeof data.session_id === 'string' && data.session_id.length > 0) {
-    const writer = breadcrumbWriter(process.env, data.session_id);
+    const writer = breadcrumbWriter(process.env, data.session_id, data.cursor_version);
     const storageDir = process.env.NEW_RELIC_AI_MCP_STORAGE_PATH ?? DEFAULT_STORAGE_DIR;
     if (writer === UNATTRIBUTED_BREADCRUMB_WRITER) {
       const unknownNames = ENGINE_ENV_KEYS.filter(
@@ -1144,12 +1285,26 @@ function processHook(raw: string, cliEvent?: string): void {
           : responseObj.result_type !== undefined
             ? responseObj.result_type !== 'failure'
             : undefined;
+    // Copilot reports a finished shell command as a successful result and
+    // states the exit code only in its text. Claude Code records a non-zero
+    // exit as a failure (`PostToolUseFailure`, `Exit code N`), except exit 1
+    // from grep, diff, test and the like, so the same rule applies here.
+    const copilotExitCode = copilotShellExitCode(toolName, toolResponse);
     event = {
       mode: 'post' as const,
       tool: toolName,
       timestamp,
       outputSize: sizeOf(toolResponse),
-      success: typeof responseSuccess === 'boolean' ? responseSuccess : true,
+      success:
+        copilotExitCode !== undefined &&
+        isShellFailure(
+          copilotExitCode,
+          (data.tool_input as { command?: unknown } | undefined)?.command,
+        )
+          ? false
+          : typeof responseSuccess === 'boolean'
+            ? responseSuccess
+            : true,
     };
 
     if (
@@ -1166,7 +1321,12 @@ function processHook(raw: string, cliEvent?: string): void {
 
     // Store only the metadata fields needed for tool-specific parsing
     const outputMeta = extractOutputMeta(toolName, toolResponse, data.tool_input);
-    if (outputMeta !== undefined) event.toolOutput = outputMeta;
+    if (outputMeta !== undefined || copilotExitCode !== undefined) {
+      event.toolOutput = {
+        ...outputMeta,
+        ...(copilotExitCode !== undefined && { exitCode: copilotExitCode }),
+      };
+    }
 
     if (recordContent && toolResponse !== undefined) {
       event.outputContent = recordedContent(toolResponse, maxContentLen);
@@ -1294,15 +1454,14 @@ function processHook(raw: string, cliEvent?: string): void {
       inputHash: hashInput(data.tool_input),
     };
   } else if (eventName === 'aftermcpexecution') {
-    // Same identity tool-name treatment and success-by-default convention as
-    // aftershellexecution above — no source confirms this event's exact
-    // success/output fields.
+    // result_json is the "JSON string of the tool response"
+    // (https://cursor.com/docs/agent/hooks), an MCP tool result that carries isError.
     const mcpTool = data.tool_name ?? 'unknown';
     event = {
       mode: 'post' as const,
       tool: mcpTool,
       timestamp,
-      success: true,
+      success: !isMcpErrorResult(data.result_json),
       outputSize: sizeOf(data.result_json),
     };
     // afterMCPExecution names the server from mcp.json (https://cursor.com/docs/agent/hooks).
@@ -1431,11 +1590,14 @@ function processHook(raw: string, cliEvent?: string): void {
   } else if (eventName === 'post_mcp_tool_use') {
     const toolInfo = getWindsurfToolInfo(data);
     const mcpTool = typeof toolInfo.mcp_tool_name === 'string' ? toolInfo.mcp_tool_name : 'unknown';
+    // Windsurf's docs leave mcp_result's shape open
+    // (https://docs.windsurf.com/de/windsurf/cascade/hooks), so only an MCP
+    // tool result with isError reads as a failure.
     event = {
       mode: 'post' as const,
       tool: mcpTool,
       timestamp,
-      success: true,
+      success: !isMcpErrorResult(toolInfo.mcp_result),
       outputSize: sizeOf(toolInfo.mcp_result),
     };
     // tool_info.mcp_server_name names the server (https://docs.windsurf.com/de/windsurf/cascade/hooks).
@@ -1643,7 +1805,10 @@ function processHook(raw: string, cliEvent?: string): void {
       const id =
         event.mode === 'pre'
           ? mintToolUseId(bufferPath, String(event.tool), timestamp)
-          : takeMintedToolUseId(bufferPath, String(event.tool), timestamp);
+          : takeMintedToolUseId(bufferPath, String(event.tool), timestamp, {
+              failure: eventName === 'posttoolusefailure',
+              input: data.tool_input,
+            });
       if (id !== undefined) event.toolUseId = id;
     }
 

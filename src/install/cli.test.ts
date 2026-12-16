@@ -95,6 +95,16 @@ jest.mock('./target-user.js', () => ({
   runInstallAsUser: jest.fn(() => 0),
 }));
 
+jest.mock('./claude-user-mcp.js', () => ({
+  serverSpecFromMcpConfig: jest.fn(() => null),
+  registerClaudeUserMcp: jest.fn(() => ({ status: 'cli-not-found' })),
+  removeClaudeUserMcp: jest.fn(() => 'not-registered'),
+  MANUAL_REMOVE_COMMAND: 'claude mcp remove --scope user newrelic-preflight',
+  manualRegisterCommand: jest.fn(
+    () => 'claude mcp add --scope user newrelic-preflight -- /usr/local/bin/preflight --stdio',
+  ),
+}));
+
 import { LocalStore } from '../storage/index.js';
 import * as scheduleMod from './schedule.js';
 import * as platformMod from './platform.js';
@@ -104,6 +114,7 @@ import * as copilotInstallHelperMod from './copilot-install-helper.js';
 import * as configMod from '../config.js';
 import * as setupWizardMod from './setup-wizard.js';
 import * as targetUserMod from './target-user.js';
+import * as claudeUserMcpMod from './claude-user-mcp.js';
 import * as pricingInitMod from '../metrics/pricing-init.js';
 
 const mockedRunDiagnostics = diagnostics.runDiagnostics as jest.MockedFunction<
@@ -145,6 +156,11 @@ const mockedHelper = installHelperMod as unknown as {
   detectSettingsPath: jest.Mock;
   detectMcpConfigPath: jest.Mock;
   generateNrConfig: jest.Mock;
+};
+const mockedClaudeUserMcp = claudeUserMcpMod as unknown as {
+  serverSpecFromMcpConfig: jest.Mock;
+  registerClaudeUserMcp: jest.Mock;
+  removeClaudeUserMcp: jest.Mock;
 };
 const mockedTargetUser = targetUserMod as unknown as {
   lookupUser: jest.Mock;
@@ -613,6 +629,187 @@ describe('platform resolution via install', () => {
   });
 });
 
+describe('user-scope MCP registration', () => {
+  const SPEC = { command: '/usr/local/bin/preflight', args: ['--stdio'] };
+  let stdoutSpy: ReturnType<typeof jest.spyOn>;
+  let exitSpy: ReturnType<typeof jest.spyOn>;
+
+  const output = (): string => stdoutSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('');
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    stdoutSpy = jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    exitSpy = jest
+      .spyOn(process, 'exit')
+      .mockImplementation((code?: string | number | null | undefined) => {
+        throw new Error(`process.exit(${String(code)})`);
+      });
+    Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
+    mockedPlatform.isWsl.mockReturnValue(false);
+    mockedSchedule.resolveBinaryPath.mockReturnValue('/usr/local/bin/preflight');
+    mockedHelper.detectSettingsPath.mockReturnValue(`${homedir()}/.claude/settings.json`);
+    mockedHelper.detectMcpConfigPath.mockReturnValue(`${homedir()}/.mcp.json`);
+    mockedClaudeUserMcp.serverSpecFromMcpConfig.mockReturnValue(SPEC);
+    mockedClaudeUserMcp.registerClaudeUserMcp.mockReturnValue({
+      status: 'registered',
+      cliPath: '/usr/local/bin/claude',
+    });
+    mockedClaudeUserMcp.removeClaudeUserMcp.mockReturnValue('not-registered');
+  });
+
+  afterEach(() => {
+    stdoutSpy.mockRestore();
+    exitSpy.mockRestore();
+    Object.defineProperty(process.stdin, 'isTTY', { value: undefined, configurable: true });
+    process.exitCode = undefined;
+  });
+
+  it('registers the server at user scope on a user-scope install', async () => {
+    await runInstallCli(['install']);
+    expect(mockedClaudeUserMcp.registerClaudeUserMcp).toHaveBeenCalledWith(SPEC);
+    expect(output()).toContain('MCP server registered at user scope');
+  });
+
+  it('reads the server spec from the merged MCP config it just wrote', async () => {
+    const merged = {
+      mcpServers: {
+        'newrelic-preflight': { command: '/usr/local/bin/preflight', args: ['--stdio'] },
+      },
+    };
+    mockedHelper.mergeMcpConfig.mockReturnValueOnce(merged);
+    await runInstallCli(['install']);
+    expect(mockedClaudeUserMcp.serverSpecFromMcpConfig).toHaveBeenCalledWith(merged);
+  });
+
+  it('does not register for a project-scope install', async () => {
+    await runInstallCli(['install', '--project']);
+    expect(mockedClaudeUserMcp.registerClaudeUserMcp).not.toHaveBeenCalled();
+  });
+
+  it('does not register when configuring the Windows app from WSL', async () => {
+    mockedPlatform.isWsl.mockReturnValue(true);
+    mockedPlatform.resolveWindowsHome.mockReturnValue('/mnt/c/Users/test');
+    await runInstallCli(['install', '--windows-cc']);
+    expect(mockedClaudeUserMcp.registerClaudeUserMcp).not.toHaveBeenCalled();
+  });
+
+  it('registers for Linux Claude Code inside WSL', async () => {
+    mockedPlatform.isWsl.mockReturnValue(true);
+    await runInstallCli(['install', '--linux-cc']);
+    expect(mockedClaudeUserMcp.registerClaudeUserMcp).toHaveBeenCalledWith(SPEC);
+  });
+
+  it('warns instead of registering when the merged config has no readable Preflight entry', async () => {
+    mockedClaudeUserMcp.serverSpecFromMcpConfig.mockReturnValue(null);
+    await runInstallCli(['install']);
+    expect(mockedClaudeUserMcp.registerClaudeUserMcp).not.toHaveBeenCalled();
+    expect(output()).toContain('Could not read the MCP server entry');
+  });
+
+  it('warns with the manual command when the Claude Code CLI is not found, and still succeeds', async () => {
+    mockedClaudeUserMcp.registerClaudeUserMcp.mockReturnValue({ status: 'cli-not-found' });
+    await runInstallCli(['install']);
+    expect(output()).toContain('Claude Code CLI (`claude`) was not found');
+    expect(output()).toContain(
+      'claude mcp add --scope user newrelic-preflight -- /usr/local/bin/preflight --stdio',
+    );
+    expect(output()).not.toContain('MCP server registered at user scope');
+  });
+
+  it('says the previous entry is gone when replacing it failed after the remove', async () => {
+    mockedClaudeUserMcp.registerClaudeUserMcp.mockReturnValue({
+      status: 'failed',
+      cliPath: '/usr/local/bin/claude',
+      reason: 'spawnSync claude ETIMEDOUT',
+      removedExisting: true,
+    });
+    await runInstallCli(['install']);
+    expect(output()).toContain('The previous user-scope entry was removed');
+    expect(output()).toContain('claude mcp add --scope user newrelic-preflight');
+  });
+
+  it('warns with the reason and the manual command when the CLI call fails', async () => {
+    mockedClaudeUserMcp.registerClaudeUserMcp.mockReturnValue({
+      status: 'failed',
+      cliPath: '/usr/local/bin/claude',
+      reason: 'claude exited 1',
+      removedExisting: false,
+    });
+    await runInstallCli(['install']);
+    expect(output()).toContain('Could not register the MCP server at user scope: claude exited 1');
+    expect(output()).toContain('To register it by hand, run:');
+    expect(output()).not.toContain('Once Claude Code is installed');
+    expect(output()).toContain('claude mcp add --scope user newrelic-preflight');
+  });
+
+  describe('uninstall', () => {
+    beforeEach(() => {
+      // Give the confirmation block something to remove so the uninstall runs.
+      mockedSchedule.getScheduleStatus.mockReturnValue({ installed: true, readable: true });
+      mockedSchedule.removeSchedule.mockReturnValue(true);
+    });
+
+    afterEach(() => {
+      mockedSchedule.getScheduleStatus.mockReturnValue({ installed: false, readable: false });
+      mockedSchedule.removeSchedule.mockReturnValue(false);
+    });
+
+    it('removes the user-scope registration and says so', async () => {
+      mockedClaudeUserMcp.removeClaudeUserMcp.mockReturnValue('removed');
+      await runInstallCli(['uninstall', '--yes']);
+      expect(mockedClaudeUserMcp.removeClaudeUserMcp).toHaveBeenCalled();
+      expect(output()).toContain('Removed the user-scope MCP server registration');
+    });
+
+    it('points at the manual command when the CLI is not found and Preflight was installed', async () => {
+      mockedClaudeUserMcp.removeClaudeUserMcp.mockReturnValue('cli-not-found');
+      const mockedFs = fsMod as unknown as { existsSync: jest.Mock };
+      mockedFs.existsSync.mockImplementation((p: unknown) => String(p).endsWith('.mcp.json'));
+      try {
+        await runInstallCli(['uninstall', '--yes']);
+      } finally {
+        mockedFs.existsSync.mockImplementation(() => false);
+      }
+      expect(output()).toContain('registration was not checked');
+      expect(output()).toContain('claude mcp remove --scope user newrelic-preflight');
+    });
+
+    it('stays silent when there was no user-scope registration', async () => {
+      await runInstallCli(['uninstall', '--yes']);
+      expect(mockedClaudeUserMcp.removeClaudeUserMcp).toHaveBeenCalled();
+      expect(output()).not.toContain('user-scope MCP server registration');
+    });
+
+    it('leaves the user-scope registration alone for a project-scope uninstall', async () => {
+      await runInstallCli(['uninstall', '--project', '--yes']);
+      expect(mockedClaudeUserMcp.removeClaudeUserMcp).not.toHaveBeenCalled();
+    });
+
+    it('leaves the user-scope registration alone for a Windows-app uninstall from WSL', async () => {
+      mockedPlatform.isWsl.mockReturnValue(true);
+      mockedPlatform.resolveWindowsHome.mockReturnValue('/mnt/c/Users/test');
+      await runInstallCli(['uninstall', '--windows-cc', '--yes']);
+      expect(mockedClaudeUserMcp.removeClaudeUserMcp).not.toHaveBeenCalled();
+    });
+
+    it('lists the user-scope removal in the confirmation summary when an MCP config exists', async () => {
+      const mockedFs = fsMod as unknown as { existsSync: jest.Mock };
+      mockedFs.existsSync.mockImplementation((p: unknown) => String(p).endsWith('.mcp.json'));
+      try {
+        await runInstallCli(['uninstall', '--yes']);
+      } finally {
+        mockedFs.existsSync.mockImplementation(() => false);
+      }
+      expect(output()).toContain('Remove the user-scope MCP server registration');
+    });
+
+    it('does not list the user-scope removal when there is no MCP config', async () => {
+      await runInstallCli(['uninstall', '--yes']);
+      expect(output()).not.toContain('Remove the user-scope MCP server registration');
+    });
+  });
+});
+
 describe('platform resolution via uninstall', () => {
   let stdoutSpy: ReturnType<typeof jest.spyOn>;
   let exitSpy: ReturnType<typeof jest.spyOn>;
@@ -824,6 +1021,175 @@ describe('platform transition matrix', () => {
 
     const written = findConfigWrite(mFs);
     expect(written?.platformTarget).toBe('wsl-linux-cc');
+  });
+
+  describe('--tier-file', () => {
+    const tier = {
+      name: 'nr-it',
+      destination: { type: 'nr', licenseKeyCommand: ['/usr/local/libexec/nr-preflight-key'] },
+      eventTypes: ['*'],
+    };
+
+    function serveFiles(config: Record<string, unknown>, tierJson: string): void {
+      mFs.readFileSync.mockImplementation((path: unknown) =>
+        String(path).endsWith('tier.json') ? tierJson : JSON.stringify(config),
+      );
+    }
+
+    it('adds the tier and keeps the existing key as a default tier', async () => {
+      serveFiles({ licenseKey: 'own-key', accountId: '999', mode: 'cloud' }, JSON.stringify(tier));
+
+      await runInstallCli(['install', '--tier-file', '/tmp/tier.json']);
+
+      const written = findConfigWrite(mFs);
+      expect((written?.tiers as Array<{ name: string }>).map((t) => t.name)).toEqual([
+        'default',
+        'nr-it',
+      ]);
+      expect(written?.licenseKey).toBe('own-key');
+    });
+
+    it('puts the tier first with --tier-position first', async () => {
+      serveFiles({ licenseKey: 'own-key', mode: 'both' }, JSON.stringify(tier));
+
+      await runInstallCli(['install', '--tier-file', '/tmp/tier.json', '--tier-position', 'first']);
+
+      const names = (findConfigWrite(mFs)?.tiers as Array<{ name: string }>).map((t) => t.name);
+      expect(names).toEqual(['nr-it', 'default']);
+    });
+
+    it.each([
+      ['no config', {}],
+      ['a local-mode config', { mode: 'local' }],
+      ['a cloud config with no key', { mode: 'cloud' }],
+    ])('refuses a tier that would become primary on %s', async (_label, config) => {
+      serveFiles(config, JSON.stringify(tier));
+      const stderrSpy = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
+
+      await expect(runInstallCli(['install', '--tier-file', '/tmp/tier.json'])).rejects.toThrow(
+        'would become the primary tier',
+      );
+
+      const stderr = stderrSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('');
+      stderrSpy.mockRestore();
+      expect(stderr).toContain('receives the audit log');
+      expect(stderr).toContain('--tier-position first');
+      expect(mFs.writeFileSync).not.toHaveBeenCalled();
+    });
+
+    it('says the existing tiers have no nr tier when only a local tier sits beside a top-level key', async () => {
+      serveFiles(
+        {
+          mode: 'both',
+          licenseKey: 'own-key',
+          tiers: [
+            { name: 'dir', destination: { type: 'local', path: '/tmp/x' }, eventTypes: ['*'] },
+          ],
+        },
+        JSON.stringify(tier),
+      );
+      const stderrSpy = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
+
+      await expect(runInstallCli(['install', '--tier-file', '/tmp/tier.json'])).rejects.toThrow(
+        'would become the primary tier',
+      );
+
+      const stderr = stderrSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('');
+      stderrSpy.mockRestore();
+      expect(stderr).toContain('its tiers have no New Relic tier');
+      expect(stderr).not.toContain('no New Relic account of its own');
+      expect(stderr).not.toContain('--license-key');
+      expect(stderr).toContain('--tier-position first');
+      expect(mFs.writeFileSync).not.toHaveBeenCalled();
+    });
+
+    it('makes the tier primary on a config with no key when asked with --tier-position first', async () => {
+      serveFiles({}, JSON.stringify(tier));
+
+      await runInstallCli(['install', '--tier-file', '/tmp/tier.json', '--tier-position', 'first']);
+
+      const written = findConfigWrite(mFs);
+      expect((written?.tiers as Array<{ name: string }>).map((t) => t.name)).toEqual(['nr-it']);
+      const output = stdoutSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('');
+      expect(output).toContain('"nr-it" is now the primary tier');
+    });
+
+    it('keeps a key given to the same run primary on a machine with no config', async () => {
+      serveFiles({}, JSON.stringify(tier));
+      mockedHelper.generateNrConfig.mockImplementation((licenseKey: unknown) => ({ licenseKey }));
+
+      await runInstallCli(['install', '--tier-file', '/tmp/tier.json', '--license-key', 'own-key']);
+      mockedHelper.generateNrConfig.mockImplementation(() => ({}));
+
+      const written = findConfigWrite(mFs);
+      expect((written?.tiers as Array<{ name: string }>).map((t) => t.name)).toEqual([
+        'default',
+        'nr-it',
+      ]);
+      expect(written?.licenseKey).toBe('own-key');
+    });
+
+    it('writes nothing for a tier key command that is not an absolute path', async () => {
+      const relative = { ...tier, destination: { type: 'nr', licenseKeyCommand: ['op', 'read'] } };
+      serveFiles({ licenseKey: 'own-key', mode: 'both' }, JSON.stringify(relative));
+
+      await expect(runInstallCli(['install', '--tier-file', '/tmp/tier.json'])).rejects.toThrow(
+        'must be an absolute path',
+      );
+
+      expect(mFs.writeFileSync).not.toHaveBeenCalled();
+    });
+
+    it('writes nothing when the tier file is not valid JSON', async () => {
+      serveFiles({}, '{not json');
+
+      await expect(runInstallCli(['install', '--tier-file', '/tmp/tier.json'])).rejects.toThrow(
+        'process.exit(1)',
+      );
+
+      expect(mFs.writeFileSync).not.toHaveBeenCalled();
+    });
+
+    it('writes no hooks or config when the tier has no destination', async () => {
+      serveFiles({}, JSON.stringify({ name: 'x', eventTypes: ['*'] }));
+
+      await expect(runInstallCli(['install', '--tier-file', '/tmp/tier.json'])).rejects.toThrow();
+
+      expect(mFs.writeFileSync).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['an nr tier with no key', { name: 't', destination: { type: 'nr' }, eventTypes: ['*'] }],
+      [
+        'an unknown event type',
+        { name: 't', destination: { type: 'nr', licenseKey: 'k' }, eventTypes: ['NotAType'] },
+      ],
+      [
+        'metrics on a local tier',
+        {
+          name: 't',
+          destination: { type: 'local', path: '/tmp/x' },
+          eventTypes: ['*'],
+          metrics: true,
+        },
+      ],
+      [
+        'the name of the carried default tier',
+        { name: 'default', destination: { type: 'nr', licenseKey: 'k' }, eventTypes: ['*'] },
+      ],
+    ])('writes no hooks or config for %s', async (_label, bad) => {
+      serveFiles({ licenseKey: 'own-key', mode: 'cloud' }, JSON.stringify(bad));
+
+      await expect(runInstallCli(['install', '--tier-file', '/tmp/tier.json'])).rejects.toThrow();
+
+      expect(mFs.writeFileSync).not.toHaveBeenCalled();
+    });
+
+    it('rejects --tier-position without --tier-file', async () => {
+      await expect(runInstallCli(['install', '--tier-position', 'last'])).rejects.toThrow(
+        'process.exit(1)',
+      );
+    });
   });
 
   it('bare WSL install with savedPlatform wsl-linux-cc re-persists wsl-linux-cc', async () => {
@@ -2831,6 +3197,11 @@ describe('preflight validate', () => {
 
 describe('preflight setup', () => {
   let output: string[];
+  const ttyBefore = { stdin: process.stdin.isTTY, stdout: process.stdout.isTTY };
+  const setTty = (value: boolean | undefined): void => {
+    Object.defineProperty(process.stdin, 'isTTY', { value, configurable: true });
+    Object.defineProperty(process.stdout, 'isTTY', { value, configurable: true });
+  };
 
   beforeEach(() => {
     output = [];
@@ -2839,11 +3210,22 @@ describe('preflight setup', () => {
       return true;
     });
     jest.clearAllMocks();
+    setTty(true);
   });
 
   afterEach(() => {
     process.exitCode = undefined;
     jest.restoreAllMocks();
+    Object.defineProperty(process.stdin, 'isTTY', { value: ttyBefore.stdin, configurable: true });
+    Object.defineProperty(process.stdout, 'isTTY', { value: ttyBefore.stdout, configurable: true });
+  });
+
+  it('exits with a message instead of running the wizard without a terminal', async () => {
+    setTty(undefined);
+    await runInstallCli(['setup']);
+    expect(output.join('')).toContain('`preflight setup` needs a terminal');
+    expect(mockedSetupWizard.runSetupWizard).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(1);
   });
 
   it('prints "Setup failed" and sets exitCode 1 when the wizard rejects', async () => {

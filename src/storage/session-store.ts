@@ -26,6 +26,7 @@ import {
 import { createHash, randomBytes } from 'node:crypto';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { createLogger } from '../core/index.js';
+import { localDateKey } from '../lib/date.js';
 import { renameIntoPlace } from './rename-into-place.js';
 import {
   captureLegacyIndex,
@@ -73,8 +74,26 @@ import {
   parseCallUsageRecord,
   subtractCallUsage,
   type CallUsage,
-  type CallUsageByDay,
 } from '../metrics/call-usage.js';
+import { legacyEstimateEntries, withoutEstimateCalls } from '../metrics/cost-tracker.js';
+import {
+  UsageLedger,
+  ZERO_TOTALS,
+  addTotals,
+  decodeUsageLedger,
+  foldUsage,
+  isZeroTotals,
+  maxTotals,
+  parsePersistedUsageLedger,
+  subtractTotals,
+} from '../metrics/usage-ledger.js';
+import type {
+  CallUsageByDay,
+  CostTotals,
+  PersistedUsageLedger,
+  UsageEntry,
+  UsageFold,
+} from '../metrics/usage-ledger.js';
 import type {
   TurnCostAttributor,
   CostAttributionMetrics,
@@ -199,8 +218,9 @@ export interface FullSessionSummary extends SessionSummary {
   readonly estimatedByModel?: Record<string, EstimatedModelUsage>;
   /**
    * `unpricedByModel` split by local day, like `costByDayUsd`, so a today-scoped
-   * reader counts only that day's calls. Absent on summaries written before this
-   * field; readers then fall back to the whole-session counts.
+   * reader counts only that day's calls. Written whenever `unpricedByModel` is,
+   * even empty (every call a late arrival). Absent on summaries written before
+   * this field; readers then fall back to the whole-session counts.
    */
   readonly unpricedByDay?: CallUsageByDay<UnpricedModelUsage>;
   /** `estimatedByModel` split by local day; see `unpricedByDay`. */
@@ -218,6 +238,13 @@ export interface FullSessionSummary extends SessionSummary {
    * this field, where it is derived as total minus ledger.
    */
   readonly exactTotals?: ExactTotals;
+  /**
+   * Every API call this session's cost comes from, keyed by the call's id (see
+   * usage-ledger.ts). The cost and token fields of a summary that has one are
+   * computed from it, and two copies of the session merge as a union. Absent
+   * on summaries written before the ledger existed; see `usageLedgerOf`.
+   */
+  readonly usageLedger?: PersistedUsageLedger;
   readonly tokensInput: number;
   readonly tokensOutput: number;
   readonly tokensThinking: number;
@@ -350,9 +377,6 @@ export interface RecordedUsage extends AttributableActivity {
  * PARENT timeline and zero parent tool calls (subagent tool calls never appear
  * there) yet real dollars. Keying only on `toolCallCount` discards exactly the
  * sessions a `--local` watcher exists to rescue.
- *
- * A genuinely empty summary — no tool calls, no subagent dollars, no timeline
- * — is still false, which is what keeps the empty-clobber guard intact.
  */
 export function hasAttributableActivity(s: AttributableActivity): boolean {
   return (
@@ -366,10 +390,7 @@ export function hasAttributableActivity(s: AttributableActivity): boolean {
  * Did this session record anything worth a file on disk? Wider than
  * `hasAttributableActivity`: a chat-only session has no tool calls but real
  * cost and tokens, and must still be kept. A session with none of these is an
- * idle MCP process (a window that was opened and never used). It gates the
- * aggregator's summaries, every write `SessionStore.saveSession()` accepts,
- * the existing file an empty write must not clobber, and the History list in
- * `/api/sessions`.
+ * idle MCP process (a window that was opened and never used).
  */
 export function hasRecordedUsage(s: RecordedUsage): boolean {
   return (
@@ -506,7 +527,21 @@ function mergeAttribution(
 // side could have produced on its own.
 const MAX_TIMELINE_ENTRIES = 10_000;
 
-const legacyTimelineKey = (e: ReplayTimelineEntry): string => `${e.timestamp}:${e.toolName}`;
+export type CallIdentity = Pick<ReplayTimelineEntry, 'toolUseId' | 'timestamp' | 'toolName'>;
+
+export function isSavedCall(
+  e: unknown,
+): e is Record<string, unknown> & Pick<ReplayTimelineEntry, 'timestamp' | 'toolName'> {
+  const entry = e as Record<string, unknown> | null;
+  return (
+    typeof entry === 'object' &&
+    entry !== null &&
+    typeof entry.timestamp === 'number' &&
+    typeof entry.toolName === 'string'
+  );
+}
+
+const legacyTimelineKey = (e: CallIdentity): string => `${e.timestamp}:${e.toolName}`;
 
 /**
  * Union two timelines instead of picking whichever is longer. A Claude Code
@@ -580,6 +615,446 @@ export function exactTotalsOf(s: ExactTotalsSource): ExactTotals {
     outputTokens: Math.max(0, (s.tokensOutput ?? 0) - (ledger?.outputTokens ?? 0)),
     costByDayUsd: subtractRecord(s.costByDayUsd ?? {}, ledger?.costByDayUsd ?? {}),
   };
+}
+
+/** A session's usage ledger, as stored or recovered from a pre-ledger summary. */
+export interface SessionUsageLedger {
+  readonly entries: readonly UsageEntry[];
+  readonly base: CostTotals;
+  /** The summary had no ledger: `base` is its exact totals, which may overlap another copy's entries. */
+  readonly legacy: boolean;
+  /**
+   * Set when the summary had calls but no day split, so `base`'s per-day call
+   * counts are its per-model ones booked to this day (see `legacyCallsByDay`).
+   */
+  readonly legacyCallsDay?: string;
+  /** For a pre-ledger summary, its last write: a call after it cannot be in `base`. */
+  readonly legacyEndTime?: number;
+}
+
+function costByModelOf(s: FullSessionSummary): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const [model, entry] of Object.entries(s.modelBreakdown ?? {})) {
+    if (entry.totalCostUsd > 0) out[model] = entry.totalCostUsd;
+  }
+  return out;
+}
+
+/** The summary's own scalar and day figures, which a ledger-aware writer computes from the ledger. */
+function reconcilableTotalsOf(s: FullSessionSummary, fold: UsageFold): CostTotals {
+  return {
+    ...fold.totals,
+    costUsd: s.estimatedCostUsd ?? 0,
+    subagentCostUsd: s.subagentCostUsd ?? 0,
+    inputTokens: s.tokensInput ?? 0,
+    outputTokens: s.tokensOutput ?? 0,
+    thinkingTokens: s.tokensThinking ?? 0,
+    cacheReadTokens: s.tokensCacheRead ?? 0,
+    cacheCreationTokens: s.tokensCacheCreation ?? 0,
+    cacheSavingsUsd: s.cacheSavingsUsd ?? 0,
+    costByDayUsd: s.costByDayUsd ?? fold.totals.costByDayUsd,
+    subagentCostByDayUsd: s.subagentCostByDayUsd ?? fold.totals.subagentCostByDayUsd,
+  };
+}
+
+/**
+ * The usage ledger of a summary. A summary with a stored ledger whose totals
+ * exceed what the ledger adds up to was last merged by a Preflight that
+ * predates the ledger, which kept the ledger but max-merged its own totals in:
+ * the excess becomes part of `base`. A summary with no ledger recovers one
+ * whose base is its exact totals, plus its unreplaced byte estimates as
+ * provisional entries.
+ */
+export function usageLedgerOf(s: FullSessionSummary): SessionUsageLedger {
+  if (s.usageLedger) {
+    const { entries, base } = decodeUsageLedger(s.usageLedger);
+    const fold = foldUsage(entries, base);
+    const excess = subtractTotals(reconcilableTotalsOf(s, fold), fold.totals);
+    return {
+      entries,
+      base: isZeroTotals(excess) ? base : addTotals(base, excess),
+      legacy: false,
+    };
+  }
+  const exact = exactTotalsOf(s);
+  const est = s.byteEstimates;
+  // A stale exact share can fall under the subagent figures it includes; the
+  // subagent spend is a floor for the total and for each day.
+  const subagentByDay = s.subagentCostByDayUsd ?? {};
+  const costByDayUsd: Record<string, number> = { ...exact.costByDayUsd };
+  for (const [day, usd] of Object.entries(subagentByDay)) {
+    costByDayUsd[day] = Math.max(costByDayUsd[day] ?? 0, usd);
+  }
+  const base: CostTotals = {
+    costUsd: Math.max(exact.costUsd, s.subagentCostUsd ?? 0),
+    subagentCostUsd: s.subagentCostUsd ?? 0,
+    inputTokens: exact.inputTokens,
+    outputTokens: exact.outputTokens,
+    thinkingTokens: s.tokensThinking ?? 0,
+    cacheReadTokens: s.tokensCacheRead ?? 0,
+    cacheCreationTokens: s.tokensCacheCreation ?? 0,
+    cacheSavingsUsd: s.cacheSavingsUsd ?? 0,
+    costByModel: subtractRecord(costByModelOf(s), est?.costByModel ?? {}),
+    costByDayUsd,
+    subagentCostByDayUsd: s.subagentCostByDayUsd ?? {},
+    costByWorkflowRunId: s.costByWorkflowRunId ?? {},
+    unpricedByModel: s.unpricedByModel ?? {},
+    estimatedByModel: s.estimatedByModel ?? {},
+    // No day split on a summary this old: its calls book to its own latest day,
+    // so a resumed or merged session keeps them without putting them on today.
+    unpricedByDay: s.unpricedByDay ?? legacyCallsByDay(s, s.unpricedByModel),
+    estimatedByDay: s.estimatedByDay ?? legacyCallsByDay(s, s.estimatedByModel),
+  };
+  const hasCalls =
+    Object.keys(s.unpricedByModel ?? {}).length > 0 ||
+    Object.keys(s.estimatedByModel ?? {}).length > 0;
+  const syntheticDay =
+    hasCalls && (s.unpricedByDay === undefined || s.estimatedByDay === undefined)
+      ? latestActivityDayKey(s)
+      : null;
+  const estimates = est ? legacyEstimateEntries(est, s.endTime) : [];
+  const exactBase = withoutEstimateCalls(base, estimates);
+  return {
+    entries: estimates,
+    base: isZeroTotals(exactBase) ? ZERO_TOTALS : exactBase,
+    legacy: true,
+    // 0 is the default for a file written without an end time (an older build
+    // or a crash): any of the other side's calls may then be in its totals.
+    ...(s.endTime > 0 && { legacyEndTime: s.endTime }),
+    ...(syntheticDay !== null && { legacyCallsDay: syntheticDay }),
+  };
+}
+
+// Day keys are zero-padded YYYY-MM-DD, so the string max is the latest day.
+function latestActivityDayKey(s: FullSessionSummary): string | null {
+  const days = Object.keys(s.costByDayUsd ?? {});
+  if (days.length > 0) return days.reduce((latest, day) => (day > latest ? day : latest));
+  return s.endTime > 0 ? localDateKey(s.endTime) : null;
+}
+
+function legacyCallsByDay<T extends UnpricedModelUsage>(
+  s: FullSessionSummary,
+  byModel: Readonly<Record<string, T>> | undefined,
+): CallUsageByDay<T> {
+  const day = latestActivityDayKey(s);
+  return byModel && day !== null && Object.keys(byModel).length > 0
+    ? { [day]: { ...byModel } }
+    : {};
+}
+
+function copyByDay<T>(
+  byDay: Readonly<Record<string, Readonly<Record<string, T>>>>,
+): Record<string, Record<string, T>> {
+  return Object.fromEntries(Object.entries(byDay).map(([day, m]) => [day, { ...m }]));
+}
+
+/**
+ * Each day's first spend: the earliest entry on that day that cost something,
+ * live estimates included. A day the pre-ledger base spent on has no known
+ * first spend and is left out, so readers fall back (see `mergeFirstActivity`).
+ */
+function firstSpendByDay(ledger: UsageLedger): Record<string, number> | undefined {
+  const entries = [...ledger.values()];
+  // An estimate is retired once a replaying report is at or after it.
+  let retireUpTo = -Infinity;
+  for (const e of entries)
+    if (e.replaces && !e.provisional) retireUpTo = Math.max(retireUpTo, e.ts);
+  const out: Record<string, number> = {};
+  for (const e of entries) {
+    if (e.day === null || e.costUsd <= 0 || (e.provisional && e.ts <= retireUpTo)) continue;
+    out[e.day] = Math.min(out[e.day] ?? e.ts, e.ts);
+  }
+  for (const [day, usd] of Object.entries(ledger.getBase().costByDayUsd)) {
+    if (usd > 0) delete out[day];
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/** The cost and token fields of a summary, computed from its ledger. */
+export function costFieldsOfLedger(
+  ledger: UsageLedger,
+  nullWhenEmpty: boolean,
+): Pick<
+  FullSessionSummary,
+  | 'estimatedCostUsd'
+  | 'subagentCostUsd'
+  | 'costByDayUsd'
+  | 'subagentCostByDayUsd'
+  | 'unpricedByModel'
+  | 'estimatedByModel'
+  | 'unpricedByDay'
+  | 'estimatedByDay'
+  | 'byteEstimates'
+  | 'exactTotals'
+  | 'tokensInput'
+  | 'tokensOutput'
+  | 'tokensThinking'
+  | 'tokensCacheRead'
+  | 'tokensCacheCreation'
+  | 'cacheSavingsUsd'
+  | 'costByWorkflowRunId'
+  | 'usageLedger'
+  | 'firstActivityByDayMs'
+> {
+  const fold = ledger.fold();
+  const t = fold.totals;
+  const est = fold.byteEstimates;
+  return {
+    estimatedCostUsd: nullWhenEmpty && ledger.isEmpty() ? null : t.costUsd,
+    subagentCostUsd: t.subagentCostUsd,
+    costByDayUsd: { ...t.costByDayUsd },
+    subagentCostByDayUsd: { ...t.subagentCostByDayUsd },
+    unpricedByModel:
+      Object.keys(t.unpricedByModel).length > 0 ? { ...t.unpricedByModel } : undefined,
+    estimatedByModel:
+      Object.keys(t.estimatedByModel).length > 0 ? { ...t.estimatedByModel } : undefined,
+    // A day map rides with its counts even when empty (all late arrivals):
+    // readers treat an absent one as a summary written before day buckets.
+    unpricedByDay:
+      Object.keys(t.unpricedByModel).length > 0 ? copyByDay(t.unpricedByDay) : undefined,
+    estimatedByDay:
+      Object.keys(t.estimatedByModel).length > 0 ? copyByDay(t.estimatedByDay) : undefined,
+    byteEstimates: est,
+    exactTotals: est
+      ? {
+          costUsd: Math.max(0, t.costUsd - est.costUsd),
+          inputTokens: Math.max(0, t.inputTokens - est.inputTokens),
+          outputTokens: Math.max(0, t.outputTokens - est.outputTokens),
+          costByDayUsd: subtractRecord(t.costByDayUsd, est.costByDayUsd),
+        }
+      : undefined,
+    tokensInput: t.inputTokens,
+    tokensOutput: t.outputTokens,
+    tokensThinking: t.thinkingTokens,
+    tokensCacheRead: t.cacheReadTokens,
+    tokensCacheCreation: t.cacheCreationTokens,
+    cacheSavingsUsd: t.cacheSavingsUsd,
+    costByWorkflowRunId: Object.fromEntries(
+      Object.entries(t.costByWorkflowRunId).map(([run, days]) => [run, { ...days }]),
+    ),
+    usageLedger: ledger.isEmpty() ? undefined : ledger.toPersisted(),
+    firstActivityByDayMs: firstSpendByDay(ledger),
+  };
+}
+
+/**
+ * The ledger of summaries that hold separate shares of one session, such as
+ * writer files: the ledgers they carry union, so a call two shares hold counts
+ * once, and a share saved without a ledger adds on top. Null when no share
+ * carries a ledger.
+ */
+export function ledgerOfShares(shares: readonly FullSessionSummary[]): UsageLedger | null {
+  if (!shares.some((s) => s.usageLedger !== undefined)) return null;
+  const ledger = new UsageLedger();
+  const without: SessionUsageLedger[] = [];
+  for (const s of shares) {
+    const own = usageLedgerOf(s);
+    if (s.usageLedger) ledger.union(own.entries, own.base);
+    else without.push(own);
+  }
+  // After every union: a union max-merges bases, and these add. A recovered
+  // estimate keeps its id, so one a ledger already holds is not added again.
+  for (const { entries, base } of without) {
+    ledger.addToBase(base);
+    for (const e of entries) ledger.insert(e);
+  }
+  return ledger;
+}
+
+/**
+ * `sum` with its cost and token fields computed from `ledgerOfShares(shares)`,
+ * or `sum` itself when no share carries a ledger. Each share keeps its own
+ * first spend per day, which `sum` already merged. The per-model breakdown
+ * follows the same ledger, so a call two shares hold counts once there too:
+ * the union's entries plus each share's own leftover, which adds because the
+ * shares hold separate activity.
+ */
+export function withSharedLedgerCost(
+  sum: FullSessionSummary,
+  shares: readonly FullSessionSummary[],
+): FullSessionSummary {
+  const ledger = ledgerOfShares(shares);
+  if (!ledger) return sum;
+  const { firstActivityByDayMs: _fromLedger, ...cost } = costFieldsOfLedger(
+    ledger,
+    shares.every((s) => s.estimatedCostUsd === null),
+  );
+  const leftovers = shares
+    .map((s) => breakdownBeyondLedger(s, usageLedgerOf(s).entries))
+    .reduce((a, b) => addEach(a, b, addFields), {});
+  const modelBreakdown = addEach(breakdownOfEntries(ledger.values()), leftovers, addFields);
+  return { ...sum, ...cost, modelBreakdown };
+}
+
+/**
+ * The cost fields of what `total` holds beyond `part`, when `total` carries a
+ * ledger. Its entries cannot be split by writer, so all of them stay, and a
+ * fold unions them with the part's. Its base, which holds spend that has no
+ * entries (a pre-ledger file's, or a writer file's saved without a ledger),
+ * loses the part's.
+ */
+function ledgerLeft(
+  total: FullSessionSummary,
+  part: FullSessionSummary,
+): Partial<FullSessionSummary> {
+  const kept = usageLedgerOf(total);
+  const partBase = part.usageLedger
+    ? decodeUsageLedger(part.usageLedger).base
+    : usageLedgerOf(part).base;
+  const ledger = new UsageLedger();
+  ledger.union(kept.entries, subtractTotals(kept.base, partBase));
+  const { firstActivityByDayMs: _merged, ...cost } = costFieldsOfLedger(
+    ledger,
+    total.estimatedCostUsd === null,
+  );
+  return cost;
+}
+
+const BREAKDOWN_FIELDS = [
+  'requestCount',
+  'totalInputTokens',
+  'totalOutputTokens',
+  'totalCostUsd',
+  'totalCacheReadTokens',
+  'totalCacheCreationTokens',
+  'totalThinkingTokens',
+] as const satisfies readonly (keyof ModelBreakdownEntry)[];
+
+/** Per-model, per-field max: what a model's breakdown holds when two writers each saw part of it. */
+function maxEach(
+  a: Readonly<Record<string, ModelBreakdownEntry>>,
+  b: Readonly<Record<string, ModelBreakdownEntry>>,
+): Record<string, ModelBreakdownEntry> {
+  return addEach(a, b, (x, y) => {
+    const out = { ...x };
+    for (const field of BREAKDOWN_FIELDS) out[field] = Math.max(x[field], y[field]);
+    return out;
+  });
+}
+
+/**
+ * What a ledger's exact entries add up to per model, one request per entry.
+ * Byte estimates are not requests, and the aggregator stores a usage reported
+ * without a model as 'unknown' but leaves it out of its breakdown, so neither
+ * is counted. A breakdown row some other writer keeps for 'unknown' falls to
+ * `breakdownBeyondLedger`.
+ */
+function breakdownOfEntries(entries: Iterable<UsageEntry>): Record<string, ModelBreakdownEntry> {
+  const out: Record<string, ModelBreakdownEntry> = {};
+  for (const e of entries) {
+    if (e.provisional || e.model === 'unknown') continue;
+    const prev = out[e.model];
+    out[e.model] = {
+      requestCount: (prev?.requestCount ?? 0) + 1,
+      totalInputTokens: (prev?.totalInputTokens ?? 0) + e.inputTokens,
+      totalOutputTokens: (prev?.totalOutputTokens ?? 0) + e.outputTokens,
+      totalCostUsd: (prev?.totalCostUsd ?? 0) + e.costUsd,
+      totalCacheReadTokens: (prev?.totalCacheReadTokens ?? 0) + e.cacheReadTokens,
+      totalCacheCreationTokens: (prev?.totalCacheCreationTokens ?? 0) + e.cacheCreationTokens,
+      totalThinkingTokens: (prev?.totalThinkingTokens ?? 0) + e.thinkingTokens,
+    };
+  }
+  return out;
+}
+
+/**
+ * What a summary's breakdown holds beyond the calls its ledger accounts for:
+ * its own entries, and for a pre-ledger side the other side's entries it may
+ * already include. What is left is requests a writer without a ledger counted,
+ * or that a ledger writer's tracker counted but never entered.
+ */
+function breakdownBeyondLedger(
+  s: FullSessionSummary,
+  accountedFor: readonly UsageEntry[],
+): Record<string, ModelBreakdownEntry> {
+  const held = breakdownOfEntries(accountedFor);
+  const out: Record<string, ModelBreakdownEntry> = {};
+  for (const [model, saved] of Object.entries(s.modelBreakdown ?? {})) {
+    const rest = { ...saved };
+    for (const field of BREAKDOWN_FIELDS) {
+      const left = saved[field] - (held[model]?.[field] ?? 0);
+      // Summing the same dollars in another order leaves rounding dust.
+      rest[field] = left > 1e-9 ? left : 0;
+    }
+    if (BREAKDOWN_FIELDS.some((field) => rest[field] > 0)) out[model] = rest;
+  }
+  return out;
+}
+
+/**
+ * The per-model breakdown of a session whose ledgers were unioned: what the
+ * union's entries add up to, plus what each side's breakdown held beyond the
+ * calls its ledger accounts for. The two sides are copies of one session, so
+ * the larger leftover stands. The cost path's base is merged field by field and
+ * can differ where both sides absorbed one pre-ledger file.
+ */
+function ledgerModelBreakdown(
+  union: UsageLedger,
+  a: { readonly summary: FullSessionSummary; readonly ledger: SessionUsageLedger },
+  b: { readonly summary: FullSessionSummary; readonly ledger: SessionUsageLedger },
+): Record<string, ModelBreakdownEntry> {
+  const beyond = (side: typeof a, other: typeof a): Record<string, ModelBreakdownEntry> =>
+    breakdownBeyondLedger(side.summary, [
+      ...side.ledger.entries,
+      ...entriesInLegacyBase(side.ledger, other.ledger),
+    ]);
+  return addEach(
+    breakdownOfEntries(union.values()),
+    maxEach(beyond(a, b), beyond(b, a)),
+    addFields,
+  );
+}
+
+/**
+ * The entries of `other` that a pre-ledger `side`'s exact totals may already
+ * include: none for a side with a ledger. Only a call the older writer could
+ * have seen may already be in its totals: one made before its last write, on a
+ * day it spent on. A call recorded late has no day, so it can only be in spend
+ * its day buckets leave out. A file saved before day buckets existed cannot
+ * tell.
+ */
+function entriesInLegacyBase(side: SessionUsageLedger, other: SessionUsageLedger): UsageEntry[] {
+  if (!side.legacy) return [];
+  const end = side.legacyEndTime ?? Infinity;
+  const days = side.base.costByDayUsd;
+  const bucketed = Object.values(days).reduce((sum, usd) => sum + usd, 0);
+  const knowsDays = Object.keys(days).length > 0;
+  const couldHold = (e: UsageEntry): boolean =>
+    !knowsDays || (e.day === null ? side.base.costUsd - bucketed > 1e-9 : (days[e.day] ?? 0) > 0);
+  return other.entries.filter((e) => e.ts <= end && couldHold(e));
+}
+
+/**
+ * The union of two copies of one session's ledger. A pre-ledger side's exact
+ * totals may already include calls the other side holds as entries, from
+ * before its last write, so those are taken out of its base before the bases
+ * are max-merged.
+ */
+function unionLedgers(a: SessionUsageLedger, b: SessionUsageLedger): UsageLedger {
+  const withoutKeyed = (side: SessionUsageLedger, other: SessionUsageLedger): CostTotals => {
+    if (!side.legacy) return side.base;
+    const rest = subtractTotals(
+      side.base,
+      foldUsage(entriesInLegacyBase(side, other), ZERO_TOTALS, { exactOnly: true }).totals,
+    );
+    const day = side.legacyCallsDay;
+    if (day === undefined) return rest;
+    // The keyed calls taken out may be from any day, so the synthesized day
+    // bucket follows the reduced per-model counts instead.
+    const booked = <T extends UnpricedModelUsage>(
+      byModel: Readonly<Record<string, T>>,
+    ): CallUsageByDay<T> => (Object.keys(byModel).length > 0 ? { [day]: { ...byModel } } : {});
+    return {
+      ...rest,
+      unpricedByDay: booked(rest.unpricedByModel),
+      estimatedByDay: booked(rest.estimatedByModel),
+    };
+  };
+  const ledger = new UsageLedger();
+  ledger.union(a.entries);
+  ledger.union(b.entries);
+  ledger.union([], maxTotals(withoutKeyed(a, b), withoutKeyed(b, a)));
+  return ledger;
 }
 
 /** Per-key `a + b` over the union of keys. */
@@ -813,24 +1288,27 @@ export function mergeSummaries(
     return out;
   };
 
-  const modelBreakdown: Record<string, ModelBreakdownEntry> = { ...existing.modelBreakdown };
-  for (const [model, entry] of Object.entries(incoming.modelBreakdown ?? {})) {
-    const prev = modelBreakdown[model];
-    modelBreakdown[model] = prev
+  // Once either side carries a usage ledger, every cost and token field is
+  // computed from the union of the two ledgers instead of the rules above,
+  // and so is the per-model breakdown, so it keeps adding up to the total.
+  const sides =
+    existing.usageLedger !== undefined || incoming.usageLedger !== undefined
       ? {
-          requestCount: Math.max(prev.requestCount, entry.requestCount),
-          totalInputTokens: Math.max(prev.totalInputTokens, entry.totalInputTokens),
-          totalOutputTokens: Math.max(prev.totalOutputTokens, entry.totalOutputTokens),
-          totalCostUsd: Math.max(prev.totalCostUsd, entry.totalCostUsd),
-          totalCacheReadTokens: Math.max(prev.totalCacheReadTokens, entry.totalCacheReadTokens),
-          totalCacheCreationTokens: Math.max(
-            prev.totalCacheCreationTokens,
-            entry.totalCacheCreationTokens,
-          ),
-          totalThinkingTokens: Math.max(prev.totalThinkingTokens, entry.totalThinkingTokens),
+          existing: { summary: existing, ledger: usageLedgerOf(existing) },
+          incoming: { summary: incoming, ledger: usageLedgerOf(incoming) },
         }
-      : entry;
-  }
+      : null;
+  const unionedLedger = sides && unionLedgers(sides.existing.ledger, sides.incoming.ledger);
+  const ledgerCost = unionedLedger
+    ? costFieldsOfLedger(
+        unionedLedger,
+        existing.estimatedCostUsd === null && incoming.estimatedCostUsd === null,
+      )
+    : null;
+  const modelBreakdown =
+    unionedLedger && sides
+      ? ledgerModelBreakdown(unionedLedger, sides.existing, sides.incoming)
+      : maxEach(existing.modelBreakdown ?? {}, incoming.modelBreakdown ?? {});
 
   const qa = existing.qualityProxy ?? ZERO_QUALITY_PROXY_COUNTS;
   const qb = incoming.qualityProxy ?? ZERO_QUALITY_PROXY_COUNTS;
@@ -953,18 +1431,20 @@ export function mergeSummaries(
     modelBreakdown,
     qualityProxy,
     attribution: mergeAttribution(existing.attribution, incoming.attribution),
+    ...ledgerCost,
+    // Each writer saved its own first spend; the merge keeps #1037's rule
+    // rather than deriving it from the union, which cannot tell a pre-ledger
+    // side's unanchored day apart.
+    ...(ledgerCost && { firstActivityByDayMs }),
   };
 }
 
-/** Whether two files' timelines hold one call, by the identity `mergeTimeline` dedupes on. */
-function sharesTimelineEntry(x: FullSessionSummary, y: FullSessionSummary): boolean {
-  return (y.timeline ?? []).some(heldIn(x.timeline ?? []));
-}
+type CallsOf = (file: FullSessionSummary) => readonly CallIdentity[];
 
 /** The calls added so far, by the keys `mergeTimeline` dedupes on. */
 export function callIndex(): {
-  readonly has: (e: ReplayTimelineEntry) => boolean;
-  readonly add: (e: ReplayTimelineEntry) => void;
+  readonly has: (e: CallIdentity) => boolean;
+  readonly add: (e: CallIdentity) => void;
 } {
   const ids = new Set<string>();
   const keys = new Set<string>();
@@ -983,7 +1463,7 @@ export function callIndex(): {
 }
 
 /** Whether `entries` hold an entry's call, by the keys `mergeTimeline` dedupes on. */
-function heldIn(entries: readonly ReplayTimelineEntry[]): (e: ReplayTimelineEntry) => boolean {
+export function heldIn(entries: readonly CallIdentity[]): (e: CallIdentity) => boolean {
   const index = callIndex();
   for (const e of entries) index.add(e);
   return index.has;
@@ -998,7 +1478,11 @@ function heldIn(entries: readonly ReplayTimelineEntry[]): (e: ReplayTimelineEntr
 function mayHoldDroppedEntries(capped: FullSessionSummary, other: FullSessionSummary): boolean {
   const kept = capped.timeline ?? [];
   const seen = other.timeline ?? [];
-  if (kept.length < MAX_TIMELINE_ENTRIES || seen.length > capped.toolCallCount - kept.length) {
+  if (
+    kept.length < MAX_TIMELINE_ENTRIES ||
+    seen.length === 0 ||
+    seen.length > capped.toolCallCount - kept.length
+  ) {
     return false;
   }
   return (
@@ -1007,20 +1491,21 @@ function mayHoldDroppedEntries(capped: FullSessionSummary, other: FullSessionSum
   );
 }
 
-/**
- * Files connected by shared activity, directly or through another file. Split files hold separate
- * activity and share no timeline entry; copies of one stretch share entries.
- */
-function groupBySharedActivity(files: readonly FullSessionSummary[]): FullSessionSummary[][] {
+function groupBySharedActivity(
+  files: readonly FullSessionSummary[],
+  callsOf: CallsOf,
+): FullSessionSummary[][] {
   const ungrouped = new Set(files);
   const groups: FullSessionSummary[][] = [];
   for (const seed of files) {
     if (!ungrouped.delete(seed)) continue;
     const group = [seed];
     for (const member of group) {
+      if (ungrouped.size === 0) break;
+      const sharesACall = heldIn(callsOf(member));
       for (const other of ungrouped) {
         if (
-          sharesTimelineEntry(member, other) ||
+          callsOf(other).some(sharesACall) ||
           mayHoldDroppedEntries(member, other) ||
           mayHoldDroppedEntries(other, member)
         ) {
@@ -1061,12 +1546,26 @@ function byProgress(x: FullSessionSummary, y: FullSessionSummary): number {
  * under the sum. No current writer drops a timeline it saves onto, so the sum is the latest state
  * and its ledger is kept.
  */
-export function combineSessionFiles(files: readonly FullSessionSummary[]): FullSessionSummary {
-  const separate = groupBySharedActivity(files.filter((f) => f.timeline?.length))
+export function combineSessionFiles(
+  files: readonly FullSessionSummary[],
+  callsOf: CallsOf = (f) => f.timeline ?? [],
+): FullSessionSummary {
+  const separate = groupBySharedActivity(
+    files.filter((f) => callsOf(f).length > 0),
+    callsOf,
+  )
     .map((group) => maxMerge(group.sort(byProgress)))
     .sort(byWriteOrder);
-  const withoutTimeline = files.filter((f) => !f.timeline?.length).sort(byWriteOrder);
-  const added = separate.length > 0 ? [separate.reduce((a, b) => addSummaries(a, b))] : [];
+  const withoutTimeline = files.filter((f) => callsOf(f).length === 0).sort(byWriteOrder);
+  const added =
+    separate.length > 0
+      ? [
+          withSharedLedgerCost(
+            separate.reduce((a, b) => addSummaries(a, b)),
+            separate,
+          ),
+        ]
+      : [];
   return maxMerge([...withoutTimeline, ...added]);
 }
 
@@ -1167,8 +1666,9 @@ export function addSummaries(a: FullSessionSummary, b: FullSessionSummary): Full
     modelBreakdown: addEach(a.modelBreakdown, b.modelBreakdown, addFields),
     qualityProxy: addFields(a.qualityProxy, b.qualityProxy),
     attribution: addOptional(a.attribution, b.attribution, addAttribution),
+    usageLedger: undefined,
   };
-  return { ...merged, ...added };
+  return withSharedLedgerCost({ ...merged, ...added }, [a, b]);
 }
 
 function addOptional<T>(a: T | undefined, b: T | undefined, add: (x: T, y: T) => T): T | undefined {
@@ -1416,8 +1916,14 @@ export function subtractSummaries(
       total.attribution && part.attribution
         ? subtractAttribution(total.attribution, part.attribution)
         : total.attribution,
+    usageLedger: total.usageLedger,
   };
-  return { ...total, timeline: timelineWithout(total.timeline, part.timeline), ...left };
+  return {
+    ...total,
+    timeline: timelineWithout(total.timeline, part.timeline),
+    ...left,
+    ...(total.usageLedger && ledgerLeft(total, part)),
+  };
 }
 
 function less(a: number, b: number): number {
@@ -1582,96 +2088,6 @@ export class SessionStore {
 
   getSessionsDir(): string {
     return this.sessionsDir;
-  }
-
-  /**
-   * Returns null when nothing was written, else the file the write merged
-   * against (`previous`, null for a new file).
-   */
-  saveSession(
-    summary: FullSessionSummary,
-  ): { readonly previous: FullSessionSummary | null } | null {
-    if (!isValidSessionId(summary.sessionId)) {
-      logger.warn('Rejecting invalid sessionId for file path', { sessionId: summary.sessionId });
-      return null;
-    }
-
-    if (!existsSync(this.sessionsDir)) {
-      mkdirSync(this.sessionsDir, { recursive: true, mode: 0o700 });
-    }
-
-    // Look up any existing file for this sessionId BEFORE deciding the
-    // filename — by sessionId alone, not by today's date-prefixed path. A
-    // session can already have a file under an EARLIER date than this
-    // write's own startTime computes (e.g. a `--local`/synthetic-owner
-    // process rolling up a session it only started observing after a date
-    // boundary — see LocalSessionAggregator). Deciding the filename from
-    // `summary.startTime` alone before merging, then merging in whatever
-    // file happens to share the sessionId regardless of date, wrote the
-    // merged (inflated, since counters take the max) result to a NEW file
-    // while leaving the OLD file on disk untouched — the session then
-    // appeared twice in history with overlapping, double-counted totals.
-    const { existing, filesRead } = this.loadSessionFiles(summary.sessionId);
-
-    // Every MCP server process checkpoints every 30s, including windows that
-    // never saw a tool call or a token. Writing those first-time files filled
-    // history with model-less zero-activity rows that dragged down every
-    // per-session average. An existing file is handled by the guard below.
-    if (!existing && !hasRecordedUsage(summary)) {
-      logger.debug('Skipping first write of a session with no recorded usage', {
-        sessionId: summary.sessionId,
-      });
-      return null;
-    }
-
-    // A second process saving under the same sessionId (e.g. two MCP
-    // servers both resumed/forked against one real session ID) would
-    // otherwise silently overwrite the first save with no error.
-    //
-    // Guard the destructive case: a short-lived process that adopts an
-    // existing session ID (resolved from the session-by-cwd breadcrumb) but
-    // never observed any hook activity would replace a fully recorded session
-    // with an all-zero summary, erasing tool calls, tokens and cost from the
-    // dashboard on the next refresh. Never let an empty summary clobber a
-    // non-empty one. A summary with cost or tokens but no tool calls, such as
-    // a restarted dashboard's parent-only rollup, is not empty: it merges.
-    let toWrite: FullSessionSummary = summary;
-    if (existing) {
-      if (hasRecordedUsage(existing) && !hasRecordedUsage(summary)) {
-        logger.warn('Refusing to overwrite recorded session with an empty summary', {
-          sessionId: summary.sessionId,
-        });
-        return null;
-      }
-      // Two processes legitimately share one session id: the CLI/editor
-      // spawns an MCP engine that owns the session natively, while a
-      // `--local` dashboard adopts the same id from the session-by-cwd
-      // breadcrumb. Each sees only part of the picture — the engine has the
-      // token/model events, the dashboard has the aggregated hook activity —
-      // so plain last-write-wins let whichever wrote last erase the other's
-      // data, which is how a fully recorded session could come back with
-      // modelBreakdown {} and a lower toolCallCount. Merge non-destructively
-      // instead: counters take the max (they only ever grow, so max never
-      // regresses and never double-counts overlapping views).
-      //
-      // `existing` combines every split file for this id, and every writer
-      // counts from that record: a resumed engine is seeded from it, and a
-      // rollup adds its own calls to its count. A writer that never read it,
-      // such as an older build, max-merges as it would into one file. It is
-      // not classified like a sibling file: a resumed timeline restarts empty
-      // and would look disjoint.
-      toWrite = mergeSummaries(existing, summary);
-    }
-
-    // The filename is derived from the merged (earliest) startTime, not the
-    // incoming write's own — mergeSummaries() takes Math.min() of the two,
-    // so this is normally the existing file's own date; recomputing here
-    // keeps the filename consistent with what's actually written.
-    const filepath = this.indexPath(toWrite);
-    const content = JSON.stringify(toWrite, null, 2) + '\n';
-    return this.replaceIndex(toWrite.sessionId, filepath, content, filesRead)
-      ? { previous: existing }
-      : null;
   }
 
   /**
@@ -1840,23 +2256,7 @@ export class SessionStore {
   }
 
   loadSession(sessionId: string): FullSessionSummary | null {
-    return this.loadSessionFiles(sessionId).existing;
-  }
-
-  /**
-   * Like loadSession(), but also returns every file it read, so saveSession()
-   * can set aside the ones the combined record supersedes.
-   *
-   * An unreadable file is skipped rather than ending the search: returning null
-   * there made saveSession() treat the session as new and start a fresh file
-   * on every later save.
-   */
-  private loadSessionFiles(sessionId: string): {
-    readonly existing: FullSessionSummary | null;
-    readonly filesRead: readonly SessionFileRead[];
-  } {
-    const filesRead = this.readIndexFiles(sessionId);
-    return { existing: this.combineWithWriterFiles(sessionId, filesRead), filesRead };
+    return this.combineWithWriterFiles(sessionId, this.readIndexFiles(sessionId));
   }
 
   private readIndexFiles(sessionId: string): SessionFileRead[] {
@@ -2209,6 +2609,7 @@ function buildAttribution(
 interface TrackerReads {
   readonly calls: (tracker: SessionTracker, metrics: SessionMetrics) => CallCounts;
   readonly cost: (tracker: CostTracker) => CostMetrics;
+  readonly ledger: (tracker: CostTracker) => PersistedUsageLedger | undefined;
   readonly models: (tracker: ModelUsageTracker) => Readonly<Record<string, ModelBreakdownEntry>>;
   readonly quality: (tracker: QualityProxyTracker) => QualityProxyRawCounts;
   readonly efficiency: (scorer: EfficiencyScorer) => [EfficiencyScore | null, number];
@@ -2219,6 +2620,7 @@ interface TrackerReads {
 const HELD: TrackerReads = {
   calls: (_, metrics) => metrics,
   cost: (tracker) => tracker.getMetrics(),
+  ledger: (tracker) => tracker.getUsageLedger(),
   models: (tracker) => tracker.getRawBreakdown(),
   quality: (tracker) => tracker.getRawCounts(),
   efficiency: (scorer) => [scorer.getSessionAverage(), scorer.getSessionSampleCount()],
@@ -2229,6 +2631,7 @@ const HELD: TrackerReads = {
 const OWN: TrackerReads = {
   calls: (tracker) => tracker.getOwnCallCounts(),
   cost: (tracker) => tracker.getOwnMetrics(),
+  ledger: (tracker) => tracker.getOwnUsageLedger(),
   models: (tracker) => tracker.getOwnRawBreakdown(),
   quality: (tracker) => tracker.getOwnRawCounts(),
   efficiency: (scorer) => [scorer.getOwnSessionAverage(), scorer.getScores().length],
@@ -2267,6 +2670,7 @@ function summaryOf(sources: BuildSessionSummarySources, reads: TrackerReads): Fu
   const sessionMetrics = sessionTracker.getMetrics();
   const calls = reads.calls(sessionTracker, sessionMetrics);
   const costMetrics = costTracker ? reads.cost(costTracker) : null;
+  const usageLedger = costTracker ? reads.ledger(costTracker) : undefined;
   const turnAttributionMetrics = sources.turnCostAttributor?.getMetrics() ?? null;
   const attribution =
     sources.costTracker || sources.turnCostAttributor
@@ -2484,6 +2888,7 @@ function summaryOf(sources: BuildSessionSummarySources, reads: TrackerReads): Fu
       ? reads.quality(sources.qualityProxyTracker)
       : ZERO_QUALITY_PROXY_COUNTS,
     attribution,
+    ...(usageLedger !== undefined && { usageLedger }),
   };
 }
 
@@ -2573,6 +2978,7 @@ export interface SerializedFullSessionSummary {
   readonly estimatedByDay?: unknown;
   readonly byteEstimates?: unknown;
   readonly exactTotals?: unknown;
+  readonly usageLedger?: unknown;
   readonly tokensInput?: unknown;
   readonly tokensOutput?: unknown;
   readonly tokensThinking?: unknown;
@@ -3016,6 +3422,7 @@ export function deserializeFullSessionSummary(
     ),
     byteEstimates: parseByteEstimates(obj.byteEstimates),
     exactTotals: parseExactTotals(obj.exactTotals),
+    usageLedger: parsePersistedUsageLedger(obj.usageLedger),
     tokensInput: typeof obj.tokensInput === 'number' ? obj.tokensInput : 0,
     tokensOutput: typeof obj.tokensOutput === 'number' ? obj.tokensOutput : 0,
     tokensThinking: typeof obj.tokensThinking === 'number' ? obj.tokensThinking : 0,
@@ -3047,44 +3454,36 @@ export function deserializeFullSessionSummary(
     ...(typeof obj.teamName === 'string' && { teamName: obj.teamName }),
     ...(typeof obj.teammateName === 'string' && { teammateName: obj.teammateName }),
     timeline: Array.isArray(obj.timeline)
-      ? obj.timeline
-          .filter(
-            (e): e is Record<string, unknown> =>
-              typeof e === 'object' &&
-              e !== null &&
-              typeof e.timestamp === 'number' &&
-              typeof e.toolName === 'string',
-          )
-          .map((e) => ({
-            timestamp: e.timestamp as number,
-            toolName: e.toolName as string,
-            toolUseId: typeof e.toolUseId === 'string' ? e.toolUseId : undefined,
-            durationMs: typeof e.durationMs === 'number' ? e.durationMs : null,
-            success: typeof e.success === 'boolean' ? e.success : true,
-            filePath: typeof e.filePath === 'string' ? e.filePath : undefined,
-            command: typeof e.command === 'string' ? e.command : undefined,
-            cwd: typeof e.cwd === 'string' ? e.cwd : undefined,
-            isTestCommand: typeof e.isTestCommand === 'boolean' ? e.isTestCommand : undefined,
-            isBuildCommand: typeof e.isBuildCommand === 'boolean' ? e.isBuildCommand : undefined,
-            isLintCommand: typeof e.isLintCommand === 'boolean' ? e.isLintCommand : undefined,
-            errorType: typeof e.errorType === 'string' ? e.errorType : undefined,
-            skillName: typeof e.skillName === 'string' ? e.skillName : undefined,
-            agentType: typeof e.agentType === 'string' ? e.agentType : undefined,
-            createdPrNumber:
-              typeof e.createdPrNumber === 'string' && /^\d{1,9}$/.test(e.createdPrNumber)
-                ? e.createdPrNumber
-                : undefined,
-            createdPrRepo: parsePrRepo(e.createdPrRepo),
-            mcpPrNumber:
-              typeof e.mcpPrNumber === 'string' && /^\d{1,9}$/.test(e.mcpPrNumber)
-                ? e.mcpPrNumber
-                : undefined,
-            mcpPrRepo:
-              typeof e.mcpPrRepo === 'string' && /^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(e.mcpPrRepo)
-                ? e.mcpPrRepo
-                : undefined,
-            runInBackground: e.runInBackground === true || undefined,
-          }))
+      ? obj.timeline.filter(isSavedCall).map((e) => ({
+          timestamp: e.timestamp,
+          toolName: e.toolName,
+          toolUseId: typeof e.toolUseId === 'string' ? e.toolUseId : undefined,
+          durationMs: typeof e.durationMs === 'number' ? e.durationMs : null,
+          success: typeof e.success === 'boolean' ? e.success : true,
+          filePath: typeof e.filePath === 'string' ? e.filePath : undefined,
+          command: typeof e.command === 'string' ? e.command : undefined,
+          cwd: typeof e.cwd === 'string' ? e.cwd : undefined,
+          isTestCommand: typeof e.isTestCommand === 'boolean' ? e.isTestCommand : undefined,
+          isBuildCommand: typeof e.isBuildCommand === 'boolean' ? e.isBuildCommand : undefined,
+          isLintCommand: typeof e.isLintCommand === 'boolean' ? e.isLintCommand : undefined,
+          errorType: typeof e.errorType === 'string' ? e.errorType : undefined,
+          skillName: typeof e.skillName === 'string' ? e.skillName : undefined,
+          agentType: typeof e.agentType === 'string' ? e.agentType : undefined,
+          createdPrNumber:
+            typeof e.createdPrNumber === 'string' && /^\d{1,9}$/.test(e.createdPrNumber)
+              ? e.createdPrNumber
+              : undefined,
+          createdPrRepo: parsePrRepo(e.createdPrRepo),
+          mcpPrNumber:
+            typeof e.mcpPrNumber === 'string' && /^\d{1,9}$/.test(e.mcpPrNumber)
+              ? e.mcpPrNumber
+              : undefined,
+          mcpPrRepo:
+            typeof e.mcpPrRepo === 'string' && /^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(e.mcpPrRepo)
+              ? e.mcpPrRepo
+              : undefined,
+          runInBackground: e.runInBackground === true || undefined,
+        }))
       : undefined,
     toolSelectionMetrics,
     modelBreakdown,

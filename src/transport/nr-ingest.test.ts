@@ -3,6 +3,8 @@ import {
   toolCallToNrEvent,
   turnCostToNrEvents,
   skillRunToNrEvent,
+  skillRunNoteToNrEvent,
+  skillRunSummaryToNrEvent,
   workUnitToNrEvent,
   codingTaskToNrEvent,
   antiPatternToNrEvent,
@@ -43,9 +45,12 @@ import { TurnCostAttributor } from '../metrics/turn-cost-attributor.js';
 import type { TokenUsage } from '../core/index.js';
 import type { ResolvedTier } from './tier-types.js';
 import { VERSION } from '../version.js';
-import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
+import { HookEventProcessor } from '../hooks/event-processor.js';
+import { appendToHookBuffer } from '../storage/hook-buffer.js';
+import { LocalStore } from '../storage/local-store.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -1392,13 +1397,12 @@ describe('NrIngestManager', () => {
     it('emits the five ai.git.* metrics on stop when a gitEfficiencyTracker is provided, tagged with developer/session attrs', async () => {
       const sessionTracker = new SessionTracker('git-metrics-session');
       const gitEfficiencyTracker = new GitEfficiencyTracker();
-      gitEfficiencyTracker.recordToolCall(makeRecord({ command: 'git commit -m "x"' }));
-      gitEfficiencyTracker.recordToolCall(makeRecord({ command: 'git push origin feature' }));
-      gitEfficiencyTracker.recordToolCall(
-        makeRecord({ command: 'git push --force origin feature' }),
-      );
-      gitEfficiencyTracker.recordToolCall(makeRecord({ command: 'gh pr create --title "x"' }));
-      gitEfficiencyTracker.recordToolCall(makeRecord({ command: 'gh pr merge 1' }));
+      const own = (command: string) => makeRecord({ sessionId: 'sess-git-1', command });
+      gitEfficiencyTracker.recordToolCall(own('git commit -m "x"'));
+      gitEfficiencyTracker.recordToolCall(own('git push origin feature'));
+      gitEfficiencyTracker.recordToolCall(own('git push --force origin feature'));
+      gitEfficiencyTracker.recordToolCall(own('gh pr create --title "x"'));
+      gitEfficiencyTracker.recordToolCall(own('gh pr merge 1'));
 
       const manager = new NrIngestManager(
         makeIngestOptions({
@@ -1434,6 +1438,175 @@ describe('NrIngestManager', () => {
       }
     });
 
+    describe('ai.git.* per session', () => {
+      const gitGauges = async (
+        tracker: GitEfficiencyTracker,
+        sessionTraceId: string,
+      ): Promise<Record<string, number>> => {
+        mockSendMetrics.mockClear();
+        const manager = new NrIngestManager(
+          makeIngestOptions({ gitEfficiencyTracker: tracker, sessionTraceId }),
+        );
+        manager.start();
+        await manager.stop();
+        const sent = (mockSendMetrics.mock.calls[0] as unknown[])[0] as Array<{
+          name: string;
+          attributes?: Record<string, unknown>;
+          value: { sum: number };
+        }>;
+        const gauges: Record<string, number> = {};
+        for (const m of sent) {
+          if (!m.name.startsWith('ai.git.')) continue;
+          expect(m.attributes?.session_id).toBe(sessionTraceId);
+          gauges[m.name] = m.value.sum;
+        }
+        return gauges;
+      };
+
+      const earlierSessionMadeAPr = (tracker: GitEfficiencyTracker): void => {
+        const earlier = (command: string, timestamp: number) =>
+          makeRecord({ sessionId: 'sess-a', command, timestamp });
+        tracker.recordToolCall(earlier('git commit -m "a"', 1_000));
+        tracker.recordToolCall(earlier('git push origin a', 2_000));
+        tracker.recordToolCall(earlier('git push --force origin a', 3_000));
+        tracker.recordToolCall(earlier('gh pr create --fill', 4_000));
+        tracker.recordToolCall(earlier('gh pr merge 3', 5_000));
+      };
+
+      it("sends only the reporting session's own events, not the day's other sessions", async () => {
+        const tracker = new GitEfficiencyTracker();
+        earlierSessionMadeAPr(tracker);
+        tracker.replayTimeline([
+          {
+            timestamp: 6_000,
+            toolName: 'Bash',
+            durationMs: 10,
+            success: true,
+            command: 'gh pr create --fill',
+          },
+        ]);
+        tracker.hydrateGitLog([{ timestamp: 7_000, hash: 'abc1234' }]);
+        tracker.recordToolCall(
+          makeRecord({ sessionId: 'sess-b', command: 'git commit -m "b"', timestamp: 60_000 }),
+        );
+
+        expect(await gitGauges(tracker, 'sess-b')).toEqual({
+          'ai.git.commit_count': 1,
+          'ai.git.push_count': 0,
+          'ai.git.force_push_count': 0,
+          'ai.git.pr_created': 0,
+          'ai.git.pr_merged': 0,
+        });
+      });
+
+      it('counts each session only under its own id, as a stale id and then the corrected one report', async () => {
+        const tracker = new GitEfficiencyTracker();
+        earlierSessionMadeAPr(tracker);
+        tracker.recordToolCall(
+          makeRecord({
+            sessionId: 'sess-b',
+            toolName: 'mcp__github__create_pull_request',
+            createdPrNumber: '8',
+            timestamp: 60_000,
+          }),
+        );
+
+        expect(await gitGauges(tracker, 'sess-a')).toEqual({
+          'ai.git.commit_count': 1,
+          'ai.git.push_count': 2,
+          'ai.git.force_push_count': 1,
+          'ai.git.pr_created': 1,
+          'ai.git.pr_merged': 1,
+        });
+        expect(await gitGauges(tracker, 'sess-b')).toEqual({
+          'ai.git.commit_count': 0,
+          'ai.git.push_count': 0,
+          'ai.git.force_push_count': 0,
+          'ai.git.pr_created': 1,
+          'ai.git.pr_merged': 0,
+        });
+      });
+
+      it('sends every session a --local process drained under its local- id, as its cost is', async () => {
+        const tracker = new GitEfficiencyTracker();
+        earlierSessionMadeAPr(tracker);
+        tracker.replayTimeline([
+          {
+            timestamp: 6_000,
+            toolName: 'Bash',
+            durationMs: 10,
+            success: true,
+            command: 'gh pr create --fill',
+          },
+        ]);
+        tracker.hydrateGitLog([{ timestamp: 7_000, hash: 'abc1234' }]);
+        tracker.recordToolCall(
+          makeRecord({ sessionId: 'sess-b', command: 'git commit -m "b"', timestamp: 60_000 }),
+        );
+
+        expect(await gitGauges(tracker, 'local-1700000000000')).toEqual({
+          'ai.git.commit_count': 2,
+          'ai.git.push_count': 2,
+          'ai.git.force_push_count': 1,
+          'ai.git.pr_created': 1,
+          'ai.git.pr_merged': 1,
+        });
+      });
+
+      it('sends none of the sessions drained under a pending- id, which its adopted id reports', async () => {
+        const tracker = new GitEfficiencyTracker();
+        earlierSessionMadeAPr(tracker);
+
+        expect(await gitGauges(tracker, 'pending-1700000000000')).toEqual({
+          'ai.git.commit_count': 0,
+          'ai.git.push_count': 0,
+          'ai.git.force_push_count': 0,
+          'ai.git.pr_created': 0,
+          'ai.git.pr_merged': 0,
+        });
+      });
+
+      it('leaves out a session a live --stdio engine owns when --local drains the shared store', async () => {
+        const storeDir = mkdtempSync(resolve(tmpdir(), 'nr-ingest-git-local-'));
+        try {
+          const commit = (sessionId: string, toolUseId: string, timestamp: number): void => {
+            const call = {
+              tool: 'Bash',
+              sessionId,
+              toolUseId,
+              toolInput: { command: 'git commit -m x' },
+            };
+            const buffer = resolve(storeDir, `buffer-${sessionId}.jsonl`);
+            appendToHookBuffer(buffer, JSON.stringify({ ...call, mode: 'pre', timestamp }) + '\n');
+            appendToHookBuffer(
+              buffer,
+              JSON.stringify({ ...call, mode: 'post', timestamp: timestamp + 10, success: true }) +
+                '\n',
+            );
+          };
+          commit('sess-owned', 'toolu_owned', 1_000);
+          commit('sess-ownerless', 'toolu_ownerless', 2_000);
+          writeFileSync(resolve(storeDir, 'active-sess-owned.pid'), String(process.pid));
+
+          const tracker = new GitEfficiencyTracker();
+          const processor = new HookEventProcessor({
+            store: new LocalStore(storeDir),
+            onRecord: (record) => tracker.recordToolCall(record),
+            drainAllSessions: true,
+          });
+          processor.start();
+          processor.stop();
+
+          expect(await gitGauges(tracker, 'local-1700000000000')).toMatchObject({
+            'ai.git.commit_count': 1,
+          });
+          expect(existsSync(resolve(storeDir, 'buffer-sess-owned.jsonl'))).toBe(true);
+        } finally {
+          rmSync(storeDir, { recursive: true, force: true });
+        }
+      });
+    });
+
     it('emitSessionGauges is a no-op after stop()', async () => {
       const sessionTracker = new SessionTracker('stopped-session');
       sessionTracker.recordToolCall(makeRecord({ toolName: 'Read', filePath: '/a.ts' }));
@@ -1447,9 +1620,9 @@ describe('NrIngestManager', () => {
       const recordMetricSpy = jest.spyOn(
         (
           manager as unknown as {
-            primaryScheduler: { recordMetric: (...args: unknown[]) => void };
+            metricSchedulers: { recordMetric: (...args: unknown[]) => void }[];
           }
-        ).primaryScheduler,
+        ).metricSchedulers[0],
         'recordMetric',
       );
 
@@ -3943,6 +4116,174 @@ describe('NrIngestManager — tier construction', () => {
     expect((mockSendMetrics.mock.calls[0] as unknown[])[1]).toBe('lk-personal');
   });
 
+  describe('collectorHost per tier', () => {
+    const nrTier = (name: string, key: string, collectorHost?: string): ResolvedTier =>
+      makeTier({
+        name,
+        destination: { type: 'nr', licenseKey: key, ...(collectorHost && { collectorHost }) },
+        eventTypes: ['*'],
+        metrics: true,
+      });
+
+    function hostsSentWithKey(mock: typeof mockSendEvents, licenseKey: string): unknown[] {
+      return (mock.mock.calls as unknown[][])
+        .filter((call) => call[1] === licenseKey)
+        .map((call) => (call[2] as { collectorHost?: string | null }).collectorHost);
+    }
+
+    it('sends each tier to its own host, a tier without one to the top-level host', async () => {
+      const manager = new NrIngestManager(
+        makeIngestOptions({
+          transportOptions: { collectorHost: 'staging' },
+          tiers: [
+            nrTier('it', 'lk-it', 'us'),
+            nrTier('mine', 'lk-mine'),
+            nrTier('eu', 'lk-eu', 'eu'),
+          ],
+        }),
+      );
+
+      manager.ingestToolCall(makeRecord());
+      manager.start();
+      await manager.stop();
+
+      for (const mock of [mockSendEvents, mockSendMetrics]) {
+        expect(hostsSentWithKey(mock, 'lk-it')).toEqual(['us']);
+        expect(hostsSentWithKey(mock, 'lk-mine')).toEqual(['staging']);
+        expect(hostsSentWithKey(mock, 'lk-eu')).toEqual(['eu']);
+      }
+    });
+
+    it('sends the primary tier audit logs to the primary tier host', async () => {
+      const manager = new NrIngestManager(
+        makeIngestOptions({
+          transportOptions: { collectorHost: 'staging' },
+          tiers: [nrTier('it', 'lk-it', 'eu'), nrTier('mine', 'lk-mine')],
+        }),
+      );
+
+      manager.ingestAuditRecord({
+        id: 'audit-1',
+        timestamp: 1_700_000_000_000,
+        sessionId: 's1',
+        action: 'HookInstall' as const,
+        tool: 'nr_observe_install_hooks',
+        detail: 'HookInstall: /home/dev/.claude/settings.json',
+        developer: 'dev',
+      });
+      manager.start();
+      await manager.stop();
+
+      expect(mockSendLogs).toHaveBeenCalled();
+      for (const call of mockSendLogs.mock.calls as unknown[][]) {
+        expect(call[1]).toBe('lk-it');
+        expect((call[2] as { collectorHost?: string }).collectorHost).toBe('eu');
+      }
+    });
+  });
+
+  describe('metrics: true on a non-primary tier', () => {
+    const teamTier = (overrides?: Partial<ResolvedTier>): ResolvedTier =>
+      makeTier({
+        name: 'team',
+        destination: { type: 'nr', licenseKey: 'lk-team', accountId: '67890' },
+        eventTypes: ['AiCodingTask'],
+        metrics: true,
+        ...overrides,
+      });
+
+    function metricNamesSentWithKey(licenseKey: string): string[] {
+      const names: string[] = [];
+      for (const call of mockSendMetrics.mock.calls as unknown[][]) {
+        if (call[1] !== licenseKey) continue;
+        for (const metric of call[0] as Array<{ name: string }>) names.push(metric.name);
+      }
+      return names.sort();
+    }
+
+    it('sends the same gauges through the primary tier and the opted-in tier, each with its own key', async () => {
+      const manager = new NrIngestManager(makeIngestOptions({ tiers: [makeTier(), teamTier()] }));
+
+      manager.ingestToolCall(makeRecord());
+      manager.start();
+      await manager.stop();
+
+      const primary = metricNamesSentWithKey('lk-personal');
+      expect(primary).toContain('ai.tool.call_count');
+      expect(metricNamesSentWithKey('lk-team')).toEqual(primary);
+    });
+
+    it('leaves a tier without the flag out of the metric stream', async () => {
+      const manager = new NrIngestManager(
+        makeIngestOptions({ tiers: [makeTier(), teamTier({ metrics: undefined })] }),
+      );
+
+      manager.ingestToolCall(makeRecord());
+      manager.start();
+      await manager.stop();
+
+      expect(metricNamesSentWithKey('lk-team')).toEqual([]);
+    });
+
+    it('keeps delivering to the primary tier when the opted-in tier fails', async () => {
+      mockSendMetrics.mockImplementation(async (...args: unknown[]) =>
+        args[1] === 'lk-team'
+          ? { success: false, statusCode: 503, retryCount: 0 }
+          : { success: true, statusCode: 200, retryCount: 0 },
+      );
+      try {
+        const manager = new NrIngestManager(makeIngestOptions({ tiers: [makeTier(), teamTier()] }));
+
+        manager.ingestToolCall(makeRecord());
+        manager.start();
+        await manager.stop();
+
+        expect(metricNamesSentWithKey('lk-personal')).toContain('ai.tool.call_count');
+      } finally {
+        mockSendMetrics.mockResolvedValue({ success: true, statusCode: 200, retryCount: 0 });
+      }
+    });
+
+    it('keeps delivering to the opted-in tier when the primary tier fails', async () => {
+      mockSendMetrics.mockImplementation(async (...args: unknown[]) =>
+        args[1] === 'lk-personal'
+          ? { success: false, statusCode: 503, retryCount: 0 }
+          : { success: true, statusCode: 200, retryCount: 0 },
+      );
+      try {
+        const manager = new NrIngestManager(makeIngestOptions({ tiers: [makeTier(), teamTier()] }));
+
+        manager.ingestToolCall(makeRecord());
+        manager.start();
+        await manager.stop();
+
+        expect(metricNamesSentWithKey('lk-team')).toContain('ai.tool.call_count');
+      } finally {
+        mockSendMetrics.mockResolvedValue({ success: true, statusCode: 200, retryCount: 0 });
+      }
+    });
+
+    it('names the tier when a non-retryable metric batch is dropped', async () => {
+      mockSendMetrics.mockImplementation(async (...args: unknown[]) =>
+        args[1] === 'lk-team'
+          ? { success: false, statusCode: 403, retryCount: 0 }
+          : { success: true, statusCode: 200, retryCount: 0 },
+      );
+      try {
+        const manager = new NrIngestManager(makeIngestOptions({ tiers: [makeTier(), teamTier()] }));
+
+        manager.ingestToolCall(makeRecord());
+        manager.start();
+        await manager.stop();
+
+        const logged = (stderrSpy.mock.calls as unknown[][]).map((c) => String(c[0])).join('\n');
+        expect(logged).toMatch(/"tier":"team"[^\n]*Dropping non-retryable metric batch/);
+      } finally {
+        mockSendMetrics.mockResolvedValue({ success: true, statusCode: 200, retryCount: 0 });
+      }
+    });
+  });
+
   it("sends the primary tier's events with that tier's licenseKey", async () => {
     const manager = new NrIngestManager(
       makeIngestOptions({
@@ -4465,20 +4806,25 @@ describe('NrIngestManager.ingestSkillRun()', () => {
   });
 });
 
+const CLOSED_RUN: ClosedSkillRun = {
+  stamp: { name: 'review', source: 'slash', runId: 'run-1' },
+  sessionId: 'sess-1',
+  startedAt: 1_700_000_000_000,
+  endedAt: 1_700_000_002_500,
+  toolCallCount: 3,
+  pricedCallCount: 2,
+  errorCount: 1,
+  retryAlertCount: 2,
+  antiPatternCount: 3,
+  costUsd: 0.25,
+  inputTokens: 1_000,
+  outputTokens: 200,
+  cacheReadTokens: 30,
+  cacheCreationTokens: 4,
+};
+
 describe('AiWorkUnit', () => {
-  const run: ClosedSkillRun = {
-    stamp: { name: 'review', source: 'slash', runId: 'run-1' },
-    sessionId: 'sess-1',
-    startedAt: 1_700_000_000_000,
-    endedAt: 1_700_000_002_500,
-    toolCallCount: 3,
-    pricedCallCount: 2,
-    costUsd: 0.25,
-    inputTokens: 1_000,
-    outputTokens: 200,
-    cacheReadTokens: 30,
-    cacheCreationTokens: 4,
-  };
+  const run = CLOSED_RUN;
 
   it('emits an unstamped main-agent run as claude-code, untagged, with no parent session', () => {
     const event = workUnitToNrEvent(run, {
@@ -4530,6 +4876,140 @@ describe('AiWorkUnit', () => {
         parent_session_id: 'trace-1',
         agent_id: 'agent-9',
         developer: 'test-dev',
+      },
+    ]);
+  });
+});
+
+describe('AiSkillRunSummary', () => {
+  const run = CLOSED_RUN;
+  const outcome = {
+    outcome: 'partial',
+    outcomeSource: 'inferred',
+    inferredOutcome: 'partial',
+  } as const;
+
+  it('carries how the run went and none of its cost, tokens or duration', () => {
+    const event = skillRunSummaryToNrEvent(run, outcome, {
+      developer: 'dev1',
+      appName: 'my-app',
+      sessionId: 'sess-1',
+      teamId: 'team-a',
+    });
+
+    expect(event).toStrictEqual({
+      eventType: 'AiSkillRunSummary',
+      event_version: 1,
+      timestamp: 1_700_000_002_500,
+      skill_name: 'review',
+      skill_source: 'slash',
+      skill_run_id: 'run-1',
+      started_at: 1_700_000_000_000,
+      tool_call_count: 3,
+      error_count: 1,
+      retry_alert_count: 2,
+      anti_pattern_count: 3,
+      outcome: 'partial',
+      outcome_source: 'inferred',
+      inferred_outcome: 'partial',
+      developer: 'dev1',
+      app_name: 'my-app',
+      platform: 'claude-code',
+      session_id: 'sess-1',
+      team_id: 'team-a',
+    });
+  });
+
+  it('carries the skill file identity when the run has one', () => {
+    const event = skillRunSummaryToNrEvent(
+      { ...run, identity: { hash: 'abc123def456', origin: 'plugin', owner: 'Jesse Vincent' } },
+      outcome,
+      { developer: 'dev1', appName: 'my-app' },
+    );
+
+    expect(event).toMatchObject({
+      skill_hash: 'abc123def456',
+      skill_origin: 'plugin',
+      skill_owner: 'Jesse Vincent',
+    });
+  });
+
+  it('leaves identity attributes off when the skill file was not found', () => {
+    const event = skillRunSummaryToNrEvent({ ...run, identity: { origin: 'plugin' } }, outcome, {
+      developer: 'dev1',
+      appName: 'my-app',
+    });
+
+    expect(event.skill_origin).toBe('plugin');
+    expect(event).not.toHaveProperty('skill_hash');
+    expect(event).not.toHaveProperty('skill_owner');
+    expect(
+      skillRunSummaryToNrEvent(run, outcome, { developer: 'd', appName: 'a' }),
+    ).not.toHaveProperty('skill_origin');
+  });
+
+  it('carries a reported outcome and its reason beside the inferred one', () => {
+    const event = skillRunSummaryToNrEvent(
+      run,
+      {
+        outcome: 'succeeded',
+        outcomeSource: 'reported',
+        inferredOutcome: 'partial',
+        reason: 'all_green',
+      },
+      { developer: 'dev1', appName: 'my-app' },
+    );
+    expect(event).toMatchObject({
+      outcome: 'succeeded',
+      outcome_source: 'reported',
+      inferred_outcome: 'partial',
+      outcome_reason: 'all_green',
+    });
+  });
+
+  it('puts the notes on their own event, redacted, and keeps them off the summary', () => {
+    const note = skillRunNoteToNrEvent(
+      { skillRunId: 'run-1', notes: 'used key AKIAIOSFODNN7EXAMPLE', timestamp: 5 },
+      { developer: 'dev1', appName: 'my-app', sessionId: 'sess-1' },
+    );
+    expect(note).toMatchObject({
+      eventType: 'AiSkillRunNote',
+      skill_run_id: 'run-1',
+      session_id: 'sess-1',
+    });
+    expect(String(note.notes)).not.toContain('AKIAIOSFODNN7EXAMPLE');
+    expect(
+      skillRunSummaryToNrEvent(run, outcome, { developer: 'dev1', appName: 'my-app' }),
+    ).not.toHaveProperty('notes');
+  });
+
+  it('joins the AiWorkUnit row of the same run on the skill attributes', () => {
+    const attrs = { developer: 'dev1', appName: 'my-app', sessionId: 'sess-1' };
+    const summary = skillRunSummaryToNrEvent(run, outcome, attrs);
+    const unit = workUnitToNrEvent(run, attrs);
+
+    for (const key of ['skill_name', 'skill_source', 'skill_run_id', 'started_at', 'timestamp']) {
+      expect(summary[key]).toBe(unit[key]);
+    }
+  });
+
+  it('routes a run with no session under the manager session, next to its AiWorkUnit', async () => {
+    const manager = new NrIngestManager(makeIngestOptions({ sessionTraceId: 'trace-1' }));
+    manager.ingestSkillRunSummary({ ...run, sessionId: null, agentId: 'agent-9' }, outcome);
+    manager.start();
+    await manager.stop();
+
+    const sentEvents = (mockSendEvents.mock.calls[0] as unknown[])[0] as Array<
+      Record<string, unknown>
+    >;
+    expect(sentEvents.filter((e) => e.eventType === 'AiSkillRunSummary')).toMatchObject([
+      {
+        skill_run_id: 'run-1',
+        session_id: 'trace-1',
+        parent_session_id: 'trace-1',
+        agent_id: 'agent-9',
+        developer: 'test-dev',
+        error_count: 1,
       },
     ]);
   });

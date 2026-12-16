@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "hooks": {
+    "PreToolUse": [
+      { "type": "command", "command": "echo audit-pre", "powershell": "echo audit-pre" }
+    ],
+    "SessionStart": [{ "type": "command", "command": "echo session-start" }]
+  },
+  "team": "keep-me"
+}

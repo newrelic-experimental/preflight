@@ -38,6 +38,7 @@ import { parseToolSpecificFields } from './tool-parsers.js';
 import { DRAIN_SEAL } from '../storage/hook-buffer.js';
 import { sessionBreadcrumbs } from './session-resolver.js';
 import { HookEventProcessor } from './event-processor.js';
+import { GitEfficiencyTracker } from '../metrics/git-efficiency-tracker.js';
 import { LocalStore } from '../storage/local-store.js';
 import type { ToolCallRecord } from '../storage/types.js';
 
@@ -1603,7 +1604,7 @@ describe('collector-script', () => {
         env: 'export API_TOKEN="a b"',
       };
       const redacted = {
-        steps: [{ run: '\x1b[32mcurl [REDACTED] x' }, 'curl -"[REDACTED] y'],
+        steps: [{ run: '\x1b[32mcurl [REDACTED] x' }, 'curl -"u" [REDACTED] y'],
         'mysql [REDACTED]': 1,
         env: 'export API_[REDACTED]',
       };
@@ -2637,6 +2638,77 @@ describe('collector-script', () => {
     });
   });
 
+  describe('GitHub MCP pull request calls from Cursor and Windsurf hooks', () => {
+    type Call = (tool: string, result: unknown) => Record<string, unknown>[];
+    const args = { owner: 'acme', repo: 'widgets', pullNumber: 7 };
+    const toolResult = (text: string, isError?: boolean) => ({
+      content: [{ type: 'text', text }],
+      ...(isError !== undefined && { isError }),
+    });
+    const failed = (text: string) => JSON.stringify(toolResult(text, true));
+    const succeeded = (text: string, isError?: false) => JSON.stringify(toolResult(text, isError));
+
+    const cursorCall: Call = (tool, result) => {
+      const call = {
+        conversation_id: 'conv-pr',
+        mcp_server_name: 'github',
+        tool_name: tool,
+        tool_input: JSON.stringify(args),
+      };
+      return [
+        { ...call, hook_event_name: 'beforeMCPExecution' },
+        { ...call, hook_event_name: 'afterMCPExecution', result_json: result, duration: 120 },
+      ];
+    };
+    const windsurfCall: Call = (tool, result) => {
+      const toolInfo = { mcp_server_name: 'github', mcp_tool_name: tool, mcp_tool_arguments: args };
+      return [
+        { agent_action_name: 'pre_mcp_tool_use', trajectory_id: 'traj-pr', tool_info: toolInfo },
+        {
+          agent_action_name: 'post_mcp_tool_use',
+          trajectory_id: 'traj-pr',
+          tool_info: { ...toolInfo, mcp_result: result },
+        },
+      ];
+    };
+
+    function prCounts(...payloads: Record<string, unknown>[]) {
+      for (const payload of payloads) processHook(JSON.stringify(payload));
+      const tracker = new GitEfficiencyTracker();
+      const store = new LocalStore(tmpDir);
+      new HookEventProcessor({ store, onRecord: (r) => tracker.recordToolCall(r) }).processEvents(
+        store.drainBuffer(),
+      );
+      const { created, merged } = tracker.getMetrics().prMetrics;
+      return { created, merged };
+    }
+
+    it.each([
+      ['Cursor', cursorCall],
+      ['Windsurf', windsurfCall],
+    ])('%s counts a create or merge only when the tool result is not an error', (_label, call) => {
+      const counts = prCounts(
+        ...call('create_pull_request', failed('422 Validation Failed')),
+        ...call('merge_pull_request', failed('405 Pull Request is not mergeable')),
+        ...call('create_pull_request', succeeded('https://github.com/acme/widgets/pull/8')),
+        ...call('merge_pull_request', succeeded('Pull request successfully merged', false)),
+      );
+
+      expect(counts).toEqual({ created: 1, merged: 1 });
+    });
+
+    it('reads a failed Windsurf merge whose mcp_result is an object', () => {
+      const counts = prCounts(
+        ...windsurfCall(
+          'merge_pull_request',
+          toolResult('405 Pull Request is not mergeable', true),
+        ),
+      );
+
+      expect(counts).toEqual({ created: 0, merged: 0 });
+    });
+  });
+
   describe('self-reported token usage from post-MCP hooks', () => {
     const report = {
       report_id: 'r-7c1d9e42',
@@ -3531,6 +3603,86 @@ describe('collector-script', () => {
       expect(readFileSync(crumbs('unattributed').ppid, 'utf-8')).toBe('sess-codex');
     });
 
+    describe('Cursor hooks', () => {
+      const CURSOR_ENV = {
+        CURSOR_VERSION: '3.1.0',
+        CURSOR_PROJECT_DIR: '/projects/test',
+        CLAUDE_PROJECT_DIR: '/projects/test',
+      };
+      // cursor.com/docs/agent/hooks: sessionStart and sessionEnd carry session_id, equal to conversation_id.
+      const cursorHook = (hook_event_name: string, extra: Record<string, unknown> = {}) =>
+        JSON.stringify({
+          hook_event_name,
+          conversation_id: 'cursor-conv',
+          session_id: 'cursor-conv',
+          cursor_version: '3.1.0',
+          workspace_roots: ['/projects/test'],
+          ...extra,
+        });
+      const writers = () => readdirSync(resolve(tmpDir, 'breadcrumbs'));
+      const ppidCrumb = (writer: string) =>
+        resolve(tmpDir, 'breadcrumbs', writer, 'session-by-ppid', `${process.ppid}.txt`);
+
+      beforeEach(() => {
+        delete process.env.CURSOR_VERSION;
+      });
+
+      it.each([
+        ['native sessionStart', CURSOR_ENV, cursorHook('sessionStart')],
+        ['native sessionEnd', CURSOR_ENV, cursorHook('sessionEnd', { reason: 'user_close' })],
+        ['payload signal alone', {}, cursorHook('sessionStart')],
+        [
+          'Claude Code SessionStart Cursor runs from ~/.claude/settings.json',
+          CURSOR_ENV,
+          cursorHook('sessionStart', { cursor_version: undefined }),
+        ],
+      ])('files %s under cursor, never unattributed', (_name, env, payload) => {
+        Object.assign(process.env, env);
+        processHook(payload);
+        expect(writers()).toEqual(['cursor']);
+        expect(readFileSync(ppidCrumb('cursor'), 'utf-8')).toBe('cursor-conv');
+      });
+
+      it('files a Cursor hook launched from a Claude Code shell under cursor', () => {
+        Object.assign(process.env, CURSOR_ENV, {
+          CLAUDECODE: '1',
+          CLAUDE_CODE_SESSION_ID: 'sess-claude',
+        });
+        processHook(cursorHook('sessionStart'));
+        expect(writers()).toEqual(['cursor']);
+      });
+
+      it('keeps a Claude Code hook that inherits Cursor env under claude-code', () => {
+        Object.assign(process.env, CURSOR_ENV, {
+          CLAUDECODE: '1',
+          CLAUDE_CODE_SESSION_ID: 'sess-claude',
+        });
+        processHook(makePreToolUse({ session_id: 'sess-claude', cwd: '/projects/test' }));
+        expect(writers()).toEqual(['claude-code']);
+      });
+
+      it.each([
+        ['amazon-q agentSpawn', { hook_event_name: 'agentSpawn', cwd: '/projects/test' }],
+        ['pi PreToolUse', { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'p' }],
+        ['Cursor preToolUse', JSON.parse(cursorHook('preToolUse', { session_id: undefined }))],
+      ])('writes no breadcrumb for %s, which sends no session_id', (_name, payload) => {
+        Object.assign(process.env, CURSOR_ENV);
+        processHook(JSON.stringify(payload));
+        expect(existsSync(resolve(tmpDir, 'breadcrumbs'))).toBe(false);
+      });
+
+      it.each(['codex', 'gemini-cli'])('keeps a Cursor session away from a %s server', (engine) => {
+        Object.assign(process.env, CURSOR_ENV);
+        processHook(cursorHook('sessionStart', { cwd: '/projects/test' }));
+        const adapter = createDefaultRegistry()
+          .getRegistered()
+          .find((candidate) => candidate.platformName === engine)!;
+        const pool = sessionBreadcrumbs(tmpDir, sessionBreadcrumbWriters(adapter), 0);
+        expect(pool.ppid(process.ppid)).toBeNull();
+        expect(pool.cwd('/projects/test')).toBeNull();
+      });
+    });
+
     const STAMPED_HOOK_ENGINES = ['codex', 'droid', 'gemini-cli', 'opencode', 'kilocode'];
 
     const documentedStamp = (engine: string): string | undefined => {
@@ -4356,7 +4508,7 @@ describe('a tool call without tool_use_id', () => {
     const [, second, post] = bufferIds();
     expect(second).toEqual(expect.any(String));
     expect(post).toBe(second);
-    expect(mintedEntries()).toEqual([]);
+    expect(mintedEntries()).toEqual([expect.stringContaining(`.${String(second)}.`)]);
   });
 
   it.each([
@@ -4518,5 +4670,163 @@ describe('a tool call without tool_use_id', () => {
 
     expect(records).toEqual([{ at: 1_000, success: false, durationMs: null }]);
     expect(amends).toEqual([]);
+  });
+});
+
+describe('a Copilot CLI call reported without a tool id', () => {
+  // The Copilot CLI sends no tool_use_id. Another postToolUse hook can rewrite
+  // a result to failure, and then postToolUseFailure fires for the same call.
+  const SESSION = 'sess-copilot-noid';
+  const LS = { command: 'ls', description: 'List' };
+  const PWD = { command: 'pwd', description: 'Print directory' };
+
+  beforeEach(() => {
+    delete process.env.NEW_RELIC_AI_MCP_BUFFER_PATH;
+  });
+
+  const copilot = (hook_event_name: string, tool_name: string, tool_input: unknown) => {
+    const fields: Record<string, unknown> = { hook_event_name, session_id: SESSION, tool_name };
+    fields.tool_input = tool_input;
+    if (hook_event_name === 'PostToolUse') {
+      fields.tool_result = { result_type: 'success', text_result_for_llm: 'ok' };
+    }
+    if (hook_event_name === 'PostToolUseFailure') fields.error = `${tool_name} was rewritten`;
+    processHook(JSON.stringify(fields));
+  };
+  const pre = (tool: string, input: unknown = LS) => copilot('PreToolUse', tool, input);
+  const post = (tool: string, input: unknown = LS) => copilot('PostToolUse', tool, input);
+  const failure = (tool: string, input: unknown = LS) => copilot('PostToolUseFailure', tool, input);
+
+  interface Stored {
+    readonly tool: string;
+    readonly success: boolean;
+    readonly error: string | undefined;
+  }
+
+  /** What a store sees: each record, with its latest amend applied. */
+  function stored(): Stored[] {
+    const store = new LocalStore(tmpDir, SESSION);
+    const events = store.drainBuffer();
+    const byId = new Map<string, ToolCallRecord>();
+    const processor = new HookEventProcessor({
+      store,
+      onRecord: (r) => byId.set(r.id, r),
+      onRecordAmend: (r) => byId.set(r.id, r),
+    });
+    processor.processEvents(events);
+    return [...byId.values()].map((r) => ({
+      tool: r.toolName,
+      success: r.success,
+      error: r.error,
+    }));
+  }
+
+  it('stores a success post then a failure for one call as one failed call', () => {
+    pre('Bash');
+    post('Bash');
+    failure('Bash');
+
+    expect(stored()).toEqual([{ tool: 'Bash', success: false, error: 'Bash was rewritten' }]);
+  });
+
+  it('stores the pair once when its failure is reported again', () => {
+    pre('Bash');
+    post('Bash');
+    failure('Bash');
+    failure('Bash');
+
+    expect(stored()).toEqual([{ tool: 'Bash', success: false, error: 'Bash was rewritten' }]);
+  });
+
+  it('keeps two calls of one tool with the same input apart when the second fails', () => {
+    pre('Bash');
+    post('Bash');
+    pre('Bash');
+    failure('Bash');
+
+    expect(stored()).toEqual([
+      { tool: 'Bash', success: true, error: undefined },
+      { tool: 'Bash', success: false, error: 'Bash was rewritten' },
+    ]);
+  });
+
+  it.each([1, 2])('stores a single failure reported %i times as one failed call', (reports) => {
+    pre('Bash');
+    for (let i = 0; i < reports; i++) failure('Bash');
+
+    expect(stored()).toEqual([{ tool: 'Bash', success: false, error: 'Bash was rewritten' }]);
+  });
+
+  it('pairs the failure with its own call when two calls of its tool run at once', () => {
+    pre('Bash', LS);
+    pre('Bash', PWD);
+    post('Bash', LS);
+    failure('Bash', LS);
+    post('Bash', PWD);
+
+    expect(stored()).toEqual([
+      { tool: 'Bash', success: false, error: 'Bash was rewritten' },
+      { tool: 'Bash', success: true, error: undefined },
+    ]);
+  });
+
+  it('fails both calls when two parallel calls with one input are both rewritten', () => {
+    pre('Bash');
+    pre('Bash');
+    post('Bash');
+    failure('Bash');
+    post('Bash');
+    failure('Bash');
+
+    expect(stored()).toEqual([
+      { tool: 'Bash', success: false, error: 'Bash was rewritten' },
+      { tool: 'Bash', success: false, error: 'Bash was rewritten' },
+    ]);
+  });
+
+  it('gives each of two parallel calls with one input its own failure', () => {
+    pre('Bash');
+    pre('Bash');
+    failure('Bash');
+    failure('Bash');
+
+    expect(stored()).toEqual([
+      { tool: 'Bash', success: false, error: 'Bash was rewritten' },
+      { tool: 'Bash', success: false, error: 'Bash was rewritten' },
+    ]);
+  });
+
+  it('gives a genuine failure of a parallel call its own record', () => {
+    pre('Bash', LS);
+    pre('Bash', PWD);
+    post('Bash', LS);
+    failure('Bash', PWD);
+
+    expect(stored()).toEqual([
+      { tool: 'Bash', success: true, error: undefined },
+      { tool: 'Bash', success: false, error: 'Bash was rewritten' },
+    ]);
+  });
+
+  it('does not pair a failure whose input differs from the call it follows', () => {
+    pre('Bash', LS);
+    post('Bash', LS);
+    failure('Bash', PWD);
+
+    expect(stored()).toHaveLength(2);
+  });
+
+  it('does not pair a failure with a call that another call started after', () => {
+    pre('Bash');
+    post('Bash');
+    pre('Read', { path: '/projects/a.ts' });
+    post('Read', { path: '/projects/a.ts' });
+    failure('Bash');
+
+    expect(stored()).toEqual([
+      { tool: 'Bash', success: true, error: undefined },
+      { tool: 'Read', success: true, error: undefined },
+      { tool: 'Bash', success: false, error: 'Bash was rewritten' },
+    ]);
   });
 });

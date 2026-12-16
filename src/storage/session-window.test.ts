@@ -1,5 +1,4 @@
 import { localDateKey, localEndOfDay, localStartOfDay } from '../lib/date.js';
-import { todayCostOfSummary } from '../metrics/cost-tracker-seed.js';
 import type { FullSessionSummary } from './session-store.js';
 import { windowShare, windowedSessions, type ActivityWindow } from './session-window.js';
 import type { ReplayTimelineEntry } from './types.js';
@@ -44,6 +43,7 @@ describe('windowShare', () => {
       costUsd: 6,
       costByDayUsd: { [localDateKey(DAY)]: 6 },
       toolCalls: 3,
+      toolBreakdown: { Read: 3 },
     });
   });
 
@@ -84,6 +84,15 @@ describe('windowShare', () => {
     expect(share.costByDayUsd).toEqual({ [localDateKey(DAY)]: 0.6 });
     expect(share.weight).toBeCloseTo(0.6, 10);
     expect(share.toolCalls).toBe(2);
+    // A window from noon the day before takes half of that day's $0.4.
+    const fromPriorNoon = { startMs: prior + 12 * HOUR_MS, endMs: Infinity };
+    const booked = source({
+      startTime: DAY + 600_000,
+      estimatedCostUsd: 1,
+      costByDayUsd: { [localDateKey(prior)]: 0.4, [localDateKey(DAY)]: 0.6 },
+      timeline: calls(9, 10),
+    });
+    expect(windowShare(booked, fromPriorNoon).costUsd).toBeCloseTo(0.8, 10);
   });
 
   it('splits the whole cost by calls when there is no day map', () => {
@@ -92,7 +101,13 @@ describe('windowShare', () => {
 
   it('splits by elapsed time when there are no calls to go by', () => {
     const share = windowShare(source({}), fromNoon);
-    expect(share).toEqual({ weight: 0.5, costUsd: 4, costByDayUsd: {}, toolCalls: 2 });
+    expect(share).toEqual({
+      weight: 0.5,
+      costUsd: 4,
+      costByDayUsd: {},
+      toolCalls: 2,
+      toolBreakdown: {},
+    });
   });
 
   it('counts a session inside the window whole, including calls its timeline dropped', () => {
@@ -100,7 +115,13 @@ describe('windowShare', () => {
       startMs: at(0),
       endMs: Infinity,
     });
-    expect(share).toEqual({ weight: 1, costUsd: 8, costByDayUsd: {}, toolCalls: 7 });
+    expect(share).toEqual({
+      weight: 1,
+      costUsd: 8,
+      costByDayUsd: {},
+      toolCalls: 7,
+      toolBreakdown: {},
+    });
   });
 
   it('keeps cost booked to a day the session’s recorded span does not reach', () => {
@@ -132,29 +153,29 @@ describe('windowShare', () => {
       costUsd: 1,
       costByDayUsd: { [localDateKey(DAY)]: 1 },
       toolCalls: 50,
+      toolBreakdown: {},
     });
   });
 
-  it('claims no cost from a summary with no day map, calls, subagent cost or timeline, as Spend Today does', () => {
+  it('counts a summary with no day map, calls, subagent cost or timeline whole in the window it started in', () => {
     const today = { startMs: DAY, endMs: localEndOfDay(DAY) };
     const legacy = source({ toolCallCount: 0, timeline: [], estimatedCostUsd: 2 });
     const inToday = { ...legacy, startTime: at(1), endTime: at(2) };
-    const acrossMidnight = { ...legacy, startTime: DAY - HOUR_MS, endTime: at(1) };
-    for (const s of [inToday, acrossMidnight]) {
-      expect(windowShare(s, today)).toEqual({
-        weight: 0,
-        costUsd: 0,
-        costByDayUsd: {},
-        toolCalls: 0,
-      });
-      expect(todayCostOfSummary(s, localDateKey(DAY), at(12)).costUsd).toBe(0);
-    }
-    const withDayMap = { ...inToday, costByDayUsd: { [localDateKey(DAY)]: 2 } };
+    const fromYesterday = { ...legacy, startTime: DAY - HOUR_MS, endTime: at(1) };
+    expect(windowShare(inToday, today)).toMatchObject({ weight: 1, costUsd: 2 });
+    expect(windowShare(fromYesterday, today)).toEqual({
+      weight: 0,
+      costUsd: 0,
+      costByDayUsd: {},
+      toolCalls: 0,
+      toolBreakdown: {},
+    });
+    const withDayMap = { ...fromYesterday, costByDayUsd: { [localDateKey(DAY)]: 2 } };
     expect(windowShare(withDayMap, today).costUsd).toBe(2);
   });
 
   it('counts nothing for a session that ended before the window or started after it', () => {
-    const none = { weight: 0, costUsd: 0, costByDayUsd: {}, toolCalls: 0 };
+    const none = { weight: 0, costUsd: 0, costByDayUsd: {}, toolCalls: 0, toolBreakdown: {} };
     expect(windowShare(source({}), { startMs: at(17), endMs: Infinity })).toEqual(none);
     expect(windowShare(source({}), { startMs: at(0), endMs: at(8) })).toEqual(none);
     const instant = source({ endTime: at(8), durationMs: 0 });
@@ -206,6 +227,7 @@ describe('windowedSessions', () => {
       costUsd: 3,
       costByDayUsd: { [localDateKey(DAY)]: 3 },
       toolCalls: 0,
+      toolBreakdown: {},
     });
   });
 

@@ -65,7 +65,12 @@ import { breadcrumbRoot } from './session-breadcrumbs.js';
 import { redactSensitive } from '../config.js';
 import { CLAUDE_CODE_PLATFORM_NAME } from '../platforms/claude-code-adapter.js';
 import { UNATTRIBUTED_BREADCRUMB_WRITER } from '../platforms/types.js';
-import { breadcrumbWriters, hasLiveOwningEngine } from '../storage/local-store.js';
+import {
+  breadcrumbWriters,
+  isPidAlive,
+  liveOwningEnginePid,
+  sessionHeldByPid,
+} from '../storage/local-store.js';
 
 const logger = createLogger('session-resolver');
 
@@ -118,6 +123,22 @@ export interface SessionResolverOptions {
     sessionId: string;
     depth?: number;
   }) => void;
+  /** Called once when a hook with no engine stamp is what left this session unresolved. */
+  readonly onUnstampedHook?: () => void;
+}
+
+/**
+ * Whether a missed resolution can be blamed on an unstamped hook. Only an
+ * engine that reads its own writers and never the `unattributed` pool loses
+ * its session to a missing stamp. Claude Code's collector knows its hooks
+ * from Claude Code's env, so they need no stamp.
+ */
+function needsHookStamp(writers: readonly string[]): boolean {
+  return (
+    writers.length > 0 &&
+    !writers.includes(UNATTRIBUTED_BREADCRUMB_WRITER) &&
+    !writers.includes(CLAUDE_CODE_PLATFORM_NAME)
+  );
 }
 
 /**
@@ -511,7 +532,9 @@ export async function resolveSessionId(
   }
 
   const startTime = Date.now();
+  const processStartMs = startTime - process.uptime() * 1000;
   let warnedAt60s = false;
+  let warnedUnstamped = false;
   let attempt = 0;
   // Computed at most once, lazily, and only after a direct-ppid miss — on
   // non-Linux that walk costs a subprocess, and the overwhelmingly common
@@ -586,6 +609,20 @@ export async function resolveSessionId(
         if (options.signal) options.signal.removeEventListener('abort', onAbort);
         resolvePromise(sidFromCwd);
         return;
+      }
+      // Diagnosis only: an unstamped hook of one of our own ancestors is never adopted.
+      if (!warnedUnstamped && needsHookStamp(options.writers)) {
+        const pool = breadcrumbRoot(storagePath, UNATTRIBUTED_BREADCRUMB_WRITER);
+        if (
+          resolveFromBreadcrumb(pool, ppid, processStartMs) ??
+          resolveFromAncestorBreadcrumb(pool, ancestorPids, processStartMs)
+        ) {
+          warnedUnstamped = true;
+          logger.warn(
+            "This engine's hook command has no engine stamp (MCP_CLIENT), so its session breadcrumb is not read and session_id stays unresolved. Re-run the engine's hook setup in docs/ADAPTERS.md.",
+          );
+          options.onUnstampedHook?.();
+        }
       }
       const elapsed = Date.now() - startTime;
       if (!warnedAt60s && elapsed >= WARN_AFTER_MS && !options.suppressWarn) {
@@ -679,9 +716,15 @@ export type PpidBreadcrumbWatchOptions = Omit<SessionResolverOptions, 'ancestorP
  *   uncorrected whenever the guessed session's activity arrives while the
  *   lookup is failing. The retries keep spreading out, so that window lasts
  *   as long as `ps` keeps failing, not only tens of seconds.
- * - A parent-level session that already has a live owning engine is not
- *   ours. Once skipped, an id stays skipped, so a neighbour whose engine
- *   later exits is not adopted then.
+ * - A parent-level session that has a live owning engine is not ours while
+ *   that engine holds it. If the engine is later seen alive holding another
+ *   session's heartbeat, its first guess was wrong, and the session is
+ *   adopted. If it exits, whether it crashed holding the session or shut
+ *   down cleanly, the session was a neighbour's and stays skipped. A clean
+ *   shutdown removes the heartbeat before the engine exits, so an owner
+ *   alive with no heartbeat is waited on. The cost: an owner that corrects
+ *   and then exits before a tick sees it holding its new session leaves
+ *   ours skipped.
  * - Never on Linux. The collector writes a breadcrumb at each of its
  *   ancestors there (collector-script.ts's writePpidBreadcrumb()), so the
  *   host's parent is routinely a shared slot (an editor's main process, a
@@ -715,7 +758,10 @@ export async function watchPpidBreadcrumb(options: PpidBreadcrumbWatchOptions): 
   // clears it: its tick reads the slot straight away.
   let uncheckedActivity = false;
   let settled = false;
-  const skippedParentIds = new Set<string>();
+  // Parent-level sessions last seen with a live owning engine, by its pid,
+  // and those whose owner then exited, skipped for good.
+  const parentLevelOwners = new Map<string, number>();
+  const neighbourIds = new Set<string>();
 
   const stopReadingParentLevel = (reason: string): void => {
     parentLevelDone = true;
@@ -799,23 +845,36 @@ export async function watchPpidBreadcrumb(options: PpidBreadcrumbWatchOptions): 
       if (watchesParentLevel && !parentLevelDone) {
         // resolveFromAncestorBreadcrumb skips index 0, our ppid.
         const fromParent = breadcrumbs.ancestors(readParentLevelPids());
-        if (fromParent && !skippedParentIds.has(fromParent.sessionId)) {
+        if (fromParent && fromParent.sessionId === staleId) {
+          parentLevelDone = true;
+          logger.debug(
+            'The ppid parent breadcrumb matches the adopted guess; no longer reading it',
+            {
+              sessionId: fromParent.sessionId,
+              pid: fromParent.pid,
+            },
+          );
+        } else if (fromParent && !neighbourIds.has(fromParent.sessionId)) {
           const { sessionId, pid } = fromParent;
-          if (sessionId === staleId) {
-            parentLevelDone = true;
-            logger.debug(
-              'The ppid parent breadcrumb matches the adopted guess; no longer reading it',
-              {
+          const seenOwner = parentLevelOwners.get(sessionId);
+          const owner = liveOwningEnginePid(storagePath, sessionId);
+          if (owner !== null) {
+            if (owner !== seenOwner) {
+              logger.debug('Ignoring the ppid parent breadcrumb: its session has a live owner', {
                 sessionId,
                 pid,
-              },
-            );
-          } else if (hasLiveOwningEngine(storagePath, sessionId)) {
-            skippedParentIds.add(sessionId);
-            logger.debug('Ignoring the ppid parent breadcrumb: its session has a live owner', {
+                owner,
+              });
+            }
+            parentLevelOwners.set(sessionId, owner);
+          } else if (seenOwner !== undefined && !isPidAlive(seenOwner)) {
+            neighbourIds.add(sessionId);
+            logger.debug('Ignoring the ppid parent breadcrumb: its owner exited', {
               sessionId,
               pid,
             });
+          } else if (seenOwner !== undefined && sessionHeldByPid(storagePath, seenOwner) === null) {
+            // Shutting down, or between a correction's two heartbeats.
           } else {
             logger.debug('Resolved corrected session_id from the ppid parent breadcrumb', {
               sessionId,

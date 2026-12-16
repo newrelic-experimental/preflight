@@ -351,6 +351,8 @@ export function classifySessionOutcome(s: SessionOutcomeInputs): OutcomeType {
 
 export interface SessionLikeForCostOutcome extends SessionOutcomeInputs {
   readonly estimatedCostUsd: number | null;
+  /** The part of the session's outcome to count, in [0, 1]: its cost share in a window. Default 1. */
+  readonly outcomeShare?: number;
 }
 
 export function attributeSessionCosts(
@@ -365,19 +367,21 @@ export function attributeSessionCosts(
     // classifySessionOutcome falls through to 'feature' for a session with no
     // tool calls, so idle sessions would otherwise inflate the feature bucket.
     if (s.toolCallCount === 0 && cost === 0) continue;
-    counted++;
+    const share = s.outcomeShare ?? 1;
+    counted += share;
     const outcome = classifySessionOutcome(s);
     totalCost += cost;
     if (!distribution[outcome]) {
       distribution[outcome] = { count: 0, totalCost: 0, avgCost: 0 };
     }
-    distribution[outcome].count++;
+    distribution[outcome].count += share;
     distribution[outcome].totalCost += cost;
   }
 
   for (const entry of Object.values(distribution)) {
     entry.avgCost = entry.count > 0 ? round(entry.totalCost / entry.count, 4) : 0;
     entry.totalCost = round(entry.totalCost, 4);
+    entry.count = round(entry.count, 2);
   }
 
   const avgCostFor = (outcome: string): number => distribution[outcome]?.avgCost ?? 0;
@@ -395,7 +399,7 @@ export function attributeSessionCosts(
     costPerFailedAttempt: avgCostFor('failed_attempt'),
     wasteRatio,
     totalCost: round(totalCost, 4),
-    totalTasks: counted,
+    totalTasks: round(counted, 2),
   };
 }
 

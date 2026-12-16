@@ -1,1 +1,4 @@
 plugin/.claude-plugin/scripts/collector-script.js linguist-generated=true
+
+# Recorded platform payloads written by scripts/capture-platform-fixtures.ts.
+test/fixtures/platforms/*/*.json linguist-generated=true

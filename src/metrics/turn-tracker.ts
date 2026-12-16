@@ -40,6 +40,7 @@ const NULL_DURATION_BUFFER_MS = 500;
 const MAX_RECENT_TURNS = 20;
 
 interface PendingCall {
+  readonly id: string;
   readonly toolName: string;
   readonly toolUseId: string;
   readonly success: boolean;
@@ -54,6 +55,8 @@ export interface TurnTrackerOptions {
 export class TurnTracker implements Resettable {
   private readonly gapThresholdMs: number;
   private turns: ConversationTurn[] = [];
+  // Where each finished turn's call sits, by record id, so an amend can reach it.
+  private readonly finishedCalls = new Map<string, { turn: ConversationTurn; index: number }>();
   private turnCounter = 0;
 
   private currentTurnCalls: PendingCall[] = [];
@@ -65,6 +68,7 @@ export class TurnTracker implements Resettable {
 
   recordToolCall(record: ToolCallRecord): string {
     const call: PendingCall = {
+      id: record.id,
       toolName: record.toolName,
       toolUseId: record.toolUseId,
       success: record.success,
@@ -87,6 +91,28 @@ export class TurnTracker implements Resettable {
     }
 
     return this.getCurrentTurnId();
+  }
+
+  /** Takes a counted call's final outcome and duration. */
+  amendToolCall(amend: ToolCallRecord): void {
+    const open = this.currentTurnCalls.findIndex((c) => c.id === amend.id);
+    if (open >= 0) {
+      const call = this.currentTurnCalls[open]!;
+      this.currentTurnCalls[open] = {
+        ...call,
+        success: amend.success,
+        durationMs: amend.durationMs,
+      };
+      return;
+    }
+    const finished = this.finishedCalls.get(amend.id);
+    if (!finished) return;
+    const call = finished.turn.toolCalls[finished.index]!;
+    finished.turn.toolCalls[finished.index] = {
+      ...call,
+      success: amend.success,
+      durationMs: amend.durationMs,
+    };
   }
 
   getMetrics(): TurnMetrics {
@@ -174,6 +200,7 @@ export class TurnTracker implements Resettable {
 
   reset(_sessionId: string): void {
     this.turns = [];
+    this.finishedCalls.clear();
     this.turnCounter = 0;
     this.currentTurnCalls = [];
     this.currentTurnEnd = 0;
@@ -222,6 +249,7 @@ export class TurnTracker implements Resettable {
     };
 
     this.turns.push(turn);
+    this.currentTurnCalls.forEach((c, index) => this.finishedCalls.set(c.id, { turn, index }));
     this.currentTurnCalls = [];
     this.currentTurnEnd = 0;
     this.cachedTurnId = null;

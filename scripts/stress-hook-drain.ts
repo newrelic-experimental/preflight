@@ -7,7 +7,8 @@
  * twice was doubled. Exits 1 on either, or on a claim or `.migrating` file left behind.
  *
  * `noid` instead runs four collector processes whose calls carry no
- * tool_use_id, and exits 1 unless every post took exactly one minted pre id.
+ * tool_use_id, and exits 1 unless every post took exactly one minted pre id
+ * and the only minted entries left are each process's last completed call.
  *
  *   npx tsx scripts/stress-hook-drain.ts [lines]
  *   npx tsx scripts/stress-hook-drain.ts noid [calls per process]
@@ -27,6 +28,7 @@ import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 
 import { processHook } from '../src/hooks/collector-script.js';
+import { FAILURE_AFTER_POST_MS } from '../src/hooks/minted-tool-use-ids.js';
 import { LocalStore } from '../src/storage/local-store.js';
 import { appendToHookBuffer } from '../src/storage/hook-buffer.js';
 
@@ -163,13 +165,30 @@ async function runNoIdParent(calls: number): Promise<void> {
     const stamped = posts.filter((id) => id !== undefined);
     const takenTwice = stamped.length - new Set(stamped).size;
     const strays = posts.filter((id) => id !== undefined && !pres.has(id)).length;
-    const left = readdirSync(dir).flatMap((n) =>
+    const entries = readdirSync(dir).flatMap((n) =>
       n.startsWith('minted-ids-') ? readdirSync(resolve(dir, n)) : [],
-    ).length;
-    console.log(
-      `calls ${DRAINERS * calls}, pres ${pres.size}, unstamped ${unstamped}, taken twice ${takenTwice}, strays ${strays}, left ${left}`,
     );
-    const ok = pres.size === DRAINERS * calls && !unstamped && !takenTwice && !strays && !left;
+    // A completed entry waits for a failure that can follow its success, until
+    // the next pre. Every other entry, or claim file, left behind leaked.
+    const now = Date.now();
+    const completed = entries.filter((n) => {
+      const [, , , by, at, input, ...extra] = n.split('.');
+      const waiting = by === 'done' || by === 'failed';
+      return (
+        waiting && input !== undefined && !extra.length && now - Number(at) <= FAILURE_AFTER_POST_MS
+      );
+    }).length;
+    const left = entries.length - completed;
+    console.log(
+      `calls ${DRAINERS * calls}, pres ${pres.size}, unstamped ${unstamped}, taken twice ${takenTwice}, strays ${strays}, completed ${completed}, left ${left}`,
+    );
+    const ok =
+      pres.size === DRAINERS * calls &&
+      !unstamped &&
+      !takenTwice &&
+      !strays &&
+      completed <= DRAINERS &&
+      !left;
     if (!ok || codes.some((c) => c !== 0)) process.exitCode = 1;
   } finally {
     rmSync(dir, { recursive: true, force: true });

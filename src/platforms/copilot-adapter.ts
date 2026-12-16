@@ -86,6 +86,23 @@ const COPILOT_TOOL_MAP: Record<string, string> = {
   search_subagent: 'Agent',
   explore_subagent: 'Agent',
   execution_subagent: 'Agent',
+  // Not a VS Code tool name. `preflight install --copilot` stamps the
+  // `copilot` platform on GitHub Copilot CLI hook commands too, so CLI
+  // sessions are mapped by this table. A captured PreToolUse payload from
+  // Copilot CLI 1.0.124 carries `tool_name: "skill"` with
+  // `tool_input: {"skill": "<name>"}`, the same input shape as Claude Code's
+  // `Skill` tool. See COPILOT_SDK_TOOL_MAP in copilot-sdk-adapter.ts.
+  skill: 'Skill',
+  // Copilot CLI's raw names, sent by a hooks file in the repository
+  // (`.github/hooks/`), which does not canonicalize them the way the
+  // user-level file does. Same names as COPILOT_SDK_TOOL_MAP; `task` must not
+  // fall through to the legacy event-type map, which sends it to Bash.
+  view: 'Read',
+  bash: 'Bash',
+  create: 'Write',
+  edit: 'Edit',
+  glob: 'Glob',
+  task: 'Agent',
 };
 
 export interface CopilotUsageRecord {

@@ -1,6 +1,7 @@
 import { redactSensitive } from '../config.js';
 import type { ToolCallRecord } from '../storage/types.js';
 import { gitCommandTargetDir } from './local-session-aggregator.js';
+import { parsePrRepo } from './pr-ref.js';
 import { readShell, type ShellReading } from './shell-lexer.js';
 import type { PrEvent } from './git-efficiency-tracker.js';
 
@@ -260,32 +261,62 @@ const GIT_SEGMENT_RE = new RegExp(String.raw`^\s*${ENV_PREFIX}(?:\S*\/)?git\s+`)
 // Anchored the same way so a segment that only mentions "gh pr create"
 // partway through (a piped JSON fixture, a `gh pr comment` body, a commit
 // message) never matches.
-// The number must end its word, so `gh pr merge 123-fix-login` names a
-// branch, not #123; a `)` closing a subshell also ends it.
+// The PR is a number or a PR URL, and must end its word, so `gh pr merge
+// 123-fix-login` names a branch, not #123; a `)` closing a subshell also ends
+// it. A URL's host is read without its port, as gh names it.
 const GH_PR_COMMAND_RE = new RegExp(
-  String.raw`^\s*${ENV_PREFIX}gh\s+pr\s+(\w+)\b(?:\s+(\d+)(?=[\s)]|$))?`,
+  String.raw`^\s*${ENV_PREFIX}gh\s+pr\s+(\w+)\b(?:\s+(?:(\d+)|https?:\/\/([^\s/:]+)(?::\d+)?\/([^\s/]+\/[^\s/]+)\/pull\/(\d+))(?=[\s)]|$))?`,
 );
 
 /** `gh pr <verb>` actions this tracks; any other verb returns null. */
 const GH_PR_VERB_ACTION: Record<string, PrEvent['action']> = {
   create: 'create',
   merge: 'merge',
+  close: 'close',
+  reopen: 'reopen',
   checks: 'checks',
   ready: 'ready',
   edit: 'edit',
   view: 'view',
 };
 
+export type PrState = 'open' | 'closed' | 'merged';
+
+/** The state each action that changes a PR's state leaves it in. The other
+ *  actions only read or edit it. */
+export const PR_STATE_AFTER: Readonly<Partial<Record<PrEvent['action'], PrState>>> = {
+  create: 'open',
+  reopen: 'open',
+  close: 'closed',
+  merge: 'merged',
+};
+
 /** What decides whether a segment's success follows the command's. */
 type ShellChain = Pick<ShellReading, 'segments' | 'operators' | 'balanced'>;
 
-/** The PrEvent a `gh pr <verb>` segment denotes, or null when it is not one. */
+/** The `[host/]owner/repo` a PR URL match names, or null when it names none
+ *  this can read. */
+function urlRepoOf(match: RegExpExecArray): string | null {
+  return match[3] === undefined ? null : (parsePrRepo(`${match[3]}/${match[4]}`) ?? null);
+}
+
+/** The PrEvent a `gh pr <verb>` segment denotes, or null when it is not one.
+ *  A PR URL gives its number only when its repo can be read too, so a URL
+ *  naming an unreadable repo never credits its number to the cwd's repo. */
 export function processGhCommand(command: string, timestamp: number): PrEvent | null {
   const match = GH_PR_COMMAND_RE.exec(command);
   if (!match) return null;
   const action = GH_PR_VERB_ACTION[match[1]];
   if (!action) return null;
-  return { timestamp, action, prNumber: match[2] ?? null };
+  const urlNumber = urlRepoOf(match) === null ? undefined : match[5];
+  return { timestamp, action, prNumber: match[2] ?? urlNumber ?? null };
+}
+
+/** The `[host/]owner/repo` of the PR URL a `gh pr <verb>` segment names, or
+ *  null when it names the PR some other way. */
+export function ghPrUrlRepo(segment: string): string | null {
+  const match = GH_PR_COMMAND_RE.exec(segment);
+  return match === null ? null : urlRepoOf(match);
 }
 
 // `--auto` queues a merge until its requirements pass and `--disable-auto`
@@ -293,7 +324,7 @@ export function processGhCommand(command: string, timestamp: number): PrEvent | 
 const GH_PR_AUTO_MERGE_RE = /(?:^|\s)--(?:auto|disable-auto)(?=[\s=]|$)/;
 
 /** True when a `gh pr merge` segment only enables or disables auto-merge. */
-export function ghPrMergeTogglesAuto(segment: string): boolean {
+function ghPrMergeTogglesAuto(segment: string): boolean {
   return GH_PR_AUTO_MERGE_RE.test(segment);
 }
 
@@ -326,7 +357,7 @@ export function segmentRunsNoCommand(segment: string): boolean {
  * or misread, and the merge doesn't count. A chain whose quotes or groups
  * did not balance shows none of this.
  */
-export function segmentSuccessFollowsCommand(chain: ShellChain, index: number): boolean {
+function segmentSuccessFollowsCommand(chain: ShellChain, index: number): boolean {
   const { segments, operators } = chain;
   if (!chain.balanced) return false;
   let lastRun = operators.length;
@@ -357,6 +388,35 @@ export function segmentSuccessFollowsCommand(chain: ShellChain, index: number): 
     while (pipelineStart > 0 && operators[pipelineStart - 1] === '|') pipelineStart--;
     return pipelineStart === 0 || operators[pipelineStart - 1] !== '||';
   });
+}
+
+/**
+ * True when the `gh pr` step segment `index` of a command denotes happened.
+ * A failed create, merge, close or reopen changed nothing; nor did a merge
+ * that only toggles auto-merge. A merge, close or reopen whose outcome the
+ * command's exit status doesn't show (`gh pr close 5 | tail`, or a Bash call
+ * run in the background, which reports success as soon as it starts) may not
+ * have happened. A heredoc that never closed hid the rest of the command, and
+ * a `<<` whose reading depends on quotes may have, so what follows it is
+ * unknown. Every other verb stays real even on failure: `gh pr checks` exits
+ * non-zero when checks are failing, and that's still a genuine checks view.
+ */
+export function ghPrStepHappened(
+  event: PrEvent,
+  reading: ShellReading,
+  index: number,
+  record: ToolCallRecord,
+): boolean {
+  if (PR_STATE_AFTER[event.action] === undefined) return true;
+  if (record.success === false) return false;
+  if (event.action === 'create') return true;
+  return !(
+    record.runInBackground === true ||
+    reading.unclosed ||
+    reading.readingsDiffer ||
+    (event.action === 'merge' && ghPrMergeTogglesAuto(reading.segments[index])) ||
+    !segmentSuccessFollowsCommand(reading, index)
+  );
 }
 
 // `cd [dir]` or `pushd [dir]` opening a segment, including as the first

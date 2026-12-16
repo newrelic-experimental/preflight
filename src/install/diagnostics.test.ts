@@ -68,6 +68,14 @@ jest.mock('./install-helper.js', () => {
 });
 
 // Stub platform module.
+jest.mock('./claude-mcp-check.js', () => ({
+  checkMcpRegistration: jest.fn(() => ({
+    check: 'MCP server registration',
+    status: 'ok',
+    detail: 'mocked',
+  })),
+}));
+
 jest.mock('./platform.js', () => ({
   isWsl: jest.fn(() => false),
   resolveWindowsHome: jest.fn(() => null),
@@ -97,6 +105,7 @@ import * as installHelper from './install-helper.js';
 import * as platform from './platform.js';
 import { LocalStore, SessionStore } from '../storage/index.js';
 import { applyCustomPricing, resolvePricing } from '../metrics/pricing-overlay.js';
+import { CI_VENDOR_VARS } from '../usage-reports/resolve.js';
 
 const mockedExistSync = nodeFs.existsSync as jest.Mock;
 const mockedReadFileSync = nodeFs.readFileSync as jest.Mock;
@@ -216,6 +225,41 @@ describe('runDiagnostics', () => {
       const checks = await runDiagnostics(makeOpts());
       const c = checks.find((x) => x.check === 'Config valid')!;
       expect(c.status).toBe('ok');
+    });
+  });
+
+  describe('Check: Usage reports', () => {
+    // CI and DO_NOT_TRACK turn usage reports off, so these run as if outside them.
+    const OPT_OUT_KEYS = ['CI', 'DO_NOT_TRACK', ...CI_VENDOR_VARS] as const;
+    const savedOptOut = Object.fromEntries(OPT_OUT_KEYS.map((k) => [k, process.env[k]]));
+
+    beforeEach(() => {
+      for (const k of OPT_OUT_KEYS) delete process.env[k];
+    });
+
+    afterEach(() => {
+      delete process.env.NEW_RELIC_AI_USAGE_REPORTS;
+      for (const k of OPT_OUT_KEYS) {
+        if (savedOptOut[k] === undefined) delete process.env[k];
+        else process.env[k] = savedOptOut[k];
+      }
+    });
+
+    it('asks the developer to choose when nothing is set', async () => {
+      const checks = await runDiagnostics(makeOpts());
+      const c = checks.find((x) => x.check === 'Usage reports')!;
+      expect(c.status).toBe('warn');
+      expect(c.detail).toBe('not set: nothing is sent until you choose');
+      expect(c.fix).not.toContain('Ignored');
+    });
+
+    it('names a setting that asked to turn reports on and was ignored', async () => {
+      process.env.NEW_RELIC_AI_USAGE_REPORTS = 'true';
+      const checks = await runDiagnostics(makeOpts());
+      const c = checks.find((x) => x.check === 'Usage reports')!;
+      expect(c.status).toBe('warn');
+      expect(c.detail).toBe('not set: nothing is sent until you choose');
+      expect(c.fix).toMatch(/^Ignored NEW_RELIC_AI_USAGE_REPORTS=true\. A setting can only turn/);
     });
   });
 
@@ -1193,7 +1237,7 @@ describe('runDiagnostics', () => {
       const checks = await runDiagnostics({ configPath: '/tmp/does-not-exist.json' });
       // Every check must still be present — one throwing dependency must not
       // take down the rest of the diagnostic run.
-      expect(checks).toHaveLength(15);
+      expect(checks).toHaveLength(17);
       const check = checks.find((c) => c.check === 'Local instances');
       expect(check?.status).toBe('warn');
       expect(check?.detail).toContain('registry file is corrupt');
@@ -1262,8 +1306,14 @@ describe('runDiagnostics', () => {
     );
   });
 
+  it('passes the platform option to the MCP registration check', async () => {
+    const { checkMcpRegistration } = await import('./claude-mcp-check.js');
+    await runDiagnostics({ ...makeOpts(), platform: 'cursor' });
+    expect(checkMcpRegistration).toHaveBeenCalledWith('cursor');
+  });
+
   it('returns every check on macOS', async () => {
     const checks = await runDiagnostics(makeOpts());
-    expect(checks).toHaveLength(15);
+    expect(checks).toHaveLength(17);
   });
 });

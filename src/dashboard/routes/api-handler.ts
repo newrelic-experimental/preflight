@@ -6,8 +6,10 @@ import {
   isPeriodKind,
   isValidReportedAmountUsd,
   parseStoredReportedSpend,
+  resolveReportedSpend,
   type ReportedSpend,
 } from '../../lib/reported-spend.js';
+import { readReportedSpendFile } from '../../lib/reported-spend-file.js';
 import {
   digestWebhookUrlOverrideSource,
   digestWebhookUrlOverride,
@@ -41,6 +43,7 @@ import {
   GitActivityRecorder,
   type GitActivityRecord,
 } from '../../metrics/git-activity-recorder.js';
+import { PR_STATE_AFTER, type PrState } from '../../metrics/git-event-classifier.js';
 import type { PrRef } from '../../metrics/pr-ref.js';
 import { ActivityStore } from '../../metrics/git-activity-store.js';
 import type { GitEfficiencyMetrics } from '../../metrics/git-efficiency-tracker.js';
@@ -99,6 +102,7 @@ import type {
   SessionFileInfo,
 } from '../../storage/session-store.js';
 import {
+  inWindowCost,
   lastDaysWindow,
   loadSessionsActiveIn,
   type WindowedSession,
@@ -140,6 +144,14 @@ import type { AntiPatternSegment } from './replay-analyzer.js';
 import { analyzeReplayTimeline } from './replay-analyzer.js';
 import { pairToolCallsFromBufferEvents } from './tool-selection-aggregate.js';
 import { primaryTierName, summarizeTiers } from '../../transport/tier-types.js';
+import { getActiveUsageReports } from '../../usage-reports/active.js';
+import { VERSION } from '../../version.js';
+import {
+  NEVER_SENT,
+  privacyUrl,
+  REPORT_SUMMARY,
+  SHOW_COMMAND,
+} from '../../usage-reports/constants.js';
 interface RawAuditRecord {
   readonly id: string;
   readonly timestamp: number;
@@ -1495,53 +1507,73 @@ function prRepoKey(
 
 const PR_LOOKBACK_MS = 86_400_000;
 
-interface PrMergeTime {
+interface PrTransition {
   readonly timestamp: number;
+  readonly state: PrState;
   readonly hasRef: boolean;
+  /** Breaks a timestamp tie, as the segments of one command share its time. */
+  readonly order: number;
 }
 
 /**
- * Every merge in the window, indexed both ways a create can match one. A
- * create and a merge that both carry a `prRef` (`owner/repo#N`) match on it
- * alone, so a merge from another clone of the same GitHub repo clears the
- * create and the same number in another repo doesn't. Otherwise they match
- * on `prRepoKey`, so a merge from any worktree of the create's clone clears
- * it. A create with neither (no number captured, or a session persisted
- * before createdPrNumber existed) can't be matched and always counts as open.
+ * Every close, reopen and merge in the window, indexed both ways a
+ * create can match one. A create and a transition that both carry a `prRef`
+ * (`owner/repo#N`) match on it alone, so a close from another clone of the
+ * same GitHub repo clears the create and the same number in another repo
+ * doesn't. Otherwise they match on `prRepoKey`, so a close from any worktree
+ * of the create's clone clears it. A create is open while the latest matching
+ * transition at or after it leaves the PR open. A create with neither key (no
+ * number captured, or a session persisted before createdPrNumber existed)
+ * can't be matched and always counts as open.
  */
-class PrMergeIndex {
-  private readonly byRef = new Map<PrRef, number[]>();
-  private readonly byRepoKey = new Map<string, PrMergeTime[]>();
+class PrLifecycleIndex {
+  private readonly byRef = new Map<PrRef, PrTransition[]>();
+  private readonly byRepoKey = new Map<string, PrTransition[]>();
+  private added = 0;
 
   constructor(private readonly repoKeyByWorkspace: ReadonlyMap<string, string>) {}
 
-  add(merge: PrRecord): void {
-    if (merge.prRef !== null) {
-      const times = this.byRef.get(merge.prRef);
-      if (times) times.push(merge.timestamp);
-      else this.byRef.set(merge.prRef, [merge.timestamp]);
-    }
-    const key = prRepoKey(merge, this.repoKeyByWorkspace);
-    if (key === null) return;
-    const time = { timestamp: merge.timestamp, hasRef: merge.prRef !== null };
-    const times = this.byRepoKey.get(key);
-    if (times) times.push(time);
-    else this.byRepoKey.set(key, [time]);
+  add(record: PrRecord, state: PrState): void {
+    const transition = {
+      timestamp: record.timestamp,
+      state,
+      hasRef: record.prRef !== null,
+      order: this.added++,
+    };
+    if (record.prRef !== null) pushTo(this.byRef, record.prRef, transition);
+    const key = prRepoKey(record, this.repoKeyByWorkspace);
+    if (key !== null) pushTo(this.byRepoKey, key, transition);
   }
 
-  isMerged(create: PrRecord): boolean {
-    const after = (ts: number): boolean => ts >= create.timestamp;
-    if (create.prRef !== null && (this.byRef.get(create.prRef) ?? []).some(after)) return true;
+  isOpen(create: PrRecord): boolean {
     const key = prRepoKey(create, this.repoKeyByWorkspace);
-    if (key === null) return false;
-    return (this.byRepoKey.get(key) ?? []).some(
-      (merge) => after(merge.timestamp) && !(merge.hasRef && create.prRef !== null),
+    const byRef = create.prRef === null ? [] : (this.byRef.get(create.prRef) ?? []);
+    const byKey = (key === null ? [] : (this.byRepoKey.get(key) ?? [])).filter(
+      (transition) => !(transition.hasRef && create.prRef !== null),
     );
+    let latest: PrTransition | undefined;
+    for (const transition of [...byRef, ...byKey]) {
+      if (transition.timestamp < create.timestamp) continue;
+      if (
+        latest === undefined ||
+        transition.timestamp > latest.timestamp ||
+        (transition.timestamp === latest.timestamp && transition.order > latest.order)
+      ) {
+        latest = transition;
+      }
+    }
+    return latest === undefined || latest.state === 'open';
   }
 }
 
-function countOpenPrs(records: readonly PrRecord[], merges: PrMergeIndex): number {
-  return records.filter((record) => record.prEvent.action === 'create' && !merges.isMerged(record))
+function pushTo<K, V>(map: Map<K, V[]>, key: K, value: V): void {
+  const list = map.get(key);
+  if (list) list.push(value);
+  else map.set(key, [value]);
+}
+
+function countOpenPrs(records: readonly PrRecord[], lifecycle: PrLifecycleIndex): number {
+  return records.filter((record) => record.prEvent.action === 'create' && lifecycle.isOpen(record))
     .length;
 }
 
@@ -1610,16 +1642,18 @@ function computeSessionStatusAggregate(input: SessionStatusAggregateInput): {
       repoKeyByWorkspace.set(key, identity.repoKey);
   }
   const prRecordsBySession = new Map<string, PrRecord[]>();
-  const merges = new PrMergeIndex(repoKeyByWorkspace);
-  // Yesterday's creates and merges count too, so a PR created yesterday shows
-  // as ready for review until it merges. Only sessions with activity today are
-  // replayed, so a merge from a session that ended before midnight isn't seen.
+  const lifecycle = new PrLifecycleIndex(repoKeyByWorkspace);
+  // Yesterday's creates, closes and merges count too, so a PR created
+  // yesterday shows as ready for review until it closes or merges. Only
+  // sessions with activity today are replayed, so a close or merge from a
+  // session that ended before midnight isn't seen.
   for (const record of activityStore.query({ since: startMs - PR_LOOKBACK_MS, until: now })) {
     if (!isPrRecord(record)) continue;
     const list = prRecordsBySession.get(record.sessionId);
     if (list) list.push(record);
     else prRecordsBySession.set(record.sessionId, [record]);
-    if (record.prEvent.action === 'merge') merges.add(record);
+    const state = PR_STATE_AFTER[record.prEvent.action];
+    if (state !== undefined && record.prEvent.action !== 'create') lifecycle.add(record, state);
   }
 
   const counts = Object.fromEntries(SESSION_STATUSES.map((s) => [s, 0])) as Record<
@@ -1633,7 +1667,7 @@ function computeSessionStatusAggregate(input: SessionStatusAggregateInput): {
     const status = deriveSessionStatus({
       live: liveSet.has(sessionId),
       lastToolName: lastToolBySession.get(sessionId)?.toolName ?? null,
-      openPrCount: countOpenPrs(prRecordsBySession.get(sessionId) ?? [], merges),
+      openPrCount: countOpenPrs(prRecordsBySession.get(sessionId) ?? [], lifecycle),
     });
     counts[status]++;
     idsByStatus[status].push(sessionId);
@@ -2843,22 +2877,14 @@ export function createApiHandler(
     if (!Number.isNaN(parsedDays)) {
       days = Math.min(Math.max(parsedDays, 1), 365);
     }
-    // Anchor the window to local midnight `days` ago — matching
-    // aggregateDailyCost's local-day grouping for the sibling "Daily Spend"
-    // chart (History.tsx) — instead of a raw rolling instant, which doesn't
-    // align with any calendar boundary and would draw a different
-    // "last N days" line than that chart. loadAllSessions()'s own
-    // pre-filter still compares against session-store.ts's UTC-derived
-    // filename date, so `since` is widened by one extra day to guarantee it
-    // never excludes a session that actually falls inside the local window;
-    // the startTime check below applies the real, local-day-aligned cutoff.
-    const windowStartMs = localStartOfDay() - (days - 1) * 86_400_000;
-    const since = new Date(windowStartMs - 86_400_000);
-    const sessions = deps.sessionStore.loadAllSessions({ since }).filter((s) => {
-      const startTime = (s as { startTime?: number }).startTime;
-      return startTime === undefined || startTime >= windowStartMs;
-    });
-    jsonOk(res, attributeSessionCosts(sessions));
+    // The same local-day window as History's "Daily Spend" chart, with each
+    // session counted by its in-window cost.
+    const store = deps.sessionStore;
+    const sessions = loadSessionsActiveIn(
+      (o) => store.loadAllSessions?.(o) ?? [],
+      lastDaysWindow(Date.now(), days),
+    );
+    jsonOk(res, attributeSessionCosts(sessions.map(inWindowCost)));
   });
 
   routes.set('GET /api/personal-coach', (_req, res) => {
@@ -3408,6 +3434,35 @@ export function createApiHandler(
 
   // ── Settings endpoints ──────────────────────────────────────────────────
 
+  const usageReportsView = (): {
+    state: 'on' | 'off' | 'unset';
+    description: string;
+    canAsk: boolean;
+    summary: readonly string[];
+    neverSent: string;
+    privacyUrl: string;
+    showCommand: string;
+  } | null => {
+    const sink = getActiveUsageReports();
+    if (!sink) return null;
+    const st = sink.status();
+    return {
+      state: st.enabled ? 'on' : st.reason === 'unasked' ? 'unset' : 'off',
+      description: sink.describe(),
+      canAsk: sink.canAsk(),
+      summary: REPORT_SUMMARY,
+      neverSent: NEVER_SENT,
+      privacyUrl: privacyUrl(VERSION),
+      showCommand: SHOW_COMMAND,
+    };
+  };
+
+  routes.set('GET /api/usage-reports/preview', (_req, res) => {
+    const sink = getActiveUsageReports();
+    if (!sink) return unavailable(res, 'usageReports');
+    jsonOk(res, sink.preview());
+  });
+
   routes.set('GET /api/settings', (_req, res) => {
     if (!deps.config) return unavailable(res, 'config');
     const c = deps.config;
@@ -3433,6 +3488,13 @@ export function createApiHandler(
 
     const diskAlerts = (disk.alerts ?? {}) as Record<string, unknown>;
     const diskPersonal = (diskAlerts['personal'] ?? {}) as Record<string, unknown>;
+    const reportedSpendFile =
+      typeof disk.reportedSpendFile === 'string' ? disk.reportedSpendFile : null;
+    const spendFile = reportedSpendFile
+      ? readReportedSpendFile(reportedSpendFile)
+      : { entries: [] };
+    const fileEntries = 'entries' in spendFile ? spendFile.entries : [];
+    const reportedSpendFileError = 'error' in spendFile ? spendFile.error : null;
 
     jsonOk(res, {
       // Editable fields: prefer disk, fall back to startup config
@@ -3448,7 +3510,12 @@ export function createApiHandler(
         'retainSessionsDays' in disk
           ? (disk.retainSessionsDays as number | null)
           : c.retainSessionsDays,
-      reportedSpend: parseStoredReportedSpend(disk.reportedSpend),
+      reportedSpend: resolveReportedSpend(
+        parseStoredReportedSpend(disk.reportedSpend),
+        fileEntries,
+      ),
+      reportedSpendFile,
+      reportedSpendFileError,
       digestWebhookUrl: fileWebhookUrl,
       // Where sends actually read the URL from. The value above is only the
       // file's; env or a command outranks it, and its value is never returned.
@@ -3485,8 +3552,9 @@ export function createApiHandler(
       highSecurity: c.highSecurity,
       experimentalArtifacts: c.experimentalArtifacts,
       licenseKey: c.licenseKey ? '••••' + c.licenseKey.slice(-4) : null,
-      tiers: summarizeTiers(c.tiers),
+      tiers: summarizeTiers(c.tiers, c.collectorHost),
       primaryTier: primaryTierName(c.tiers),
+      usageReports: usageReportsView(),
     });
   });
 
@@ -3499,6 +3567,45 @@ export function createApiHandler(
       res.writeHead(400, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ error: 'invalid_json' }));
       return;
+    }
+
+    // The usage-reports answer lives in usage-reports/consent.json, not config.json.
+    if ('usageReports' in body) {
+      const answer = body.usageReports;
+      const sink = getActiveUsageReports();
+      if (answer !== 'yes' && answer !== 'no' && answer !== 'dismissed') {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'usageReports must be "yes", "no" or "dismissed"' }));
+        return;
+      }
+      // Only the dashboard page itself may say yes. Browsers set
+      // Sec-Fetch-Site and page scripts can't change it. A command-line
+      // client can send the header, so this stops other sites, not local tools.
+      if (answer === 'yes' && req.headers['sec-fetch-site'] !== 'same-origin') {
+        res.writeHead(403, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'usageReports can only be turned on from the dashboard' }));
+        return;
+      }
+      if (!sink) return unavailable(res, 'usageReports');
+      // An answer is stored only while one is being asked for. Otherwise a "yes"
+      // under highSecurity, DO_NOT_TRACK or after a "no" would still create an
+      // install ID, and would take effect if that setting changed.
+      if (!sink.canAsk()) {
+        res.writeHead(409, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            error: 'usageReports is already decided',
+            usageReports: usageReportsView(),
+          }),
+        );
+        return;
+      }
+      sink.answer(answer, 'dashboard_banner');
+      delete body.usageReports;
+      if (Object.keys(body).length === 0) {
+        jsonOk(res, { ok: true, restartRequired: false, usageReports: usageReportsView() });
+        return;
+      }
     }
 
     let existing: Record<string, unknown> = {};
@@ -3559,6 +3666,9 @@ export function createApiHandler(
         existing.weeklyBudgetUsd = body.weeklyBudgetUsd;
         digestUrlOnly = false;
       }
+    }
+    if ('reportedSpendFile' in body) {
+      errors.push('reportedSpendFile can only be set in the config file');
     }
     if ('reportedSpend' in body) {
       const rs = body.reportedSpend as Record<string, unknown> | null;

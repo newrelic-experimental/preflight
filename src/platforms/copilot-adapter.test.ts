@@ -296,6 +296,7 @@ describe('CopilotAdapter', () => {
       ['search_subagent', 'Agent'],
       ['explore_subagent', 'Agent'],
       ['execution_subagent', 'Agent'],
+      ['skill', 'Skill'], // Copilot CLI payload, stamped copilot by install --copilot
     ])('maps VS Code hook tool name %s to %s', (raw, canonical) => {
       expect(adapter.mapToolName(raw)).toBe(canonical);
     });

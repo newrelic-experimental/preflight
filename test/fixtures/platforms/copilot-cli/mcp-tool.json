@@ -1,0 +1,81 @@
+{
+  "meta": {
+    "platform": "copilot-cli",
+    "surface": "cli",
+    "toolVersion": "1.0.124",
+    "capturedOn": "2026-12-10",
+    "scenario": "mcp-tool",
+    "description": "Call the echo tool of a local stdio MCP server",
+    "hookLabelSource": "inferred-from-payload-shape"
+  },
+  "hookEnvNames": [
+    "COPILOT_ALLOW_ALL",
+    "COPILOT_CLI",
+    "COPILOT_CLI_BINARY_VERSION",
+    "COPILOT_CLI_PATH",
+    "COPILOT_CLI_RESOLVED_DIST_DIR",
+    "COPILOT_HOOK_DEPTH",
+    "COPILOT_HOOK_DIR",
+    "COPILOT_PROJECT_DIR"
+  ],
+  "events": [
+    {
+      "hook": "sessionStart",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000000,
+        "cwd": "/work/project",
+        "source": "new",
+        "initialPrompt": "Call the echo tool from the echo MCP server with text 'hello mcp' and report its reply in one sentence."
+      }
+    },
+    {
+      "hook": "userPromptSubmitted",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000100,
+        "cwd": "/work/project",
+        "prompt": "Call the echo tool from the echo MCP server with text 'hello mcp' and report its reply in one sentence."
+      }
+    },
+    {
+      "hook": "preToolUse",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000200,
+        "cwd": "/work/project",
+        "toolCallId": "toolu_fixture-call-0001",
+        "toolName": "echo-echo",
+        "toolArgs": {
+          "text": "hello mcp"
+        }
+      }
+    },
+    {
+      "hook": "postToolUse",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000300,
+        "cwd": "/work/project",
+        "toolCallId": "toolu_fixture-call-0001",
+        "toolName": "echo-echo",
+        "toolArgs": {
+          "text": "hello mcp"
+        },
+        "toolResult": {
+          "resultType": "success",
+          "textResultForLlm": "echo: hello mcp"
+        }
+      }
+    },
+    {
+      "hook": "sessionEnd",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000400,
+        "cwd": "/work/project",
+        "reason": "complete"
+      }
+    }
+  ]
+}

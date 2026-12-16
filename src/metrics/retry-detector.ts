@@ -10,7 +10,7 @@
 
 import type { MetricAggregator } from '../core/index.js';
 import { createLogger } from '../core/index.js';
-import type { ToolCallRecord } from '../storage/types.js';
+import { amendRecord, type ToolCallRecord } from '../storage/types.js';
 import type { Resettable } from './tracker-contracts.js';
 
 const logger = createLogger('retry-detector');
@@ -205,6 +205,12 @@ export class RetryDetector implements Resettable {
     }
 
     return this.checkWindow(record);
+  }
+
+  /** Later calls group with a counted call's final outcome. */
+  amendToolCall(amend: ToolCallRecord): void {
+    const index = this.recentCalls.findIndex((c) => c.id === amend.id);
+    if (index >= 0) this.recentCalls[index] = amendRecord(this.recentCalls[index]!, amend);
   }
 
   getMetrics(): RetryDetectorMetrics {

@@ -1,5 +1,4 @@
 import {
-  UNATTRIBUTED_BREADCRUMB_WRITER,
   type NormalizedToolCall,
   type PlatformAdapter,
   type PlatformConfig,
@@ -68,8 +67,8 @@ export class CodexAdapter implements PlatformAdapter {
   // also read.
   readonly capabilities = {
     instructionFilePaths: ['AGENTS.md'] as const,
-    // developers.openai.com/codex/hooks sends session_id; the documented command names no engine.
-    sessionBreadcrumbWriters: ['codex', UNATTRIBUTED_BREADCRUMB_WRITER] as const,
+    // developers.openai.com/codex/hooks sends session_id; the documented command stamps MCP_CLIENT=codex.
+    sessionBreadcrumbWriters: ['codex'] as const,
   };
 
   async initialize(_config: PlatformConfig): Promise<void> {
@@ -126,7 +125,7 @@ export class CodexAdapter implements PlatformAdapter {
       '     }',
       '   }',
       '   Keep the MCP_CLIENT=codex prefix: the hook runs apart from the MCP server, so an',
-      '   unstamped command files its breadcrumbs under a pool shared with other engines.',
+      '   unstamped command files its breadcrumbs where this server never reads them.',
       '   On Windows use: "command": "cmd /c \\"set MCP_CLIENT=codex&& preflight-collector\\""',
       '2. Non-managed hooks require one-time review and trust before they run —',
       '   run `/hooks` in the Codex CLI to review and trust this hook definition.',

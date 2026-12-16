@@ -33,7 +33,7 @@ import { DEFAULT_MAX_PENDING, HookEventProcessor } from './hooks/index.js';
 import { isPlatformDetectionFellBack } from './hooks/platform-detection-health.js';
 import { ParentTranscriptWatcher } from './hooks/parent-transcript-watcher.js';
 import { BilledTurnLedger, pruneBilledTurns } from './hooks/billed-turn-ledger.js';
-import { pruneSelfReportClaims } from './hooks/self-report.js';
+import { pruneSelfReportClaims, reportKey } from './hooks/self-report.js';
 import {
   isSyntheticSessionId,
   readJobState,
@@ -98,6 +98,7 @@ import {
   LocalSessionAggregator,
   RepoNameResolver,
   resolveAuthorEmail,
+  sessionByteEstimator,
 } from './metrics/local-session-aggregator.js';
 import { ModelUsageTracker } from './metrics/model-usage-tracker.js';
 import { PersonalCoach } from './metrics/personal-coach.js';
@@ -111,7 +112,12 @@ import { RecommendationEngine } from './metrics/recommendation-engine.js';
 import { RetryDetector } from './metrics/retry-detector.js';
 import { SessionTracker } from './metrics/session-tracker.js';
 import { SkillActivationTracker } from './metrics/skill-activation-tracker.js';
-import { createSkillRunEmitter, createWorkUnitEmitter } from './metrics/skill-run-emitter.js';
+import { createSkillIdentityResolver, skillIdentityBlocked } from './metrics/skill-identity.js';
+import {
+  createSkillRunEmitter,
+  createSkillRunSummaryEmitter,
+  createWorkUnitEmitter,
+} from './metrics/skill-run-emitter.js';
 import { SkillRunLedger } from './metrics/skill-run-ledger.js';
 import { TaskCompletionTracker } from './metrics/task-completion-tracker.js';
 import { TaskDetector, type AiCodingTask } from './metrics/task-detector.js';
@@ -120,7 +126,7 @@ import { ToolSelectionScorer } from './metrics/tool-selection-scorer.js';
 import { TranscriptMessageTracker } from './metrics/transcript-message-tracker.js';
 import { TrendAnalyzer } from './metrics/trend-analyzer.js';
 import { startModelRecommendationPublisher } from './metrics/model-recommendation-publisher.js';
-import { tokenUsageFromSubagentTurn, tokenUsageFromTokenEvent } from './metrics/token-usage.js';
+import { recordSubagentTurnUsage, recordTokenEventUsage } from './metrics/usage-recording.js';
 import { TurnCostAttributor } from './metrics/turn-cost-attributor.js';
 import { TurnTracker } from './metrics/turn-tracker.js';
 import { WorkflowRunTracker } from './metrics/workflow-run-tracker.js';
@@ -133,7 +139,6 @@ import { ProxyManager } from './proxy/index.js';
 import { AuditTrailManager } from './security/audit-trail.js';
 import { createArtifactIndex } from './artifacts/artifact-index.js';
 import { createServer } from './server.js';
-import type { CostBreakdown } from './core/index.js';
 import { createLogger } from './core/index.js';
 import { LocalStore } from './storage/index.js';
 import { hasLiveOwningEngine } from './storage/local-store.js';
@@ -157,6 +162,7 @@ import { registerPendingTools, registerTools } from './tools/session-stats.js';
 import { primaryTierName, summarizeTiers } from './transport/tier-types.js';
 import { hooksDetected, type HookRecordedReportOptions } from './tools/cost-tools.js';
 import { FeedbackCollector } from './tools/workflow-tools.js';
+import type { SkillOutcomeReporter } from './tools/skill-outcome-tool.js';
 import { initMcpTracer } from './tracing/mcp-tracer.js';
 import { SessionSpan } from './tracing/session-span.js';
 import { TaskSpanTracker } from './tracing/task-span-tracker.js';
@@ -171,6 +177,9 @@ import {
 import type { CliOptions } from './types.js';
 import { HomelabAccumulator, HomelabForwarder } from './homelab/index.js';
 import { VERSION } from './version.js';
+import { UsageReportsService } from './usage-reports/service.js';
+import { setActiveUsageReports } from './usage-reports/active.js';
+import { detectAdapterName } from './usage-reports/install-info.js';
 
 export { loadMcpConfig, redactSensitive } from './config.js';
 export type { McpServerConfig } from './config.js';
@@ -591,6 +600,7 @@ const SUBCOMMAND_NAMES = [
   'schedule',
   'doctor',
   'local',
+  'usage-reports',
 ] as const;
 type SubcommandName = (typeof SUBCOMMAND_NAMES)[number];
 
@@ -598,7 +608,8 @@ type SubcommandName = (typeof SUBCOMMAND_NAMES)[number];
 // Derived from SUBCOMMAND_NAMES to ensure a single source of truth: deploy-*
 // and server commands are excluded and handled by the commander path in dispatchSubcommand.
 const INSTALL_CLI_SUBCOMMANDS = SUBCOMMAND_NAMES.filter(
-  (s) => s !== 'deploy-dashboards' && s !== 'deploy-alerts' && s !== 'server',
+  (s) =>
+    s !== 'deploy-dashboards' && s !== 'deploy-alerts' && s !== 'server' && s !== 'usage-reports',
 ) as readonly string[];
 
 function isSubcommand(value: string | undefined): value is SubcommandName {
@@ -612,6 +623,11 @@ function isSubcommand(value: string | undefined): value is SubcommandName {
 export async function dispatchSubcommand(argv: string[]): Promise<number | null> {
   const sub = argv[2];
   if (!isSubcommand(sub)) return null;
+
+  if (sub === 'usage-reports') {
+    const { runUsageReportsCli } = await import('./usage-reports/cli.js');
+    return runUsageReportsCli(argv.slice(3));
+  }
 
   // CLI subcommands (install/setup/etc.) delegate entirely to the install CLI.
   if (INSTALL_CLI_SUBCOMMANDS.includes(sub)) {
@@ -897,6 +913,11 @@ async function main(): Promise<void> {
       if (cfg.licenseKey) process.stdout.write(`  licenseKey: ${maskCredential(cfg.licenseKey)}\n`);
       if (cfg.nrApiKey) process.stdout.write(`  nrApiKey:   ${maskCredential(cfg.nrApiKey)}\n`);
       process.stdout.write(`  region:     ${cfg.collectorHost ?? 'us'}\n`);
+      for (const tier of summarizeTiers(cfg.tiers, cfg.collectorHost)) {
+        if (tier.region !== undefined) {
+          process.stdout.write(`  tier ${tier.name}: region ${tier.region}\n`);
+        }
+      }
       process.stdout.write(`  storage:    ${cfg.storagePath}\n`);
       process.stdout.write(`  dashboard:  http://${cfg.dashboard.host}:${cfg.dashboard.port}\n`);
       process.stdout.write(`\nConfig is valid.\n`);
@@ -998,6 +1019,7 @@ async function main(): Promise<void> {
   };
 
   let homelabForwarder: HomelabForwarder | null = null;
+  let usageReports: UsageReportsService | undefined;
 
   let shuttingDown = false;
   const shutdown = async () => {
@@ -1018,6 +1040,7 @@ async function main(): Promise<void> {
       }
       flushSkillRuns?.();
       persistSession?.();
+      usageReports?.stop();
       if (
         config?.otlp?.transport !== 'nr-events-api' &&
         sessionTracker &&
@@ -1236,6 +1259,15 @@ async function main(): Promise<void> {
       sessionTraceId = `local-${Date.now()}`;
     }
 
+    usageReports = new UsageReportsService({
+      config,
+      adapterName: () => eventProcessor?.activePlatform ?? detectAdapterName(),
+      hooksInstalled: () => areHooksInstalledAtAnyScope(),
+    });
+    setActiveUsageReports(usageReports);
+    usageReports.start();
+    if (mcpServer) usageReports.askWhenClientIsReady(mcpServer.server);
+
     // Per-session buffer scoping: in --stdio mode the LocalStore is bound to
     // this MCP's resolved session_id so drainBuffer() reads only this session's
     // buffer, plus this process's own leftover drain claims of other buffers. In --local mode (or the provisional window before session ID
@@ -1418,16 +1450,40 @@ async function main(): Promise<void> {
       getOwnSessionId: () => sessionTraceId,
       getSink: () => capturedNrIngest,
     };
-    const skillRunLedger = new SkillRunLedger(createWorkUnitEmitter(skillRunEmitterOptions));
+    const resolveSkillIdentity = createSkillIdentityResolver({
+      isHighSecurity: () => skillIdentityBlocked(config),
+    });
+    const skillRunLedger = new SkillRunLedger(
+      createWorkUnitEmitter(skillRunEmitterOptions),
+      createSkillRunSummaryEmitter(skillRunEmitterOptions),
+    );
     flushSkillRuns = () => skillRunLedger.flush();
     const emitSkillRunOpened = createSkillRunEmitter(skillRunEmitterOptions);
     const skillActivationTracker = new SkillActivationTracker({
       onRunOpened: (stamp, ctx) => {
         emitSkillRunOpened(stamp, ctx);
-        skillRunLedger.recordRunOpened(stamp, ctx);
+        skillRunLedger.recordRunOpened(
+          stamp,
+          ctx,
+          resolveSkillIdentity(stamp.name, ctx.cwd, ctx.platform),
+        );
       },
       onRunIdleClosed: (stamp, timestamp) => skillRunLedger.recordRunClosed(stamp.runId, timestamp),
     });
+    const skillOutcomeReporter: SkillOutcomeReporter = {
+      openRun: () => {
+        const open = skillActivationTracker.openRun(sessionTraceId);
+        return open ? { runId: open.runId, skillName: open.name } : null;
+      },
+      record: (runId, reported) =>
+        skillRunLedger.recordReportedOutcome(runId, reported, sessionTraceId),
+      recordNotes: (runId, notes) => {
+        // recordContent is already forced off under highSecurity upstream.
+        if (!config?.recordContent || !capturedNrIngest) return false;
+        capturedNrIngest.ingestSkillRunNote({ skillRunId: runId, notes, timestamp: Date.now() });
+        return true;
+      },
+    };
     const turnTracker = new TurnTracker();
     const gitEfficiencyTracker = new GitEfficiencyTracker();
     // One identity resolver for the whole process: the live reporter, startup
@@ -1489,7 +1545,13 @@ async function main(): Promise<void> {
     // persistSession() skips a synthetic id, so without this rollup the
     // sessions it observes are never written to disk at all. See
     // local-session-aggregator.ts for why that hits Copilot but not Claude Code.
-    const localSessionAggregator = new LocalSessionAggregator();
+    // It prices its estimates at the configured model: in --local the
+    // tracker's model is whichever session last reported, not this one.
+    const localSessionAggregator = new LocalSessionAggregator({
+      instructionFilePaths: activePlatform.capabilities.instructionFilePaths,
+      estimator: sessionByteEstimator(sessionStore, costTracker, config.model),
+    });
+    const usageSinks = { costTracker, modelUsageTracker, localSessionAggregator };
     const markOwnTaskBoundary = (timestamp: number): void =>
       localSessionAggregator.markTaskBoundary(
         sessionTracker?.getMetrics().sessionId ?? null,
@@ -1651,7 +1713,6 @@ async function main(): Promise<void> {
     const historicalDriftSessions = sessionStore.loadAllSessions({ since: weekAgoForDrift });
     const driftRecords: SessionOutcomeRecord[] = [];
     for (const session of historicalDriftSessions) {
-      if (session.sessionId === currentSessionId) continue;
       const record = sessionSummaryToDriftRecord(session);
       if (record) driftRecords.push(record);
     }
@@ -2266,7 +2327,7 @@ async function main(): Promise<void> {
           serverUrl: config.homelabServerUrl,
           token: config.homelabToken,
           developer: config.developer,
-          sessionId: sessionTraceId ?? 'unknown',
+          ownSessionId: () => sessionTraceId,
         });
         homelabForwarder.start();
       } catch (err) {
@@ -2450,6 +2511,30 @@ async function main(): Promise<void> {
       }
       return rawRecord;
     };
+    // An amend reaches each consumer the way its call did. recordForEverySession's
+    // consumers take it now, and onRecord's take it through runOrHold.
+    const amendForEverySession = (record: ToolCallRecord): void => {
+      sessionTracker?.amendToolCall(record);
+      localSessionAggregator.amendToolCall(record);
+      subagentAttribution.recordAgentToolCall(record);
+    };
+    const amendAdmittedCall = (record: ToolCallRecord): void => {
+      taskDetector?.amendToolCall(record);
+      qualityProxyTracker.amendToolCall(record);
+      retryDetector.amendToolCall(record);
+      turnTracker.amendToolCall(record);
+      decisionTracker.amendToolCall(record);
+      capturedAlertSnapshotCollector?.amendToolCall(record);
+      gitEfficiencyTracker.amendToolCall(record);
+      gitWorkspaceReporter.amendToolCall(record);
+      const index = toolCallBuffer.findIndex((r) => r.id === record.id);
+      if (index >= 0) {
+        const amended = amendRecord(toolCallBuffer[index]!, record);
+        skillRunLedger.recordAmend(toolCallBuffer[index]!, amended);
+        toolCallBuffer[index] = amended;
+      }
+      homelabForwarder?.enqueue(record);
+    };
     eventProcessor = new HookEventProcessor({
       store: localStore,
       platformAdapter: activePlatform,
@@ -2464,11 +2549,8 @@ async function main(): Promise<void> {
           skillActivationTracker.recordToolStart(event.sessionId, event.toolUseId, event.timestamp);
       },
       onRecordAmend: (record) => {
-        sessionTracker?.amendToolCall(record);
-        localSessionAggregator.amendToolCall(record);
-        subagentAttribution.recordAgentToolCall(record);
-        const index = toolCallBuffer.findIndex((r) => r.id === record.id);
-        if (index >= 0) toolCallBuffer[index] = amendRecord(toolCallBuffer[index]!, record);
+        amendForEverySession(record);
+        runOrHold(record.sessionId, () => amendAdmittedCall(record));
       },
       admitRecord: (incomingRecord) => {
         const rawRecord = recordForEverySession(incomingRecord);
@@ -2528,7 +2610,7 @@ async function main(): Promise<void> {
         const turnId = turnTracker.recordToolCall(rawRecord);
         const turnNumber = turnTracker.getCurrentTurnNumber();
         turnCostAttributor.recordToolCall(rawRecord, turnId);
-        skillRunLedger.recordToolCall(rawRecord);
+        skillRunLedger.recordToolCall(rawRecord, thrashingAlert !== null);
         decisionTracker.recordToolCall(rawRecord);
         transcriptMessageTracker.observeTranscriptPath(
           rawRecord.transcriptPath as string | undefined,
@@ -2606,6 +2688,7 @@ async function main(): Promise<void> {
         // Push into the alert collector's rolling tool-call buffer so
         // tool.failure rules have data to evaluate against.
         capturedAlertSnapshotCollector?.recordToolCall({
+          id: record.id,
           toolName: record.toolName,
           success: record.success,
           ts: record.timestamp,
@@ -2633,6 +2716,7 @@ async function main(): Promise<void> {
             record.inputSizeBytes ?? 0,
             record.outputSizeBytes ?? 0,
             estimateModel,
+            record.timestamp,
           );
         }
 
@@ -2656,32 +2740,10 @@ async function main(): Promise<void> {
           if (isOwnEvent) capturedNrIngest?.ingestTurnCost(closedTurn);
         });
         seedLocalTrackersFromFile(tokenEvent.sessionId);
-        const usage = tokenUsageFromTokenEvent(tokenEvent);
-        let breakdown: CostBreakdown;
-        if (!isOwnEvent) {
-          breakdown = costTracker.priceUsage(usage, tokenEvent.model);
-        } else {
-          breakdown = costTracker.recordTokenUsage(usage, tokenEvent.model, {
-            timestampMs: tokenEvent.timestamp,
-            replacesEstimates: true,
-            ...(tokenEvent.responseMs !== undefined && { responseMs: tokenEvent.responseMs }),
-          });
-          modelUsageTracker.recordUsage(tokenEvent.model, usage, breakdown.totalUsd);
-          // A token-only session never reaches touch(), but the live trackers
-          // now hold its usage, so its persisted copy must be skipped.
-          if (tokenEvent.sessionId) liveSessionRegistry?.hold(tokenEvent.sessionId);
-          holdLocalCost(tokenEvent.sessionId, breakdown.totalUsd, tokenEvent.timestamp);
-        }
-        localSessionAggregator.recordTokenUsage(tokenEvent.sessionId, {
-          timestamp: tokenEvent.timestamp,
-          costUsd: breakdown.totalUsd,
-          model: tokenEvent.model,
-          inputTokens: tokenEvent.inputTokens,
-          outputTokens: tokenEvent.outputTokens,
-          cacheReadTokens: tokenEvent.cacheReadTokens,
-          cacheCreationTokens: tokenEvent.cacheCreationTokens,
-          cacheSavingsUsd: breakdown.savingsFromCacheUsd,
-        });
+        recordTokenEventUsage({ ...usageSinks, onRecorded: holdLocalCost }, tokenEvent, isOwnEvent);
+        // A token-only session never reaches touch(), but the live trackers
+        // now hold its usage, so its persisted copy must be skipped.
+        if (isOwnEvent && tokenEvent.sessionId) liveSessionRegistry?.hold(tokenEvent.sessionId);
         contextCompositionTracker.recordTokenEvent(tokenEvent);
 
         const ctxSnapshot = contextTracker.recordTurn(tokenEvent);
@@ -2723,16 +2785,21 @@ async function main(): Promise<void> {
           cacheCreationTokens: report.cacheCreationTokens,
           totalTokens: report.inputTokens + report.outputTokens + report.thinkingTokens,
         };
+        // A retry of a report repeats its report_id and counts, so the key
+        // dedupes it across restarts, as a transcript's message id does.
+        const usageId = `self-report:${reportKey(report)}`;
         if (report.sessionId === sessionTraceId) {
-          const breakdown = costTracker.recordTokenUsage(usage, report.model, {
+          const { breakdown, recorded } = costTracker.recordUsage(usage, report.model, {
             timestampMs: report.timestamp,
+            usageId,
           });
-          modelUsageTracker.recordUsage(report.model, usage, breakdown.totalUsd);
+          if (recorded) modelUsageTracker.recordUsage(report.model, usage, breakdown.totalUsd);
           publishCost();
           return;
         }
         localSessionAggregator.recordTokenUsage(report.sessionId, {
           ...usage,
+          usageId,
           timestamp: report.timestamp,
           costUsd: costTracker.priceUsage(usage, report.model).totalUsd,
           model: report.model,
@@ -2773,43 +2840,18 @@ async function main(): Promise<void> {
         subagentAttribution.recordSubagentTurn(turn);
         const agentType = subagentAttribution.agentTypeFor(turn.agentId);
         seedLocalTrackersFromFile(turn.parentSessionId);
-        const usage = tokenUsageFromSubagentTurn(turn);
         const isOwnTurn = isForThisProcess({
           stdio: options.stdio === true,
           sessionId: turn.parentSessionId || null,
           ownSessionId: sessionTraceId,
         });
-        const breakdown = isOwnTurn
-          ? costTracker.recordTokenUsage(usage, turn.model, {
-              timestampMs: turn.timestampMs,
-              workflowRunId: turn.workflowRunId,
-              agentId: turn.agentId,
-              agentType,
-            })
-          : costTracker.priceUsage(usage, turn.model);
-        // Subagent turns are real model requests and cost real money, so they
-        // belong in the model breakdown too — recording them only in the cost
-        // tracker left Model Usage blind to every subagent-only session.
-        if (isOwnTurn) modelUsageTracker.recordUsage(turn.model, usage, breakdown.totalUsd);
+        const breakdown = recordSubagentTurnUsage(
+          { ...usageSinks, onRecorded: holdLocalCost },
+          turn,
+          agentType,
+          isOwnTurn,
+        );
         if (turn.parentSessionId) liveSessionRegistry?.hold(turn.parentSessionId);
-        holdLocalCost(turn.parentSessionId, breakdown.totalUsd, turn.timestampMs);
-        // The only line that makes an orphan session's subagent spend durable:
-        // without it, an unscoped process's aggregator never learns about this
-        // session's subagent cost and persistSession() has nothing to write.
-        // `agentId` is the same discriminator costTracker.recordTokenUsage
-        // splits parent-vs-subagent on above, so the two trackers can't drift.
-        localSessionAggregator.recordTokenUsage(turn.parentSessionId, {
-          timestamp: turn.timestampMs,
-          costUsd: breakdown.totalUsd,
-          model: turn.model,
-          inputTokens: turn.inputTokens,
-          outputTokens: turn.outputTokens,
-          cacheReadTokens: turn.cacheReadTokens,
-          cacheCreationTokens: turn.cacheCreationTokens,
-          thinkingTokens: turn.reasoningTokens,
-          cacheSavingsUsd: breakdown.savingsFromCacheUsd,
-          agentId: turn.agentId,
-        });
         // Pricing miss → usd:null on the wire; we recompute here so
         // the breakdown view distinguishes "0 because pricing absent" from
         // "0 because the turn truly had zero cost".
@@ -2899,6 +2941,7 @@ async function main(): Promise<void> {
       },
       onInstructionsLoaded: (frame) => {
         instructionDriftTracker.recordInstructionsLoaded(frame.filePath, frame.loadReason);
+        localSessionAggregator.recordInstructionsLoaded(frame);
       },
       onModelSwitch: (frame) => {
         modelUsageTracker.recordModelSwitch({
@@ -2915,6 +2958,8 @@ async function main(): Promise<void> {
           frame.sessionId,
           frame.slashCommand ?? null,
           frame.timestamp,
+          frame.cwd,
+          frame.platform,
         );
         runOrHold(frame.sessionId, () => {
           if (slashRun) turnCostAttributor.recordSkillRun(frame.sessionId, slashRun);
@@ -2964,6 +3009,9 @@ async function main(): Promise<void> {
           retracted: false,
         });
         if (kind !== 'saved') return kind;
+        const driftRecord = sessionSummaryToDriftRecord(rollup as unknown as FullSessionSummary);
+        if (driftRecord)
+          instructionDriftTracker.recordSessionOutcome(driftRecord, driftRecord.promptHash);
         if (firstSave) rememberFirstSave(sessionId, previous, 'rollup');
         localSessionAggregator.markSaved(sessionId);
         return 'saved';
@@ -3074,10 +3122,6 @@ async function main(): Promise<void> {
           taskCount:
             localSessionAggregator.taskCountOf(builtSummary.sessionId) ?? builtSummary.taskCount,
         };
-        const driftRecord = sessionSummaryToDriftRecord(summary);
-        if (driftRecord) {
-          instructionDriftTracker.recordSessionOutcome(driftRecord);
-        }
         // Skip persisting the synthetic session JSON written by --local /
         // proxy modes and the provisional pending-<ts> id. These IDs are
         // MCP-internal bookkeeping; they don't correspond to a real Claude
@@ -3099,6 +3143,8 @@ async function main(): Promise<void> {
           }
           return;
         }
+        const driftRecord = sessionSummaryToDriftRecord(summary);
+        if (driftRecord) instructionDriftTracker.recordSessionOutcome(driftRecord);
         saveRollups(
           readRollups((id) => id !== summary.sessionId && localSessionAggregator.isUnsaved(id)),
           'running',
@@ -3545,10 +3591,11 @@ async function main(): Promise<void> {
         companionMode: config!.companionMode,
         allowHeadlessInstall: config!.allowHeadlessInstall,
         companionModeSource: config!.companionModeSource,
-        tiers: summarizeTiers(config!.tiers),
+        tiers: summarizeTiers(config!.tiers, config!.collectorHost),
         primaryTier: primaryTierName(config!.tiers),
       };
       registerTools(mcpServer!.server, {
+        usageReports,
         headlessInstaller: buildHeadlessInstaller(),
         hookRecordedReports: hookRecordedReports(),
         sessionTracker: sessionTracker!,
@@ -3558,6 +3605,7 @@ async function main(): Promise<void> {
         antiPatternDetector,
         efficiencyScorer,
         feedbackCollector,
+        skillOutcomeReporter,
         onTaskBoundary: markOwnTaskBoundary,
         sessionStore,
         weeklySummaryGenerator,
@@ -3716,7 +3764,10 @@ async function main(): Promise<void> {
         // respond to health/config requests while the real session ID resolves.
         const pendingConfigFilePath =
           options.config ?? resolve(DEFAULT_STORAGE_PATH, 'config.json');
+        let unstampedHook = false;
         registerPendingTools(mcpServer!.server, {
+          usageReports,
+          unstampedHookEngine: () => (unstampedHook ? activePlatform.platformName : undefined),
           sessionStartMs: Date.now(),
           developer: config.developer,
           configSummary: {
@@ -3733,7 +3784,7 @@ async function main(): Promise<void> {
             companionMode: config.companionMode,
             allowHeadlessInstall: config.allowHeadlessInstall,
             companionModeSource: config.companionModeSource,
-            tiers: summarizeTiers(config.tiers),
+            tiers: summarizeTiers(config.tiers, config.collectorHost),
             primaryTier: primaryTierName(config.tiers),
           },
           // A Claude Code session with no hooks never resolves, so this is
@@ -3755,6 +3806,9 @@ async function main(): Promise<void> {
               writers: breadcrumbWriters,
               onResolutionSource: (info) => {
                 resolution = info;
+              },
+              onUnstampedHook: () => {
+                unstampedHook = true;
               },
             });
 
@@ -3812,10 +3866,11 @@ async function main(): Promise<void> {
           companionMode: config.companionMode,
           allowHeadlessInstall: config.allowHeadlessInstall,
           companionModeSource: config.companionModeSource,
-          tiers: summarizeTiers(config.tiers),
+          tiers: summarizeTiers(config.tiers, config.collectorHost),
           primaryTier: primaryTierName(config.tiers),
         };
         registerTools(mcpServer!.server, {
+          usageReports,
           headlessInstaller: buildHeadlessInstaller(),
           hookRecordedReports: hookRecordedReports(),
           sessionTracker,
@@ -3825,6 +3880,7 @@ async function main(): Promise<void> {
           antiPatternDetector,
           efficiencyScorer,
           feedbackCollector,
+          skillOutcomeReporter,
           onTaskBoundary: markOwnTaskBoundary,
           sessionStore,
           weeklySummaryGenerator,

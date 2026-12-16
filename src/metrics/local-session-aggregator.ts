@@ -22,14 +22,32 @@
  */
 
 import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+
+import type { TokenUsage } from '../core/index.js';
+
 import { SESSION_ID_RE } from '../hooks/self-report.js';
 import { isSyntheticSessionId } from '../hooks/synthetic-session-id.js';
-import { localDateKey } from '../lib/date.js';
 import { commitUrlFromRemote, repoNameFromRemote } from '../lib/git-remote.js';
 import { amendRecord, type ReplayTimelineEntry, type ToolCallRecord } from '../storage/types.js';
-import { hasRecordedUsage, type FullSessionSummary } from '../storage/session-store.js';
-import type { EstimatedModelUsage, UnpricedModelUsage } from './cost-tracker.js';
-import { CallUsageBook } from './call-usage.js';
+import {
+  costFieldsOfLedger,
+  hasRecordedUsage,
+  usageLedgerOf,
+  type FullSessionSummary,
+  type SessionStore,
+} from '../storage/session-store.js';
+import type { CostTracker } from './cost-tracker.js';
+import {
+  UsageLedger,
+  ZERO_TOTALS,
+  dayOf,
+  estimatedUsage,
+  isZeroTotals,
+  subtractTotals,
+  tokenCount,
+} from './usage-ledger.js';
+import type { PricingMark } from './usage-ledger.js';
 import type { ModelBreakdownEntry } from './model-usage-tracker.js';
 import { parsePrRepo } from './pr-ref.js';
 import { resolvePricingDetail } from './pricing-overlay.js';
@@ -41,6 +59,7 @@ import {
 } from './quality-proxy-tracker.js';
 import { TaskDetector } from './task-detector.js';
 import { ToolSelectionScorer, toToolSelectionSummary } from './tool-selection-scorer.js';
+import { hashInstructionFile, instructionFilePatterns } from './instruction-drift-tracker.js';
 
 /** Matches SessionTracker's own cap so session files stay bounded. */
 const MAX_TIMELINE_ENTRIES = 10_000;
@@ -67,6 +86,27 @@ export interface ModelBreakdownTally {
   thinking: number;
 }
 
+/**
+ * Platforms whose hooks never name a session the engine can resolve, so no
+ * engine estimates their conversations: only this rollup can.
+ */
+const ESTIMATED_PLATFORMS: ReadonlySet<string> = new Set(['cursor', 'windsurf']);
+
+/** How the rollup prices and gates a byte-size estimate. */
+export interface ByteEstimator {
+  /** Prices one estimated call. */
+  price(usage: TokenUsage): { readonly model: string; readonly costUsd: number };
+  /** Whether the saved session already holds exact usage. */
+  hasExactUsageOnFile(sessionId: string): boolean;
+}
+
+/**
+ * Whether a session's tool calls are still estimated: `unread` until the
+ * saved session is checked, then `open` until exact usage arrives, then
+ * `closed` for good, as the engine stops at its first report.
+ */
+type EstimateGate = 'unread' | 'open' | 'closed';
+
 export interface LocalSessionRollup {
   sessionId: string;
   startTime: number;
@@ -86,6 +126,8 @@ export interface LocalSessionRollup {
    * the ingesting process's own trace id.
    */
   platform: string | null;
+  /** Hash of the instruction file this session read or loaded last, as the stdio engine keeps it. */
+  instructionPromptHash: string | null;
   timeline: ReplayTimelineEntry[];
   /** Live records kept for sequence-sensitive tool-selection scoring. */
   records: ToolCallRecord[];
@@ -94,29 +136,17 @@ export interface LocalSessionRollup {
   /** Per-session task boundaries, so a saved `taskCount` is this session's alone. */
   tasks: TaskDetector;
   modelBreakdown: Map<string, ModelBreakdownTally>;
-  costUsd: number;
-  /** All-in cost by local-day key (`localDateKey(usage.timestamp)`); same key
-   *  space as `CostTracker.recordTokenUsage`, so a `--stdio`-written bucket
-   *  and a `--local`-written bucket for the same turn agree on the day. */
-  costByDayUsd: Map<string, number>;
-  firstActivityByDayMs: Map<string, number>;
-  /** Portion of costUsd from agentId-tagged (subagent) usage. */
-  subagentCostUsd: number;
-  /** Subagent-attributed portion of costByDayUsd, same key space. */
-  subagentCostByDayUsd: Map<string, number>;
-  tokensInput: number;
-  tokensOutput: number;
-  tokensThinking: number;
+  /**
+   * Every API call this rollup saw, keyed by its id; the cost and token
+   * fields of `toSummaries()` are computed from it.
+   */
+  ledger: UsageLedger;
   selfReportCount: number;
   /** Holds something no confirmed save has written yet. */
   unsaved: boolean;
-  tokensCacheRead: number;
-  tokensCacheCreation: number;
-  cacheSavingsUsd: number;
   models: Set<string>;
-  unpriced: CallUsageBook<UnpricedModelUsage>;
-  estimated: CallUsageBook<EstimatedModelUsage>;
   successCount: number;
+  estimates: EstimateGate;
 }
 
 /**
@@ -195,6 +225,23 @@ export class LocalSessionAggregator {
   private readonly sessions = new Map<string, LocalSessionRollup>();
   /** Repo dirs targeted by git commands but never entered as a cwd. */
   private readonly gitTargetDirs = new Set<string>();
+  /** Numbers the usages recorded without an id, which are never deduplicated. */
+  private anonymousUsageSeq = 0;
+  /** Unique per process, so the ids it gives usages without one never collide across restarts. */
+  private readonly instanceId = randomUUID().slice(0, 8);
+  private readonly instructionFilePaths: readonly string[];
+  private readonly estimator?: ByteEstimator;
+  private estimateSeq = 0;
+
+  constructor(
+    options: {
+      readonly instructionFilePaths?: readonly string[];
+      readonly estimator?: ByteEstimator;
+    } = {},
+  ) {
+    this.instructionFilePaths = instructionFilePatterns(options.instructionFilePaths);
+    this.estimator = options.estimator;
+  }
 
   private static isReal(sessionId: string | null | undefined): sessionId is string {
     if (typeof sessionId !== 'string' || !SESSION_ID_RE.test(sessionId)) return false;
@@ -214,28 +261,18 @@ export class LocalSessionAggregator {
         filesModified: new Set(),
         cwd: null,
         platform: null,
+        instructionPromptHash: null,
         timeline: [],
         records: [],
         quality: new QualityProxyTracker(),
         tasks: new TaskDetector(),
         modelBreakdown: new Map(),
-        costUsd: 0,
-        costByDayUsd: new Map(),
-        firstActivityByDayMs: new Map(),
-        subagentCostUsd: 0,
-        subagentCostByDayUsd: new Map(),
-        tokensInput: 0,
-        tokensOutput: 0,
-        tokensThinking: 0,
+        ledger: new UsageLedger(),
         selfReportCount: 0,
         unsaved: true,
-        tokensCacheRead: 0,
-        tokensCacheCreation: 0,
-        cacheSavingsUsd: 0,
         models: new Set(),
-        unpriced: new CallUsageBook(),
-        estimated: new CallUsageBook(),
         successCount: 0,
+        estimates: 'unread',
       };
       this.sessions.set(sessionId, rollup);
     }
@@ -270,15 +307,24 @@ export class LocalSessionAggregator {
     return this.sessions.get(sessionId)?.unsaved === true;
   }
 
-  /** Records that the store wrote this session's file with what the rollup holds now. */
+  /**
+   * Records that the store wrote this session's file with what the rollup
+   * holds now. A rollup still estimating reads the saved session again, so a
+   * report another process saved ends its estimates here.
+   */
   markSaved(sessionId: string): void {
     const rollup = this.sessions.get(sessionId);
-    if (rollup) rollup.unsaved = false;
+    if (!rollup) return;
+    rollup.unsaved = false;
+    if (rollup.estimates === 'open' && this.estimator?.hasExactUsageOnFile(sessionId)) {
+      rollup.estimates = 'closed';
+    }
   }
 
   amendToolCall(record: ToolCallRecord): void {
     const rollup = record.sessionId ? this.sessions.get(record.sessionId) : undefined;
     if (!rollup) return;
+    rollup.quality.amendToolCall(record);
     const index = rollup.records.findIndex((r) => r.id === record.id);
     const previous = rollup.records[index];
     const entry = rollup.timeline[index];
@@ -316,6 +362,8 @@ export class LocalSessionAggregator {
     mcpPrRepo?: unknown;
     runInBackground?: unknown;
     toolUseId?: unknown;
+    inputSizeBytes?: number;
+    outputSizeBytes?: number;
   }): void {
     if (!LocalSessionAggregator.isReal(record.sessionId)) return;
     const timestamp = record.timestamp ?? Date.now();
@@ -332,6 +380,7 @@ export class LocalSessionAggregator {
     ) {
       rollup.platform = record.platform;
     }
+    this.recordEstimate(rollup, record, timestamp);
     // A `git -C <path>` / `cd <path> && git` command works on a repo that the
     // cwd never names, so without this the repo would be invisible to commit
     // hydration — the whole point of driving other repos from one workspace.
@@ -351,6 +400,9 @@ export class LocalSessionAggregator {
     if (typeof record.filePath === 'string' && record.filePath.length > 0) {
       if (tool === 'Read') {
         rollup.filesRead.add(record.filePath);
+        rollup.instructionPromptHash =
+          hashInstructionFile(record.filePath, this.instructionFilePaths) ??
+          rollup.instructionPromptHash;
       } else if (tool === 'Write' || tool === 'Edit') {
         rollup.filesModified.add(record.filePath);
       }
@@ -394,6 +446,16 @@ export class LocalSessionAggregator {
     rollup.records.push(fullRecord);
   }
 
+  recordInstructionsLoaded(frame: {
+    readonly sessionId: string | null;
+    readonly filePath: string;
+    readonly timestamp: number;
+  }): void {
+    if (!LocalSessionAggregator.isReal(frame.sessionId)) return;
+    const hash = hashInstructionFile(frame.filePath, this.instructionFilePaths);
+    if (hash !== null) this.ensure(frame.sessionId, frame.timestamp).instructionPromptHash = hash;
+  }
+
   recordTokenUsage(
     sessionId: string | null | undefined,
     usage: {
@@ -413,6 +475,17 @@ export class LocalSessionAggregator {
        * trackers. Absent for parent-transcript token events.
        */
       agentId?: string;
+      /** The API call's id (see `TokenRecordContext.usageId`); a repeat adds nothing. */
+      usageId?: string;
+      /** A subagent turn's agent type and workflow run, as CostTracker records them. */
+      agentType?: string;
+      workflowRunId?: string;
+      /**
+       * Prices part of this usage, for when only the tail of a Copilot app
+       * range is new to this session. Without it the tail gets the whole
+       * usage's cost in proportion to its tokens.
+       */
+      priceTail?: (usage: TokenUsage) => { costUsd: number; cacheSavingsUsd: number };
       platform?: string;
       selfReported?: boolean;
     },
@@ -421,64 +494,117 @@ export class LocalSessionAggregator {
     const timestamp = usage.timestamp ?? Date.now();
     const rollup = this.ensure(sessionId, timestamp);
     if (rollup.platform === null && usage.platform) rollup.platform = usage.platform;
-    const dayKey = localDateKey(timestamp);
-    const usd = usage.costUsd ?? 0;
-    rollup.costUsd += usd;
-    rollup.costByDayUsd.set(dayKey, (rollup.costByDayUsd.get(dayKey) ?? 0) + usd);
-    const firstForDay = rollup.firstActivityByDayMs.get(dayKey);
-    if (usd > 0 && (firstForDay === undefined || timestamp < firstForDay)) {
-      rollup.firstActivityByDayMs.set(dayKey, timestamp);
-    }
-    if (usage.agentId !== undefined) {
-      rollup.subagentCostUsd += usd;
-      rollup.subagentCostByDayUsd.set(dayKey, (rollup.subagentCostByDayUsd.get(dayKey) ?? 0) + usd);
-    }
-    rollup.tokensInput += usage.inputTokens ?? 0;
-    rollup.tokensOutput += usage.outputTokens ?? 0;
-    if (usage.agentId === undefined) rollup.tokensThinking += usage.thinkingTokens ?? 0;
-    if (usage.selfReported) rollup.selfReportCount += 1;
-    rollup.tokensCacheRead += usage.cacheReadTokens ?? 0;
-    rollup.tokensCacheCreation += usage.cacheCreationTokens ?? 0;
-    rollup.cacheSavingsUsd += usage.cacheSavingsUsd ?? 0;
-    if (usage.model) {
-      rollup.models.add(usage.model);
-      const entry = rollup.modelBreakdown.get(usage.model) ?? {
-        requestCount: 0,
-        input: 0,
-        output: 0,
-        cost: 0,
-        cacheRead: 0,
-        cacheCreation: 0,
-        thinking: 0,
-      };
-      entry.requestCount += 1;
-      entry.input += usage.inputTokens ?? 0;
-      entry.output += usage.outputTokens ?? 0;
-      entry.cost += usage.costUsd ?? 0;
-      entry.cacheRead += usage.cacheReadTokens ?? 0;
-      entry.cacheCreation += usage.cacheCreationTokens ?? 0;
-      entry.thinking += usage.thinkingTokens ?? 0;
-      rollup.modelBreakdown.set(usage.model, entry);
-
-      const tokens =
-        (usage.inputTokens ?? 0) +
-        (usage.outputTokens ?? 0) +
-        (usage.thinkingTokens ?? 0) +
-        (usage.cacheReadTokens ?? 0) +
-        (usage.cacheCreationTokens ?? 0);
-      if (tokens > 0) {
-        const resolution = resolvePricingDetail(usage.model);
-        if (resolution.kind === 'unpriced') {
-          rollup.unpriced.add(usage.model, dayKey, { calls: 1, tokens });
-        } else if (resolution.source === 'estimated') {
-          rollup.estimated.add(usage.model, dayKey, {
-            calls: 1,
-            tokens,
-            estimatedFrom: resolution.estimatedFrom,
-          });
-        }
+    const model = usage.model ?? 'unknown';
+    let id = usage.usageId ?? `anon:aggregator:${this.instanceId}:${++this.anonymousUsageSeq}`;
+    let tokens: TokenUsage = {
+      inputTokens: usage.inputTokens ?? 0,
+      outputTokens: usage.outputTokens ?? 0,
+      thinkingTokens: usage.thinkingTokens ?? 0,
+      cacheReadTokens: usage.cacheReadTokens ?? 0,
+      cacheCreationTokens: usage.cacheCreationTokens ?? 0,
+      totalTokens: 0,
+    };
+    let costUsd = usage.costUsd ?? 0;
+    let cacheSavingsUsd = usage.cacheSavingsUsd ?? 0;
+    if (usage.usageId !== undefined) {
+      const claim = rollup.ledger.claim(usage.usageId, tokens);
+      if (!claim) return;
+      if (claim.id !== usage.usageId) {
+        // Only the tail of a Copilot app range is new: price that part.
+        const whole = tokenCount(tokens);
+        const share = whole > 0 ? tokenCount(claim.usage) / whole : 0;
+        const priced = usage.priceTail?.(claim.usage);
+        id = claim.id;
+        tokens = claim.usage;
+        costUsd = priced?.costUsd ?? costUsd * share;
+        cacheSavingsUsd = priced?.cacheSavingsUsd ?? cacheSavingsUsd * share;
       }
     }
+    const pricing = usage.model && tokenCount(tokens) > 0 ? pricingOf(usage.model) : undefined;
+    // The same late-arrival rule as CostTracker, so both writers' copies of
+    // a call agree on its day.
+    const day = dayOf(timestamp, Date.now());
+    const recorded = rollup.ledger.insert({
+      id,
+      provisional: false,
+      // A self-report covers one response, so as in CostTracker it retires no estimate.
+      replaces: usage.agentId === undefined && usage.selfReported !== true,
+      ts: timestamp,
+      day,
+      model,
+      inputTokens: tokens.inputTokens,
+      outputTokens: tokens.outputTokens,
+      thinkingTokens: tokens.thinkingTokens,
+      cacheReadTokens: tokens.cacheReadTokens,
+      cacheCreationTokens: tokens.cacheCreationTokens,
+      costUsd,
+      cacheSavingsUsd,
+      ...(usage.agentId !== undefined && { agentId: usage.agentId }),
+      ...(usage.agentId !== undefined &&
+        usage.agentType !== undefined && { agentType: usage.agentType }),
+      ...(usage.workflowRunId && day !== null && { workflowRunId: usage.workflowRunId }),
+      ...(pricing && { pricing }),
+    });
+    if (recorded) rollup.estimates = 'closed';
+    if (recorded && usage.selfReported) rollup.selfReportCount += 1;
+    if (!recorded || !usage.model) return;
+    rollup.models.add(usage.model);
+    const entry = rollup.modelBreakdown.get(usage.model) ?? {
+      requestCount: 0,
+      input: 0,
+      output: 0,
+      cost: 0,
+      cacheRead: 0,
+      cacheCreation: 0,
+      thinking: 0,
+    };
+    entry.requestCount += 1;
+    entry.input += tokens.inputTokens;
+    entry.output += tokens.outputTokens;
+    entry.cost += costUsd;
+    entry.cacheRead += tokens.cacheReadTokens;
+    entry.cacheCreation += tokens.cacheCreationTokens;
+    entry.thinking += tokens.thinkingTokens;
+    rollup.modelBreakdown.set(usage.model, entry);
+  }
+
+  /**
+   * Estimates a Cursor or Windsurf call from its payload sizes, as the engine
+   * does for its own session before its first report. The estimate is
+   * provisional in the ledger, so any writer's replaying report retires it.
+   */
+  private recordEstimate(
+    rollup: LocalSessionRollup,
+    record: { inputSizeBytes?: number; outputSizeBytes?: number },
+    timestamp: number,
+  ): void {
+    const inputChars = record.inputSizeBytes ?? 0;
+    const outputChars = record.outputSizeBytes ?? 0;
+    if (!this.estimator || inputChars + outputChars <= 0) return;
+    if (!ESTIMATED_PLATFORMS.has(rollup.platform ?? '')) return;
+    if (rollup.estimates === 'unread') {
+      rollup.estimates = this.estimator.hasExactUsageOnFile(rollup.sessionId) ? 'closed' : 'open';
+    }
+    if (rollup.estimates === 'closed') return;
+    const usage = estimatedUsage(inputChars, outputChars);
+    const { model, costUsd } = this.estimator.price(usage);
+    const pricing = pricingOf(model);
+    rollup.ledger.insert({
+      id: `est:aggregator:${this.instanceId}:${++this.estimateSeq}`,
+      provisional: true,
+      replaces: false,
+      ts: timestamp,
+      day: dayOf(timestamp, Date.now()),
+      model,
+      inputTokens: usage.inputTokens,
+      outputTokens: usage.outputTokens,
+      thinkingTokens: 0,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0,
+      costUsd,
+      cacheSavingsUsd: 0,
+      ...(pricing && { pricing }),
+    });
   }
 
   /** Distinct working directories seen across all sessions. */
@@ -511,14 +637,15 @@ export class LocalSessionAggregator {
     const out: Array<Record<string, unknown>> = [];
     for (const rollup of this.sessions.values()) {
       if (context.savesSession?.(rollup.sessionId) === false) continue;
+      const cost = costFieldsOfLedger(rollup.ledger, true);
       if (
         !hasRecordedUsage({
           toolCallCount: rollup.toolCallCount,
-          subagentCostUsd: rollup.subagentCostUsd,
+          subagentCostUsd: cost.subagentCostUsd,
           timeline: rollup.timeline,
-          estimatedCostUsd: rollup.costUsd,
-          tokensInput: rollup.tokensInput,
-          tokensOutput: rollup.tokensOutput,
+          estimatedCostUsd: cost.estimatedCostUsd,
+          tokensInput: cost.tokensInput,
+          tokensOutput: cost.tokensOutput,
           selfReportCount: rollup.selfReportCount,
         })
       )
@@ -561,30 +688,42 @@ export class LocalSessionAggregator {
         testPassCount: 0,
         buildRunCount: 0,
         buildPassCount: 0,
-        estimatedCostUsd: rollup.costUsd > 0 ? rollup.costUsd : null,
-        subagentCostUsd: rollup.subagentCostUsd,
+        estimatedCostUsd:
+          cost.estimatedCostUsd !== null && cost.estimatedCostUsd > 0
+            ? cost.estimatedCostUsd
+            : null,
+        subagentCostUsd: cost.subagentCostUsd,
         // Emitted ONLY when non-empty. `undefined` is the documented "this
         // rollup has no per-day buckets, fall back to the timeline pro-rate"
         // signal the aggregate route keys on; writing `{}` would assert
         // "authoritatively $0 today" and silently zero a row that should have
         // pro-rated. Absent and empty are NOT the same value here.
-        ...(rollup.costByDayUsd.size > 0
-          ? { costByDayUsd: Object.fromEntries(rollup.costByDayUsd) }
-          : {}),
-        ...(rollup.firstActivityByDayMs.size > 0
-          ? { firstActivityByDayMs: Object.fromEntries(rollup.firstActivityByDayMs) }
-          : {}),
-        ...(rollup.subagentCostByDayUsd.size > 0
-          ? { subagentCostByDayUsd: Object.fromEntries(rollup.subagentCostByDayUsd) }
-          : {}),
-        ...callUsageFields(rollup),
-        tokensInput: rollup.tokensInput,
-        tokensOutput: rollup.tokensOutput,
-        tokensThinking: rollup.tokensThinking,
+        ...(Object.keys(cost.costByDayUsd ?? {}).length > 0 && { costByDayUsd: cost.costByDayUsd }),
+        ...(Object.keys(cost.firstActivityByDayMs ?? {}).length > 0 && {
+          firstActivityByDayMs: cost.firstActivityByDayMs,
+        }),
+        ...(Object.keys(cost.costByWorkflowRunId).length > 0 && {
+          costByWorkflowRunId: cost.costByWorkflowRunId,
+        }),
+        ...(Object.keys(cost.subagentCostByDayUsd ?? {}).length > 0 && {
+          subagentCostByDayUsd: cost.subagentCostByDayUsd,
+        }),
+        ...(cost.unpricedByModel && {
+          unpricedByModel: cost.unpricedByModel,
+          unpricedByDay: cost.unpricedByDay,
+        }),
+        ...(cost.estimatedByModel && {
+          estimatedByModel: cost.estimatedByModel,
+          estimatedByDay: cost.estimatedByDay,
+        }),
+        tokensInput: cost.tokensInput,
+        tokensOutput: cost.tokensOutput,
+        tokensThinking: cost.tokensThinking,
         ...(rollup.selfReportCount > 0 && { selfReportCount: rollup.selfReportCount }),
-        tokensCacheRead: rollup.tokensCacheRead,
-        tokensCacheCreation: rollup.tokensCacheCreation,
-        cacheSavingsUsd: rollup.cacheSavingsUsd,
+        tokensCacheRead: cost.tokensCacheRead,
+        tokensCacheCreation: cost.tokensCacheCreation,
+        cacheSavingsUsd: cost.cacheSavingsUsd,
+        ...(cost.usageLedger && { usageLedger: cost.usageLedger }),
         efficiencyScore: null,
         antiPatterns: [],
         taskCount: taskCountOf(rollup.tasks),
@@ -598,10 +737,52 @@ export class LocalSessionAggregator {
         userCorrections: 0,
         outcome: context.outcome,
         platform: rollup.platform ?? context.platform ?? null,
+        instructionPromptHash: rollup.instructionPromptHash,
       });
     }
     return out;
   }
+}
+
+function pricingOf(model: string): PricingMark | undefined {
+  const resolution = resolvePricingDetail(model);
+  if (resolution.kind === 'unpriced') return { kind: 'unpriced' };
+  return resolution.source === 'estimated'
+    ? { estimatedFrom: resolution.estimatedFrom }
+    : undefined;
+}
+
+/**
+ * Prices estimates at `model` and gates them on the session saved in `store`.
+ * A store it cannot read counts as holding no report: the next save reads it
+ * again, and a replaying report retires what was estimated in between.
+ */
+export function sessionByteEstimator(
+  store: Pick<SessionStore, 'loadSession'>,
+  costTracker: Pick<CostTracker, 'priceUsage'>,
+  model: string,
+): ByteEstimator {
+  return {
+    price: (usage) => ({ model, costUsd: costTracker.priceUsage(usage, model).totalUsd }),
+    hasExactUsageOnFile: (sessionId) => {
+      try {
+        const saved = store.loadSession(sessionId);
+        return saved !== null && holdsExactUsage(saved);
+      } catch {
+        return false;
+      }
+    },
+  };
+}
+
+/**
+ * Whether a saved session holds exact usage, which ends its estimates. An
+ * older build saves days and runs booked at $0 with no usage behind them, so
+ * those keys are dropped before the check.
+ */
+function holdsExactUsage(saved: FullSessionSummary): boolean {
+  const { entries, base } = usageLedgerOf(saved);
+  return !isZeroTotals(subtractTotals(base, ZERO_TOTALS)) || entries.some((e) => !e.provisional);
 }
 
 function taskCountOf(tasks: TaskDetector): number {
@@ -757,27 +938,4 @@ function modelBreakdownOf(rollup: {
     };
   }
   return out;
-}
-
-/**
- * The call-usage fields of a session that has counts. A day map rides with its
- * counts even when empty: an absent one tells readers the summary predates day
- * buckets and to fall back to whole-session counts.
- */
-function callUsageFields(
-  rollup: LocalSessionRollup,
-): Pick<
-  FullSessionSummary,
-  'unpricedByModel' | 'estimatedByModel' | 'unpricedByDay' | 'estimatedByDay'
-> {
-  const unpricedByModel = rollup.unpriced.byModel();
-  const estimatedByModel = rollup.estimated.byModel();
-  return {
-    ...(Object.keys(unpricedByModel).length > 0
-      ? { unpricedByModel, unpricedByDay: rollup.unpriced.byDay() }
-      : {}),
-    ...(Object.keys(estimatedByModel).length > 0
-      ? { estimatedByModel, estimatedByDay: rollup.estimated.byDay() }
-      : {}),
-  };
 }

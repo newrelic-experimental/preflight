@@ -1,0 +1,162 @@
+{
+  "meta": {
+    "platform": "copilot-cli-pascal",
+    "surface": "cli",
+    "toolVersion": "1.0.124",
+    "capturedOn": "2026-12-10",
+    "scenario": "read-shell-failed-read",
+    "description": "Read a file, append a line with a shell command, then read a file that does not exist (PascalCase hooks in the user-level hooks directory)",
+    "hookLabelSource": "payload"
+  },
+  "hookEnvNames": [
+    "COPILOT_ALLOW_ALL",
+    "COPILOT_CLI",
+    "COPILOT_CLI_BINARY_VERSION",
+    "COPILOT_CLI_PATH",
+    "COPILOT_CLI_RESOLVED_DIST_DIR",
+    "COPILOT_HOME",
+    "COPILOT_HOOK_DEPTH",
+    "COPILOT_HOOK_DIR",
+    "COPILOT_PROJECT_DIR"
+  ],
+  "events": [
+    {
+      "hook": "SessionStart",
+      "payload": {
+        "hook_event_name": "SessionStart",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:00.000Z",
+        "cwd": "/work/project",
+        "source": "new",
+        "initial_prompt": "You must make exactly three tool calls in this order: 1) read notes.txt, 2) run the shell command echo 'second line' >> notes.txt, 3) read a file named does-not-exist.txt (it does not exist; call the tool anyway). Then one sentence report."
+      }
+    },
+    {
+      "hook": "UserPromptSubmit",
+      "payload": {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:00.100Z",
+        "cwd": "/work/project",
+        "prompt": "You must make exactly three tool calls in this order: 1) read notes.txt, 2) run the shell command echo 'second line' >> notes.txt, 3) read a file named does-not-exist.txt (it does not exist; call the tool anyway). Then one sentence report."
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "hook_event_name": "PreToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:00.200Z",
+        "cwd": "/work/project",
+        "tool_use_id": "toolu_fixture-call-0001",
+        "tool_name": "Read",
+        "tool_input": {
+          "path": "/work/project/notes.txt"
+        }
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "hook_event_name": "PostToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:00.300Z",
+        "cwd": "/work/project",
+        "tool_use_id": "toolu_fixture-call-0001",
+        "tool_name": "Read",
+        "tool_input": {
+          "path": "/work/project/notes.txt"
+        },
+        "tool_result": {
+          "result_type": "success",
+          "text_result_for_llm": "hello copilot\n"
+        }
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "hook_event_name": "PreToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:00.400Z",
+        "cwd": "/work/project",
+        "tool_use_id": "toolu_fixture-call-0002",
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "echo 'second line' >> notes.txt",
+          "description": "Append line to notes.txt"
+        }
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "hook_event_name": "PostToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:00.500Z",
+        "cwd": "/work/project",
+        "tool_use_id": "toolu_fixture-call-0002",
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "echo 'second line' >> notes.txt",
+          "description": "Append line to notes.txt"
+        },
+        "tool_result": {
+          "result_type": "success",
+          "text_result_for_llm": "\n<shellId: 0 completed with exit code 0>"
+        }
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "hook_event_name": "PreToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:00.600Z",
+        "cwd": "/work/project",
+        "tool_use_id": "toolu_fixture-call-0003",
+        "tool_name": "Read",
+        "tool_input": {
+          "path": "/work/project/does-not-exist.txt"
+        }
+      }
+    },
+    {
+      "hook": "PostToolUseFailure",
+      "payload": {
+        "hook_event_name": "PostToolUseFailure",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:00.700Z",
+        "cwd": "/work/project",
+        "tool_use_id": "toolu_fixture-call-0003",
+        "tool_name": "Read",
+        "tool_input": {
+          "path": "/work/project/does-not-exist.txt"
+        },
+        "error": "Path does not exist"
+      }
+    },
+    {
+      "hook": "Stop",
+      "payload": {
+        "hook_event_name": "Stop",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:00.800Z",
+        "cwd": "/work/project",
+        "transcript_path": "/work/scratch/chome/session-state/00000000-0000-4000-8000-000000000001/events.jsonl",
+        "stop_reason": "end_turn",
+        "stop_hook_active": false
+      }
+    },
+    {
+      "hook": "SessionEnd",
+      "payload": {
+        "hook_event_name": "SessionEnd",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:00.900Z",
+        "cwd": "/work/project",
+        "reason": "complete"
+      }
+    }
+  ]
+}

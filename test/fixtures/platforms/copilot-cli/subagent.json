@@ -1,0 +1,89 @@
+{
+  "meta": {
+    "platform": "copilot-cli",
+    "surface": "cli",
+    "toolVersion": "1.0.124",
+    "capturedOn": "2026-12-10",
+    "scenario": "subagent",
+    "description": "Delegate a directory listing to a subagent (the task tool)",
+    "hookLabelSource": "inferred-from-payload-shape"
+  },
+  "hookEnvNames": [
+    "COPILOT_ALLOW_ALL",
+    "COPILOT_CLI",
+    "COPILOT_CLI_BINARY_VERSION",
+    "COPILOT_CLI_PATH",
+    "COPILOT_CLI_RESOLVED_DIST_DIR",
+    "COPILOT_HOOK_DEPTH",
+    "COPILOT_HOOK_DIR",
+    "COPILOT_PROJECT_DIR"
+  ],
+  "events": [
+    {
+      "hook": "sessionStart",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000000,
+        "cwd": "/work/project",
+        "source": "new",
+        "initialPrompt": "Use a subagent to list the files in this directory, then report what it found in one sentence."
+      }
+    },
+    {
+      "hook": "userPromptSubmitted",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000100,
+        "cwd": "/work/project",
+        "prompt": "Use a subagent to list the files in this directory, then report what it found in one sentence."
+      }
+    },
+    {
+      "hook": "preToolUse",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000200,
+        "cwd": "/work/project",
+        "toolCallId": "toolu_fixture-call-0001",
+        "toolName": "task",
+        "toolArgs": {
+          "name": "list-files",
+          "prompt": "List the files in the directory /work/project (top level only, use glob or ls). Report the file names found concisely.",
+          "agent_type": "explore",
+          "description": "List directory files",
+          "mode": "sync"
+        }
+      }
+    },
+    {
+      "hook": "postToolUse",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000300,
+        "cwd": "/work/project",
+        "toolCallId": "toolu_fixture-call-0001",
+        "toolName": "task",
+        "toolArgs": {
+          "name": "list-files",
+          "prompt": "List the files in the directory /work/project (top level only, use glob or ls). Report the file names found concisely.",
+          "agent_type": "explore",
+          "description": "List directory files",
+          "mode": "sync"
+        },
+        "toolResult": {
+          "resultType": "success",
+          "textResultForLlm": "Top-level files: `notes.txt`"
+        }
+      }
+    },
+    {
+      "hook": "sessionEnd",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000400,
+        "cwd": "/work/project",
+        "reason": "complete"
+      }
+    }
+  ]
+}

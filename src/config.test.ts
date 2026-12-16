@@ -485,6 +485,22 @@ describe('loadMcpConfig()', () => {
     expect(stderrOutput).not.toMatch(/Unknown keys in config file/);
   });
 
+  it('does not warn about reportedSpendFile and leaves it out of the loaded config', () => {
+    process.env.NEW_RELIC_LICENSE_KEY = 'test-key';
+    process.env.NEW_RELIC_ACCOUNT_ID = '12345';
+    const path = resolve(tmpDir, 'reported-spend-file.json');
+    writeFileSync(path, JSON.stringify({ dailyBudgetUsd: 10 }));
+    const without = loadMcpConfig({ config: path });
+    writeFileSync(
+      path,
+      JSON.stringify({ dailyBudgetUsd: 10, reportedSpendFile: '/srv/spend.json' }),
+    );
+
+    expect(loadMcpConfig({ config: path })).toEqual(without);
+    const stderrOutput = stderrSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('');
+    expect(stderrOutput).not.toMatch(/Unknown keys in config file/);
+  });
+
   it('loads the same config, budgets included, with or without a saved reportedSpend', () => {
     process.env.NEW_RELIC_LICENSE_KEY = 'test-key';
     process.env.NEW_RELIC_ACCOUNT_ID = '12345';
@@ -2790,6 +2806,36 @@ describe('normalizeDeveloperName', () => {
 });
 
 describe('validateConfigFile()', () => {
+  it('reports a tier key command that config load would reject as not absolute', () => {
+    const tier = (licenseKeyCommand: string[]) => ({
+      name: 'org',
+      destination: { type: 'nr', licenseKeyCommand },
+      eventTypes: ['AiTurnCost'],
+    });
+    const path = resolve(tmpDir, 'tiers.json');
+    writeFileSync(
+      path,
+      JSON.stringify({
+        mode: 'both',
+        licenseKey: 'own-key',
+        tiers: [tier(['/usr/local/bin/key']), tier(['op', 'read'])],
+      }),
+    );
+
+    expect(validateConfigFile(path).errors).toEqual([
+      'tiers[1].destination.licenseKeyCommand: the first array element must be an absolute path to the executable',
+    ]);
+  });
+
+  it('reports a top-level key command that config load would reject as not absolute', () => {
+    const path = resolve(tmpDir, 'keycmd.json');
+    writeFileSync(path, JSON.stringify({ mode: 'cloud', licenseKeyCommand: ['op', 'read'] }));
+
+    expect(validateConfigFile(path).errors).toEqual([
+      'licenseKeyCommand: the first array element must be an absolute path to the executable',
+    ]);
+  });
+
   it('returns fileExists:false with no errors for a missing file', () => {
     const result = validateConfigFile(resolve(tmpDir, 'nonexistent.json'));
     expect(result.fileExists).toBe(false);
@@ -3076,6 +3122,51 @@ describe('loadMcpConfig() — tiers', () => {
 
     expect(config.tiers.map((t) => t.name)).toEqual(['personal', 'team']);
     expect(config.tiers[1].eventTypes).toEqual(['AiCodingTask', 'AiSubagentTurn']);
+  });
+
+  it('keeps metrics: true on a non-primary nr tier and reports it in the resolved tiers', () => {
+    const configPath = writeConfigFile({
+      mode: 'cloud',
+      licenseKey: 'test-key-1234567890',
+      tiers: [
+        {
+          name: 'central',
+          destination: { type: 'nr', licenseKey: 'lk-central' },
+          eventTypes: ['AiCodingTask'],
+        },
+        {
+          name: 'default',
+          destination: { type: 'nr', licenseKey: 'lk-user' },
+          eventTypes: ['*'],
+          metrics: true,
+        },
+      ],
+    });
+    const config = loadMcpConfig({ config: configPath });
+
+    expect(config.tiers.map((t) => t.metrics)).toEqual([undefined, true]);
+  });
+
+  it('throws when a local tier sets metrics: true', () => {
+    const configPath = writeConfigFile({
+      mode: 'cloud',
+      licenseKey: 'test-key-1234567890',
+      tiers: [
+        {
+          name: 'central',
+          destination: { type: 'nr', licenseKey: 'lk-central' },
+          eventTypes: ['*'],
+        },
+        {
+          name: 'org',
+          destination: { type: 'local', path: '/tmp/preflight-org' },
+          eventTypes: ['AiCodingTask'],
+          metrics: true,
+        },
+      ],
+    });
+
+    expect(() => loadMcpConfig({ config: configPath })).toThrow(/Tier "org" sets metrics: true/);
   });
 
   it('resolves an explicit tiers array under mode=both', () => {
@@ -3471,7 +3562,7 @@ describe('redactSensitive() — secrets passed as command arguments', () => {
     ['deploy --api-key= db', 'deploy [REDACTED]'],
     [
       JSON.stringify('curl --token "sec\\"S3CRET9" -H "X-Api-Key: a\\"S3CRET9" x'),
-      '"curl [REDACTED] -H \\"[REDACTED]\\" x"',
+      '"curl [REDACTED]\\"[REDACTED]\\\\\\"[REDACTED]\\" -H \\"[REDACTED]\\" x"',
     ],
     [JSON.stringify('curl --token \\\n  S3CRET9 x'), '"curl [REDACTED] x"'],
     [

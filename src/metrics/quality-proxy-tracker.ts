@@ -156,6 +156,16 @@ const DEFAULT_MAX_EVENTS = 500;
 // are common turn-to-turn and would make this trigger too often to be useful.
 const DEFAULT_DEGRADATION_THRESHOLD = 0.3;
 
+/** What a call's quality signals depend on, kept so an amend can re-derive them. */
+interface QualityCall {
+  readonly id: string;
+  readonly toolName: string;
+  readonly filePath: string | undefined;
+  readonly success: boolean;
+  readonly isTestCommand: boolean;
+  readonly recordedAt: number;
+}
+
 // ---------------------------------------------------------------------------
 // QualityProxyTracker
 // ---------------------------------------------------------------------------
@@ -167,6 +177,8 @@ export class QualityProxyTracker {
 
   private turnCounter = 0;
   private readonly events: QualityEvent[] = [];
+  /** The last `maxEvents` calls, the newest at turn `turnCounter`. */
+  private readonly calls: QualityCall[] = [];
   private lastEditFile: string | null = null;
   private lastEditTurn = 0;
   private lastEditSuccess = false;
@@ -188,18 +200,57 @@ export class QualityProxyTracker {
 
   recordToolCall(record: ToolCallRecord): void {
     this.turnCounter++;
-    const turn = this.turnCounter;
+    const call: QualityCall = {
+      id: record.id,
+      toolName: record.toolName,
+      filePath: record.filePath as string | undefined,
+      success: record.success ?? false,
+      isTestCommand: record.isTestCommand === true,
+      recordedAt: Date.now(),
+    };
+    this.calls.push(call);
+    if (this.calls.length > this.maxEvents) this.calls.shift();
+    this.signal(call, this.turnCounter);
+  }
 
+  /**
+   * Takes a later outcome for a kept call and re-derives the signals from its
+   * turn on, since a changed edit or test outcome also decides whether the
+   * calls after it count as a backtrack or a self-correction. A call it does
+   * not keep changes nothing, and a repeat re-derives the same signals.
+   */
+  amendToolCall(amend: ToolCallRecord): void {
+    const index = this.calls.findIndex((call) => call.id === amend.id);
+    const previous = this.calls[index];
+    if (!previous) return;
+    this.calls[index] = { ...previous, success: amend.success ?? false };
+
+    const firstTurn = this.turnCounter - this.calls.length + 1;
+    const turn = firstTurn + index;
+    const kept = this.events.filter((e) => e.turnNumber < turn);
+    this.events.splice(0, this.events.length, ...kept);
+    // Signals look back at most 3 turns, so the edit state before `turn` comes
+    // from those turns alone.
+    this.lastEditFile = null;
+    this.lastEditTurn = 0;
+    this.lastEditSuccess = false;
+    for (let i = Math.max(0, index - 3); i < index; i++)
+      this.trackEdit(this.calls[i]!, firstTurn + i);
+    for (let i = index; i < this.calls.length; i++) this.signal(this.calls[i]!, firstTurn + i);
+  }
+
+  private signal(record: QualityCall, turn: number): void {
+    const at = record.recordedAt;
     // Detect self-correction BEFORE updating lastEditFile/lastEditTurn
     if ((record.toolName === 'Edit' || record.toolName === 'Write') && this.lastEditFile !== null) {
-      const filePath = record.filePath as string | undefined;
+      const filePath = record.filePath;
       if (filePath === this.lastEditFile && turn - this.lastEditTurn <= 3) {
         const recentFailure = this.events.some(
           (e) =>
             e.signal === 'test_fail' && e.turnNumber > this.lastEditTurn && e.turnNumber < turn,
         );
         if (recentFailure) {
-          this.addEvent('self_correction', turn, record.toolName);
+          this.addEvent('self_correction', turn, record.toolName, at);
         }
       }
     }
@@ -208,35 +259,33 @@ export class QualityProxyTracker {
     // or a test failure prompted the re-read. A normal post-edit verification read
     // (edit succeeded, no test failure) is not a backtrack.
     if (record.toolName === 'Read' && this.lastEditFile !== null) {
-      const filePath = record.filePath as string | undefined;
+      const filePath = record.filePath;
       if (filePath === this.lastEditFile && turn - this.lastEditTurn <= 2) {
         const recentTestFail = this.events.some(
           (e) =>
             e.signal === 'test_fail' && e.turnNumber > this.lastEditTurn && e.turnNumber < turn,
         );
         if (!this.lastEditSuccess || recentTestFail) {
-          this.addEvent('backtrack', turn, record.toolName);
+          this.addEvent('backtrack', turn, record.toolName, at);
         }
       }
     }
 
     if (record.toolName === 'Edit' || record.toolName === 'Write') {
       if (record.success) {
-        this.addEvent('diff_applied_clean', turn, record.toolName);
+        this.addEvent('diff_applied_clean', turn, record.toolName, at);
       } else {
-        this.addEvent('diff_failed', turn, record.toolName);
+        this.addEvent('diff_failed', turn, record.toolName, at);
       }
-      this.lastEditFile = (record.filePath as string) ?? null;
-      this.lastEditTurn = turn;
-      this.lastEditSuccess = record.success ?? false;
+      this.trackEdit(record, turn);
     }
 
     if (record.toolName === 'Bash') {
       if (record.isTestCommand) {
         if (record.success) {
-          this.addEvent('test_pass', turn, record.toolName);
+          this.addEvent('test_pass', turn, record.toolName, at);
         } else {
-          this.addEvent('test_fail', turn, record.toolName);
+          this.addEvent('test_fail', turn, record.toolName, at);
         }
       }
     }
@@ -339,14 +388,27 @@ export class QualityProxyTracker {
   reset(_sessionId: string): void {
     this.turnCounter = 0;
     this.events.length = 0;
+    this.calls.length = 0;
     this.lastEditFile = null;
     this.lastEditTurn = 0;
     this.lastEditSuccess = false;
     this.seededCounts = { ...ZERO_QUALITY_PROXY_COUNTS };
   }
 
-  private addEvent(signal: QualitySignal, turnNumber: number, toolName: string): void {
-    this.events.push({ signal, turnNumber, timestamp: Date.now(), toolName });
+  private trackEdit(call: QualityCall, turn: number): void {
+    if (call.toolName !== 'Edit' && call.toolName !== 'Write') return;
+    this.lastEditFile = call.filePath ?? null;
+    this.lastEditTurn = turn;
+    this.lastEditSuccess = call.success;
+  }
+
+  private addEvent(
+    signal: QualitySignal,
+    turnNumber: number,
+    toolName: string,
+    timestamp: number,
+  ): void {
+    this.events.push({ signal, turnNumber, timestamp, toolName });
     if (this.events.length > this.maxEvents) {
       this.events.shift();
     }

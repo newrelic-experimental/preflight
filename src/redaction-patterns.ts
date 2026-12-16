@@ -12,7 +12,7 @@ const AFTER_ESCAPE = String.raw`\\[nrtbf]|\\u[0-9a-fA-F]{4}|(?:\x1b|\\u001[bB])\
 const CONTINUATION = String.raw`(?:\\\r?\n|\\\\\\n)`;
 
 export const REDACTION_PATTERNS: readonly RegExp[] = [
-  /(?:sk-|ghp_|gho_|ghs_|github_pat_|xoxb-|xoxp-|Bearer\s+)[A-Za-z0-9_-]{20,200}/g,
+  /(?:sk-|ghp_|gho_|ghs_|github_pat_|xoxb-|xoxp-|Bearer(?:\s|\\{1,2}[ \t])+)[A-Za-z0-9_-]{20,200}/g,
   /-----BEGIN[^-\n]{0,100}-----[A-Za-z0-9+/=\r\n. ]{0,65536}-----END[^-\n]{0,100}-----/g,
   /\bAKIA[0-9A-Z]{16}\b/g,
   /\bAIzaSy[0-9A-Za-z_-]{33}\b/g,
@@ -48,6 +48,7 @@ const EOF = -1;
 const CLOSE = -2;
 const PLAIN = -3;
 const MAX_QUOTED_PART = 4096;
+const REDACTED = '[REDACTED]';
 
 const charTable = (chars: string): Uint8Array =>
   Uint8Array.from({ length: 128 }, (_, c) => (chars.includes(String.fromCharCode(c)) ? 1 : 0));
@@ -56,6 +57,10 @@ const OPERATORS = ';|&()<>`';
 const OPERATOR = charTable(OPERATORS);
 const SPECIAL = charTable(`\t\n\v\f\r ${OPERATORS}"'\\$`);
 const QUOTING = charTable(`"'\\$`);
+const KEPT = charTable(`\t\n\v\f\r ${OPERATORS}"'\\$#`);
+// The letters of \n, \r and \t, which JSON reads as blanks.
+const JSON_BLANK = charTable('nrt');
+const JSON_SEPARATOR = charTable(',:');
 
 const isSpace = (c: number): boolean => c === 0x20 || (c >= 0x09 && c <= 0x0d);
 const isBlank = (c: number): boolean => c === 0x20 || c === 0x09;
@@ -84,6 +89,8 @@ function skipPlain(text: string, from: number): number {
 
 // Inside a double-quoted string, such as JSON, the command is escaped: \" is a quote, \\ a
 // backslash and \n \r \t whitespace. An unescaped " there is CLOSE, the end of the string.
+// Inside '…' a \ or $ just before the command's own quote, '\'' or '"'"', is CLOSE: whether the
+// command reads it as an escape or as $'…' depends on quoting the text's quote hides.
 function unitAt(text: string, i: number, context: Quote): number {
   if (i >= text.length) return EOF;
   const c = text.charCodeAt(i);
@@ -97,7 +104,13 @@ function unitAt(text: string, i: number, context: Quote): number {
     return escaped === 0x74 ? 0x09 : PLAIN;
   }
   if (context === 'comment') return c === LF ? CLOSE : c;
+  if (beforeInnerQuote(text, i, context)) return CLOSE;
   return c === SINGLE_QUOTE && context !== 'none' ? CLOSE : c;
+}
+
+function beforeInnerQuote(text: string, i: number, context: Quote): boolean {
+  const c = text.charCodeAt(i);
+  return context === 'single' && (c === BACKSLASH || c === DOLLAR) && quoteWidth(text, i + 1) > 1;
 }
 
 function unitLength(text: string, i: number, context: Quote): number {
@@ -107,10 +120,8 @@ function unitLength(text: string, i: number, context: Quote): number {
 const OUTLASTED = -1;
 const UNCLOSED = -2;
 
-// Where the shell word at `from` ends. Started `inside` a quote, it returns where that quote closes.
-function readValue(text: string, from: number, context: Quote, inside: Quote = 'none'): number {
-  const end = readParts(text, from, context, inside);
-  return end < 0 ? bareWord(text, from, context) : end;
+function wordEnd(text: string, from: number, context: Quote, parts: number): number {
+  return parts < 0 ? bareWord(text, from, context) : parts;
 }
 
 function readParts(text: string, from: number, context: Quote, inside: Quote): number {
@@ -149,17 +160,24 @@ function readParts(text: string, from: number, context: Quote, inside: Quote): n
 
 function afterEscaped(text: string, from: number, context: Quote): number {
   const escaped = unitAt(text, from, context);
-  if (escaped === EOF || escaped === CLOSE) return from;
+  if (escaped === EOF || (escaped === CLOSE && !beforeInnerQuote(text, from, context))) return from;
   const i = from + unitLength(text, from, context);
   return escaped === CR && unitAt(text, i, context) === LF ? i + unitLength(text, i, context) : i;
 }
 
-function bareWord(text: string, from: number, context: Quote): number {
+const endsCommand = (c: number): boolean => isOperator(c) || c === LF || c === CR;
+
+function bareWord(
+  text: string,
+  from: number,
+  context: Quote,
+  ends: (c: number) => boolean = isBlankOrOperator,
+): number {
   let i = from;
   for (;;) {
     i = skipPlain(text, i);
     const c = unitAt(text, i, context);
-    if (c === EOF || c === CLOSE || isBlankOrOperator(c)) return i;
+    if (c === EOF || c === CLOSE || ends(c)) return i;
     i += unitLength(text, i, context);
     if (c === BACKSLASH) i = afterEscaped(text, i, context);
   }
@@ -169,19 +187,67 @@ function bareWord(text: string, from: number, context: Quote): number {
 // value that reaches that quote still takes each quoted part after it, and the word that follows,
 // as in `'hunter 2'`, `-p'hunter2'` or `'hunter'"2"`.
 function valueEnd(text: string, from: number, quote: Quote): number {
-  let end = readValue(text, from, quote);
-  for (let close = reopenedClose(text, end, quote); close >= 0;) {
-    end = readValue(text, close + 1, quote);
-    close = reopenedClose(text, end, quote);
+  for (let at = from; ;) {
+    const parts = readParts(text, at, quote, 'none');
+    const end =
+      parts === OUTLASTED ? outlastedEnd(text, at, quote) : wordEnd(text, at, quote, parts);
+    const close = reopenedClose(text, end, quote);
+    if (close < 0) return end;
+    at = close + quoteWidth(text, end);
   }
-  return end;
+}
+
+// A value whose quoted part the text's quote outlasts reads as one word up to that quote, blanks in
+// the part included, as in bash -c "curl -u 'a b'\"c d"'" x'. It ends at its first blank instead
+// when a level of quoting may end the command before that quote, or when a $( or ` inside the
+// text's " may run the command, which reads \" there as a quote character, not as a quote.
+function outlastedEnd(text: string, from: number, quote: Quote): number {
+  const end = bareWord(text, from, quote, endsCommand);
+  return unitAt(text, end, quote) === CLOSE &&
+    !mayEndCommand(text, from, end) &&
+    !(quote === 'double' && substitutes(text, from))
+    ? end
+    : bareWord(text, from, quote);
+}
+
+// An operator or a line break ends a command, and so may one after a backslash, or the n or r of a
+// JSON line break, at a deeper level. An earlier rule's [REDACTED] may have hidden one.
+function mayEndCommand(text: string, from: number, end: number): boolean {
+  if (text.slice(from, end).includes(REDACTED)) return true;
+  for (let i = from; i < end; i++) {
+    if (text.charCodeAt(i) !== BACKSLASH) continue;
+    const after = text.charCodeAt(i + 1);
+    if (isOperator(after) || after === LF || after === CR || after === 0x6e || after === 0x72)
+      return true;
+  }
+  return false;
+}
+
+// Whether a $( or ` comes between the text's " and `from`, escaped or not, since a deeper level may
+// run it. Few values in one quote outlast it, so the scans stay about linear in the text.
+function substitutes(text: string, from: number): boolean {
+  for (let i = from - 1; i >= 0; i--) {
+    const c = text.charCodeAt(i);
+    if (c === 0x60 || (c === 0x28 && text.charCodeAt(i - 1) === DOLLAR)) return true;
+    if (c !== DOUBLE_QUOTE) continue;
+    let k = i;
+    while (k > 0 && text.charCodeAt(k - 1) === BACKSLASH) k--;
+    if ((i - k) % 2 === 0) return false;
+  }
+  return true;
 }
 
 // Hiding a quoted part whose opening quote closes the text's quote leaves the rest read the same
-// only when it is a plain part.
+// only when it is a plain part. Inside '…', as in bash -c '…', a command writes its own quote as
+// '\'' or '"'"', and the same characters close the part.
 function reopenedClose(text: string, at: number, quote: Quote): number {
   if (quote === 'comment' || unitAt(text, at, quote) !== CLOSE) return -1;
-  return plainPartClose(text, at, 1);
+  return plainPartClose(text, at, quoteWidth(text, at));
+}
+
+function quoteWidth(text: string, at: number): number {
+  if (text.startsWith(`'\\''`, at)) return 4;
+  return text.startsWith(`'"'"'`, at) ? 5 : 1;
 }
 
 // Where the quote `width` characters long at `at` closes, when the part holds plain characters and
@@ -189,27 +255,44 @@ function reopenedClose(text: string, at: number, quote: Quote): number {
 function plainPartClose(text: string, at: number, width: number): number {
   const limit = at + width + MAX_QUOTED_PART;
   const word = skipPlain(text, at + width);
-  let i = word;
-  while (isBlank(text.charCodeAt(i)) && text.charCodeAt(i + 1) !== HASH) {
-    i = skipPlain(text, i + 1);
-  }
+  const i = plainRun(text, word);
   const closes = text.slice(i, i + width) === text.slice(at, at + width);
   return closes && (i === word || i <= limit) ? i : -1;
 }
 
+// A # after a blank starts a comment, so the run stops before it.
+function plainRun(text: string, from: number): number {
+  if (text.charCodeAt(from) === HASH && isBlank(text.charCodeAt(from - 1))) return from;
+  let i = skipPlain(text, from);
+  while (isBlank(text.charCodeAt(i)) && text.charCodeAt(i + 1) !== HASH) {
+    i = skipPlain(text, i + 1);
+  }
+  return i;
+}
+
 // Where the plain characters and plain parts that start a word's rest end. Hiding them leaves the
-// rest read the same, inside bash -c too, which a value read to the end of its word may not.
-function plainTail(text: string, from: number, quote: Quote): number {
+// rest read the same, inside bash -c too, which a value read to the end of its word may not. Given
+// `spans`, it hides them, but for the quotes of a first $'…' part.
+function plainTail(text: string, from: number, quote: Quote, spans?: number[]): number {
+  let start = from;
   for (let end = skipPlain(text, from); ;) {
-    const c = text.charCodeAt(end);
+    // A plain $'…' part reads as a plain '…' part does.
+    const ansi = text.charCodeAt(end) === DOLLAR && text.charCodeAt(end + 1) === SINGLE_QUOTE;
+    const at = ansi ? end + 1 : end;
+    const c = text.charCodeAt(at);
     const width =
-      quote === 'double' && c === BACKSLASH && text.charCodeAt(end + 1) === DOUBLE_QUOTE
+      quote === 'double' && c === BACKSLASH && text.charCodeAt(at + 1) === DOUBLE_QUOTE
         ? 2
         : c === SINGLE_QUOTE || c === DOUBLE_QUOTE
           ? 1
           : 0;
-    const close = width === 0 ? -1 : plainPartClose(text, end, width);
-    if (close < 0) return end;
+    const close = width === 0 ? -1 : plainPartClose(text, at, width);
+    if (close < 0) return spans === undefined ? end : pushValue(spans, start, start, end);
+    if (ansi && spans !== undefined && start === from) {
+      pushValue(spans, start, start, end);
+      pushValue(spans, at + 1, at + 1, close);
+      start = close + 1;
+    }
     end = skipPlain(text, close + width);
   }
 }
@@ -278,9 +361,39 @@ function pushValue(spans: number[], spanStart: number, from: number, end: number
   return end;
 }
 
-// Inside bash -c "…" the inner command's quote can outlast the string, so removing it would
-// requote the rest. Each quote, backslash and $ of such a value then stays, and only the text
-// between them is hidden.
+// A value with a blank, an operator, a # or a JSON blank (\n, \r, \t) may end its word at some level
+// of quoting, so it may hold a command.
+function breaksWord(text: string, from: number, end: number): boolean {
+  for (let i = from; i < end; i++) {
+    const c = text.charCodeAt(i);
+    if (isBlankOrOperator(c) || c === HASH) return true;
+    if (c === BACKSLASH && i + 1 < end && JSON_BLANK[text.charCodeAt(i + 1)] === 1) return true;
+  }
+  return false;
+}
+
+// Whether every level of quoting reads an even number of the value's quotes: it has no backslash
+// or $, and its quotes are all ' or all ", an even number of them.
+function pairsAlike(text: string, from: number, end: number): boolean {
+  let single = 0;
+  let double = 0;
+  for (let i = from; i < end; i++) {
+    const c = text.charCodeAt(i);
+    if (c === BACKSLASH || c === DOLLAR) return false;
+    if (c === SINGLE_QUOTE) single++;
+    else if (c === DOUBLE_QUOTE) double++;
+  }
+  return (single === 0 || double === 0) && (single + double) % 2 === 0;
+}
+
+// Inside a quote, as in bash -c "…" or a JSON string, the text's quote hides how the value's own
+// quotes are read, and a level that reads an odd number of them would pair the rest otherwise once
+// they are hidden. A value there that cannot hold a command, at most 4096 characters long, keeps
+// each character that quotes the text, and only the text between them is hidden, so the rest reads the same whichever way bash
+// reads the value. Any other value is hidden whole. A value whose quoted part outlasts the text's
+// quote, or that holds an earlier pattern's [REDACTED], which may have lost a quote to it, is hidden
+// around each character that quotes, splits or comments the text. Nothing past the value's word is
+// hidden.
 function hideValue(
   text: string,
   quote: Quote,
@@ -289,14 +402,75 @@ function hideValue(
   word: number,
   end: number,
 ): number {
-  let i = Math.max(start, word);
+  const from = Math.max(start, word);
+  let i = from;
   while (i < end && QUOTING[text.charCodeAt(i)] !== 1) i++;
-  if (i === end || !outlastsQuote(text, word, end, quote))
-    return pushValue(spans, start, word, end);
+  if (i === end) return pushValue(spans, start, word, end);
+  const nested = quote !== 'none' && quote !== 'comment';
+  if (
+    nested &&
+    end - from <= MAX_QUOTED_PART &&
+    !pairsAlike(text, from, end) &&
+    !breaksWord(text, from, end) &&
+    !text.slice(from, end).includes(REDACTED)
+  )
+    return hideBetween(text, spans, start, end, from);
+  if (!outlastsQuote(text, word, end, quote)) return pushValue(spans, start, word, end);
+  return hideBetween(text, spans, start, end, from);
+}
+
+// Hides a value up to where its word may end at some level of quoting: its first blank or
+// operator, or a backslash before one or before a JSON blank. Its quotes, backslashes, $ and #
+// stay, so however bash reads the value, no command is hidden.
+function hideToWordBreak(text: string, spans: number[], from: number, end: number): number {
+  let i = from;
   for (; i < end; i++) {
-    if (QUOTING[text.charCodeAt(i)] !== 1) continue;
+    const c = text.charCodeAt(i);
+    if (isBlankOrOperator(c)) break;
+    if (c !== BACKSLASH) continue;
+    let next = i + 1;
+    while (next < end && text.charCodeAt(next) === BACKSLASH) next++;
+    const after = text.charCodeAt(next);
+    if (next < end && (isBlankOrOperator(after) || JSON_BLANK[after] === 1)) break;
+    i = next;
+  }
+  return hideBetween(text, spans, from, i, from);
+}
+
+// Hides [start, end) but, from `from` on, the characters that quote, split or comment the text, so
+// bash and classifyBash() read the rest the same whichever way they read the hidden part. A run of
+// backslashes escapes the character after it at some level of quoting, so both stay when that
+// character quotes, and with `splitters` when it splits or comments, or is the n, r or t of a JSON
+// blank. They are hidden together otherwise. JSON ends a field with ", and a name with ":, so a , or
+// : right after a quote stays with it.
+function hideBetween(
+  text: string,
+  spans: number[],
+  start: number,
+  end: number,
+  from: number,
+  splitters = true,
+): number {
+  const kept = splitters ? KEPT : QUOTING;
+  for (let i = from; i < end; i++) {
+    const c = text.charCodeAt(i);
+    let next = i + 1;
+    if (c === BACKSLASH) {
+      while (next < end && text.charCodeAt(next) === BACKSLASH) next++;
+      const after = text.charCodeAt(next);
+      if (next < end && kept[after] !== 1 && (!splitters || JSON_BLANK[after] !== 1)) {
+        i = next;
+        continue;
+      }
+      next = Math.min(next + 1, end);
+    } else if (
+      KEPT[c] !== 1 &&
+      !(JSON_SEPARATOR[c] === 1 && text.charCodeAt(i - 1) === DOUBLE_QUOTE)
+    )
+      continue;
     pushValue(spans, start, start, i);
-    start = i + 1;
+    start = next;
+    i = next - 1;
   }
   return pushValue(spans, start, start, end);
 }
@@ -308,15 +482,22 @@ function outlastsQuote(text: string, from: number, end: number, quote: Quote): b
     if (partsEnd < 0) return partsEnd === OUTLASTED;
     const close = reopenedClose(text, partsEnd, quote);
     if (close < 0 || close >= end) return false;
-    i = close + 1;
+    i = close + quoteWidth(text, partsEnd);
   }
 }
 
 const QUOTE = String.raw`\\"|"|'`;
+// The command's own ' inside '…', written '\'' or '"'"', raw or JSON-escaped.
+const INNER_QUOTE = String.raw`'(?:\\{1,2}'|\\?"'\\?")'`;
+const WORD_QUOTE = String.raw`${INNER_QUOTE}|${QUOTE}`;
 const KEY_HEADER = String.raw`(?:x-)?(?:api-?key|auth-token|access-token)`;
 const AUTH_HEADER = String.raw`(?:proxy-)?authorization`;
 
-const CREDENTIAL_HEADER = String.raw`(?:${KEY_HEADER}(?:[ \t]{0,4}:[ \t]{0,4}|[ \t]{1,4})|${AUTH_HEADER}[ \t]{0,4}:[ \t]{0,4}basic[ \t]{1,4})`;
+// A blank in a header may be escaped, as in Authorization:\ Basic\ …, and JSON doubles the
+// backslash. A key header's value starts after its colon or its first blanks, and the scanner
+// reads escaped blanks in it, so only the branch with no colon needs BLANK.
+const BLANK = String.raw`(?:\\{0,2}[ \t])`;
+const CREDENTIAL_HEADER = String.raw`(?:${KEY_HEADER}(?:[ \t]{0,4}:[ \t]{0,4}|${BLANK}{1,4})|${AUTH_HEADER}${BLANK}{0,4}:${BLANK}{0,4}basic${BLANK}{1,4})`;
 const HEADER = new RegExp(
   String.raw`((?:-H|--(?:proxy-)?header)(?:[\s=]|${CONTINUATION}){0,8}(${QUOTE})?)${CREDENTIAL_HEADER}`,
   'gi',
@@ -330,9 +511,9 @@ const CURL_HEADER = new RegExp(
 
 // httpie takes a header as one Name:value word, as curl -H does, so its quote may open after the
 // colon.
-const UNESCAPED_QUOTE = String.raw`(?:(?<!\\)(${QUOTE}))`;
+const UNESCAPED_QUOTE = String.raw`(?:(?<!\\)(${WORD_QUOTE}))`;
 const HEADER_WORD = new RegExp(
-  String.raw`:(?<=${UNESCAPED_QUOTE}?(?:${KEY_HEADER}|${AUTH_HEADER}):)(${QUOTE})?(?:(?<=${KEY_HEADER}:(?:${QUOTE})?)|[ \t]{0,4}basic[ \t]{1,4})`,
+  String.raw`:(?<=${UNESCAPED_QUOTE}?(?:${KEY_HEADER}|${AUTH_HEADER}):)(${WORD_QUOTE})?(?:(?<=${KEY_HEADER}:(?:${WORD_QUOTE})?)|${BLANK}{0,4}basic${BLANK}{1,4})`,
   'gi',
 );
 
@@ -347,10 +528,55 @@ const closesQuote = (text: string, end: number, outside: Quote, inside: Quote): 
   unitAt(text, end, outside) === (inside === 'double' ? DOUBLE_QUOTE : SINGLE_QUOTE);
 
 // A header's quote may close before its word ends, as in 'X-Api-Key: a b'"c". Its plain tail, in
-// the quote outside the header's, is redacted after the closing quote, which stays.
-function pushGlued(text: string, spans: number[], close: number, outside: Quote): number {
-  const next = close + unitLength(text, close, outside);
+// the quote outside the header's, is redacted after the closing quote, which stays. After an empty
+// value, as in 'X-Api-Key:'$'a b', the header word rule reads the closing quote as opening the
+// value's and the ' of $' as closing it, so the quotes of a $'…' part there stay.
+function pushGlued(
+  text: string,
+  spans: number[],
+  close: number,
+  outside: Quote,
+  width = unitLength(text, close, outside),
+  empty = false,
+): number {
+  const next = close + width;
+  if (empty) return plainTail(text, next, outside, spans);
   return pushValue(spans, next, next, plainTail(text, next, outside));
+}
+
+// A header's quote may close the text's instead of opening its own, as after an apostrophe in prose,
+// and then bash reads the value unquoted. A value whose quote the text's outlasts, or that never
+// closes, is read as a bare word, and is hidden around the characters that quote, split or comment
+// the text, since bash may read it either way.
+function hideHeaderValue(
+  text: string,
+  spans: number[],
+  start: number,
+  from: number,
+  end: number,
+  parts: number,
+): number {
+  if (parts >= 0 || end === from) {
+    // An unescaped $ before a closing ' may open $'…' at another level, or on a second pass, so it
+    // stays. Before " it is hidden: $"…" reads as "…" does, and a later rule reads on past it.
+    const dollar =
+      text.charCodeAt(end - 1) === DOLLAR &&
+      text.charCodeAt(end) === SINGLE_QUOTE &&
+      text.charCodeAt(end - 2) !== BACKSLASH;
+    return pushValue(spans, start, from, dollar ? end - 1 : end);
+  }
+  // The name and scheme are hidden whole, but for an unescaped blank before a # that starts a
+  // comment. An escaped blank or operator is hidden, so a later rule reads on past it.
+  const comment = text.charCodeAt(from) === HASH && text.charCodeAt(from - 2) !== BACKSLASH;
+  return hideBetween(text, spans, start, end, comment ? Math.max(start, from - 1) : from, false);
+}
+
+function nameRuleReadsOn(text: string, colon: number, end: number, quote: Quote): boolean {
+  ENDS_IN_SECRET_NAME.lastIndex = colon;
+  if (!ENDS_IN_SECRET_NAME.test(text)) return false;
+  const close = isBlank(unitAt(text, end, quote)) ? plainRun(text, end) : end;
+  if (unitAt(text, close, quote) !== CLOSE) return false;
+  return close > end || valueEnd(text, close + 1, quote) > close + 1;
 }
 
 const headerValue: Redact = (text, match, quote, spans) => {
@@ -358,47 +584,116 @@ const headerValue: Redact = (text, match, quote, spans) => {
   const from = match.index + match[0].length;
   const inside = quoteOpenedBy(match[2], quote);
   const close = reopenedClose(text, start - (match[2]?.length ?? 0), quote);
-  const end = close >= 0 ? close : readValue(text, from, quote, inside);
+  const parts = close >= 0 ? close : readParts(text, from, quote, inside);
+  const end = wordEnd(text, from, quote, parts);
   if (inside === 'none') hideValue(text, quote, spans, start, from, end);
-  else pushValue(spans, start, from, end);
+  else hideHeaderValue(text, spans, start, from, end, parts);
   return close >= 0 || closesQuote(text, end, quote, inside)
-    ? pushGlued(text, spans, end, quote)
+    ? pushGlued(text, spans, end, quote, undefined, end === from)
     : end;
 };
 
+const INNER_QUOTE_WORD = new RegExp(String.raw`^(?:${INNER_QUOTE})$`);
+const isInnerQuote = (opener: string | undefined): opener is string =>
+  opener !== undefined && INNER_QUOTE_WORD.test(opener);
+
+const INNER_QUOTE_FORMS = [`'\\''`, `'"'"'`];
+const ESCAPED_INNER_QUOTE_FORMS = [`'\\\\''`, `'\\"'\\"'`];
+
+function innerQuoteWidth(text: string, at: number, opener: string): number {
+  const forms = /\\[\\"]/.test(opener) ? ESCAPED_INNER_QUOTE_FORMS : INNER_QUOTE_FORMS;
+  return forms.find((form) => text.startsWith(form, at))?.length ?? 0;
+}
+
+function innerPartClose(text: string, from: number, opener: string, quote: Quote): number {
+  for (let i = skipPlain(text, from); i - from <= MAX_QUOTED_PART; i = skipPlain(text, i)) {
+    if (innerQuoteWidth(text, i, opener) > 0) return i;
+    const unit = unitAt(text, i, quote);
+    if (unit === EOF || unit === SINGLE_QUOTE) return -1;
+    if (unit === CLOSE && !beforeInnerQuote(text, i, quote)) return -1;
+    i += unitLength(text, i, quote);
+  }
+  return -1;
+}
+
+function innerHeaderWord(
+  text: string,
+  match: RegExpExecArray,
+  opener: string,
+  quote: Quote,
+  spans: number[],
+): number {
+  const after: string | undefined = match[2];
+  const start = match.index + 1 + (after?.length ?? 0);
+  const from = match.index + match[0].length;
+  if (after !== undefined && isInnerQuote(match[1]) && from === start) {
+    return pushGlued(text, spans, match.index + 1, quote, after.length);
+  }
+  const close =
+    after === undefined
+      ? innerPartClose(text, from, opener, quote)
+      : plainPartClose(text, match.index + 1, after.length);
+  if (close < 0 && after === undefined) return quotedHeaderWord(text, match, "'", quote, spans);
+  if (close < 0) return pushValue(spans, start, from, plainRun(text, from));
+  // Unquoted, a \ or $ right before the closing ' escapes it or opens $'…', so after a plain part
+  // they stay.
+  const plain = plainRun(text, from);
+  const end = /^[\\$]+$/.test(text.slice(plain, close)) ? plain : close;
+  pushValue(spans, start, from, end);
+  return pushGlued(text, spans, close, quote, innerQuoteWidth(text, close, opener));
+}
+
 const headerWordValue: Redact = (text, match, quote, spans) => {
+  const opener: string | undefined = match[2] ?? match[1];
+  if (isInnerQuote(opener)) return innerHeaderWord(text, match, opener, quote, spans);
+  return quotedHeaderWord(text, match, match[1], quote, spans);
+};
+
+function quotedHeaderWord(
+  text: string,
+  match: RegExpExecArray,
+  nameQuote: string | undefined,
+  quote: Quote,
+  spans: number[],
+): number {
   const after: string | undefined = match[2];
   const from = match.index + match[0].length;
   const start = match.index + 1 + (after?.length ?? 0);
   const close =
     after !== undefined
       ? reopenedClose(text, match.index + 1, quote)
-      : match[1] !== undefined
+      : nameQuote !== undefined
         ? reopenedClose(
             text,
-            text.lastIndexOf(match[1], match.index),
-            quoteOpenedBy(match[1], quote),
+            text.lastIndexOf(nameQuote, match.index),
+            quoteOpenedBy(nameQuote, quote),
           )
         : -1;
-  const before = quote === 'none' ? undefined : match[1];
+  const before = quote === 'none' ? undefined : nameQuote;
   const beforeOpensQuote = quoteOpenedBy(before, 'none') === (quote === 'ansi' ? 'single' : quote);
   // A quote before the name that closes the text's quote opens it again after the word.
   const outside =
     after !== undefined
       ? quote
       : before === undefined
-        ? quoteOpenedBy(match[1], quote)
+        ? quoteOpenedBy(nameQuote, quote)
         : beforeOpensQuote
           ? 'none'
           : quote;
   const inside = quoteOpenedBy(after ?? before, outside);
   if (close < 0 && inside === 'none') return from;
-  const end = close >= 0 ? close : readValue(text, from, outside, inside);
-  pushValue(spans, start, from, end);
+  const parts = close >= 0 ? close : readParts(text, from, outside, inside);
+  const end = wordEnd(text, from, outside, parts);
+  const laterRuleReadsOn =
+    parts < 0 &&
+    ((nameQuote !== undefined && plainTail(text, end, outside) > end) ||
+      nameRuleReadsOn(text, match.index, end, outside));
+  if (laterRuleReadsOn) pushValue(spans, start, from, end);
+  else hideHeaderValue(text, spans, start, from, end, parts);
   return close >= 0 || closesQuote(text, end, outside, inside)
     ? pushGlued(text, spans, end, outside)
     : end;
-};
+}
 
 const SECRET_NAME = String.raw`(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSPHRASE|PRIVATE_KEY)`;
 const SECRET_WORD = String.raw`(?:token|password|passwd|secret|(?:api|access|secret|private)[-_]?key)`;
@@ -411,6 +706,7 @@ export const SECRET_KEY = new RegExp(
 // An = or : takes the next word even after a space or a line break, as the earlier rule did,
 // because free text such as PASSWORD = "x" in a config file looks the same as an empty value.
 const NAME = new RegExp(String.raw`${SECRET_NAME}(?![a-z])\s*[=:]\s*`, 'gi');
+const ENDS_IN_SECRET_NAME = new RegExp(String.raw`(?<=${SECRET_NAME})`, 'iy');
 
 // --password-file and --token-stdin name where the secret is, so the flag must end in a name.
 const FLAG = new RegExp(
@@ -565,6 +861,7 @@ const CURL_TAKES_VALUE = charTable('AbcCdDeEFHKmoPQrtTuUwxXyYz');
 const CURL_CREDENTIAL = charTable('btuU');
 // A word such as -"u" ends in a closing quote, so its value is the next word.
 const ONLY_QUOTES = /^(?:\\*["'])*$/;
+const QUOTED = /["']/;
 
 // A long option's name as curl receives it: the quotes and backslashes that bash removes are gone.
 function curlLongName(word: string): string {
@@ -579,6 +876,12 @@ const curlShortValue = (c: number): CurlValue => {
   return CURL_CREDENTIAL[c] === 1 ? 'credential' : 'other';
 };
 
+// Where a quote sits in a short flag's word. curl reads -"u", "-u" and \-u as -u. A quote before
+// the letter, as in -"u", may close after it, so the value is hidden alone or with all of its word,
+// keeping its quotes. A word that starts with a quote or a backslash, as "-u" or \-u, may close a
+// quote the text holds, so its value is hidden only up to where its word may end.
+type FlagQuote = 'none' | 'inside' | 'leading';
+
 // Not a closure in curlCredentials: one per curl command made 1 MB of curl -H commands 25% slower.
 function redactCurlValue(
   text: string,
@@ -588,8 +891,11 @@ function redactCurlValue(
   start: number,
   from: number,
   end: number,
+  flag: FlagQuote = 'none',
 ): void {
-  if (kind === 'credential') hideValue(text, quote, spans, start, from, end);
+  if (kind === 'credential' && flag === 'none') hideValue(text, quote, spans, start, from, end);
+  else if (kind === 'credential' && flag === 'inside') hideBetween(text, spans, from, end, from);
+  else if (kind === 'credential') hideToWordBreak(text, spans, from, end);
   if (kind !== 'header') return;
   CURL_HEADER.lastIndex = from;
   const header = CURL_HEADER.exec(text);
@@ -600,10 +906,10 @@ function redactCurlValue(
 // (-uuser:pw, -sSu user:pw, --user=user:pw) or the next. So is a credential header after a bundled
 // -H (-sSH X-Api-Key:…, -sHX-Api-Key:…). Another option's value, as in -o -t.txt, is skipped.
 const curlCredentials: Redact = (text, match, quote, spans) => {
-  let pending: { start: number; kind: CurlValue } | undefined;
+  let pending: { start: number; kind: CurlValue; flag: FlagQuote } | undefined;
   return commandWords(text, match, quote, (from, end) => {
     if (pending !== undefined) {
-      redactCurlValue(text, quote, spans, pending.kind, pending.start, from, end);
+      redactCurlValue(text, quote, spans, pending.kind, pending.start, from, end, pending.flag);
       pending = undefined;
       return;
     }
@@ -614,18 +920,22 @@ const curlCredentials: Redact = (text, match, quote, spans) => {
       if (word.includes('=')) {
         if (credential) hideValue(text, quote, spans, from, from, end);
       } else if (credential || CURL_LONG_TAKES_VALUE.has(name)) {
-        pending = { start: from, kind: credential ? 'credential' : 'other' };
+        pending = { start: from, kind: credential ? 'credential' : 'other', flag: 'none' };
       }
       return;
     }
-    if (word[0] !== '-') return;
+    if (name[0] !== '-') return;
     for (let k = 1; k < word.length; k++) {
       const c = word.charCodeAt(k);
       if (c >= 128 || CURL_TAKES_VALUE[c] !== 1) continue;
       const start = k === 1 ? from : from + k;
       const kind = curlShortValue(c);
-      if (ONLY_QUOTES.test(word.slice(k + 1))) pending = { start, kind };
-      else redactCurlValue(text, quote, spans, kind, start, from + k + 1, end);
+      const flag: FlagQuote =
+        word[0] !== '-' ? 'leading' : QUOTED.test(word.slice(0, k)) ? 'inside' : 'none';
+      if (ONLY_QUOTES.test(word.slice(k + 1))) pending = { start, kind, flag };
+      else if (flag === 'none' || kind !== 'credential')
+        redactCurlValue(text, quote, spans, kind, start, from + k + 1, end);
+      else redactCurlValue(text, quote, spans, kind, from, from, end, flag);
       return;
     }
   });
@@ -690,7 +1000,7 @@ export function redactSecrets(text: string, counts?: MatchFilter): string {
 }
 
 function applyRule(text: string, rule: RedactionRule, counts?: MatchFilter): string {
-  if (rule instanceof RegExp && counts === undefined) return text.replace(rule, '[REDACTED]');
+  if (rule instanceof RegExp && counts === undefined) return text.replace(rule, REDACTED);
   const pattern = rule instanceof RegExp ? rule : rule.start;
   const quotes = rule instanceof RegExp ? undefined : new QuoteTracker(text);
   const spans: number[] = [];
@@ -710,5 +1020,5 @@ function applyRule(text: string, rule: RedactionRule, counts?: MatchFilter): str
   if (spans.length === 0) return text;
   const kept = [text.slice(0, spans[0])];
   for (let k = 1; k < spans.length; k += 2) kept.push(text.slice(spans[k], spans[k + 1]));
-  return kept.join('[REDACTED]');
+  return kept.join(REDACTED);
 }

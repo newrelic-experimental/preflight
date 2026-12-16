@@ -1469,6 +1469,65 @@ describe('GitEfficiencyTracker', () => {
       const metrics = tracker.getMetrics();
       expect(metrics.prMetrics.created).toBe(0);
     });
+
+    const activityOf = (t: GitEfficiencyTracker): string[] =>
+      t.getMetrics().prMetrics.prActivity.map((e) => `${e.action} ${e.prNumber}`);
+
+    it('lists a close, reopen or merge only when it happened', () => {
+      const steps: [string, Partial<ToolCallRecord>][] = [
+        ['gh pr close 5', { success: false }],
+        ['gh pr merge 6', { success: false }],
+        ['gh pr reopen 4', { success: false }],
+        ['gh pr close 7 | tail', {}],
+        ['gh pr merge 10', { runInBackground: true }],
+        ['gh pr merge 11 --auto', {}],
+        ["gh pr close 12 && cat <<'EOF'\nnever closed", {}],
+        ['gh pr close 8', {}],
+        ['gh pr reopen 8', {}],
+        ['gh pr merge 9 --squash', {}],
+      ];
+      for (const [command, extra] of steps)
+        tracker.recordToolCall(makeRecord({ command, ...extra }));
+
+      expect(activityOf(tracker)).toEqual(['close 8', 'reopen 8', 'merge 9']);
+      expect(tracker.getMetrics().prMetrics.merged).toBe(1);
+    });
+
+    it('still counts a create piped into tail', () => {
+      tracker.recordToolCall(makeRecord({ command: 'gh pr create --fill | tail -1' }));
+
+      expect(activityOf(tracker)).toEqual(['create null']);
+      expect(tracker.getMetrics().prMetrics.created).toBe(1);
+    });
+
+    it('still lists a failed checks or view, which read the PR', () => {
+      tracker.recordToolCall(makeRecord({ command: 'gh pr checks 3', success: false }));
+      tracker.recordToolCall(makeRecord({ command: 'gh pr view 3 | head', success: false }));
+
+      expect(activityOf(tracker)).toEqual(['checks 3', 'view 3']);
+    });
+
+    it('does not list a background close replayed from a saved session', () => {
+      tracker.replayTimeline([
+        {
+          timestamp: 1000,
+          toolName: 'Bash',
+          durationMs: null,
+          success: true,
+          command: 'gh pr close 5',
+          runInBackground: true,
+        },
+        {
+          timestamp: 2000,
+          toolName: 'Bash',
+          durationMs: null,
+          success: true,
+          command: 'gh pr close 6',
+        },
+      ]);
+
+      expect(activityOf(tracker)).toEqual(['close 6']);
+    });
   });
 
   describe('hydration entry points', () => {
@@ -2223,7 +2282,122 @@ describe('GitEfficiencyTracker', () => {
     });
   });
 
+  describe('a call whose outcome is amended', () => {
+    const test = makeRecord({
+      id: 't',
+      command: 'npm test',
+      isTestCommand: true,
+      timestamp: 1_000,
+    });
+    const one = makeRecord({ id: 'c1', command: 'git commit -m "one"', timestamp: 2_000 });
+    const { errorType: _timeout, ...pushed } = makeRecord({
+      id: 'p',
+      command: 'git push origin feature',
+      timestamp: 3_000,
+      success: false,
+      errorType: 'timeout',
+    });
+    const two = makeRecord({ id: 'c2', command: 'git commit -m "two"', timestamp: 4_000 });
+    const timedOutPush = { ...pushed, success: false, errorType: 'timeout' };
+    const amends = [
+      { ...one, success: false, error: 'pre-commit hook failed' },
+      { ...pushed, success: true },
+    ];
+    const observed = () => {
+      const metrics = tracker.getMetrics();
+      const aggregator = new MetricAggregator();
+      tracker.emitMetrics(aggregator, (id) => id === 'sess-1');
+      const gauges = new Map(
+        aggregator.harvest(60_000).map((m) => [m.name, (m.value as { sum: number }).sum]),
+      );
+      return {
+        commits: metrics.commitCount,
+        pushes: metrics.pushCount,
+        avgTimeBetweenCommitsMs: metrics.velocityMetrics.avgTimeBetweenCommitsMs,
+        testBeforePush: metrics.velocityMetrics.testBeforePush,
+        gauges: [gauges.get('ai.git.commit_count'), gauges.get('ai.git.push_count')],
+      };
+    };
+    const final = {
+      commits: 1,
+      pushes: 1,
+      avgTimeBetweenCommitsMs: null,
+      testBeforePush: true,
+      gauges: [1, 1],
+    };
+
+    it('counts it with its final outcome, in the cadence too', () => {
+      for (const call of [test, one, timedOutPush, two]) tracker.recordToolCall(call);
+      for (const amend of amends) tracker.amendToolCall(amend);
+
+      expect(observed()).toEqual(final);
+    });
+
+    it('gives the same result when an amend arrives twice', () => {
+      for (const call of [test, one, timedOutPush, two]) tracker.recordToolCall(call);
+      for (const amend of [...amends, ...amends]) tracker.amendToolCall(amend);
+
+      expect(observed()).toEqual(final);
+    });
+
+    it('keeps the git log commits it read between the calls', () => {
+      tracker.recordToolCall(one);
+      tracker.hydrateGitLog([{ hash: 'abc1234', timestamp: 2_500 }]);
+      tracker.amendToolCall(amends[0]!);
+
+      expect(tracker.getMetrics().commitCount).toBe(1);
+    });
+
+    it('keeps the repo and branch divergence it was told about', () => {
+      tracker.hydrateRepoContext({
+        repoName: 'acme/app',
+        branch: 'feature',
+        remoteName: 'origin',
+        defaultBranch: 'main',
+      });
+      tracker.hydrateBranchDivergence(2, 3);
+      tracker.recordToolCall(one);
+      tracker.amendToolCall(amends[0]!);
+
+      const { repoContext, riskIndicators } = tracker.getMetrics();
+      expect([
+        repoContext.repoName,
+        riskIndicators.commitsAheadOfMain,
+        riskIndicators.commitsBehindMain,
+      ]).toEqual(['acme/app', 2, 3]);
+    });
+
+    it('ignores an amend for a call it never counted', () => {
+      tracker.recordToolCall(one);
+      tracker.amendToolCall({ ...two, success: false });
+
+      expect(tracker.getMetrics().commitCount).toBe(1);
+    });
+  });
+
   describe('emitMetrics()', () => {
+    const commitGauge = (sessionId: string): number | undefined => {
+      const aggregator = new MetricAggregator();
+      tracker.emitMetrics(aggregator, (id) => id === sessionId);
+      const commits = aggregator.harvest(60_000).find((m) => m.name === 'ai.git.commit_count');
+      return (commits?.value as { sum: number } | undefined)?.sum;
+    };
+
+    it("counts a session's commit that a git log refresh read before its tool call was drained", () => {
+      tracker.hydrateGitLog([{ hash: 'abc1234', timestamp: 1_000_500 }]);
+      tracker.recordToolCall(makeRecord({ command: 'git commit -m "one"', timestamp: 1_000_000 }));
+
+      expect(tracker.getMetrics().commitCount).toBe(1);
+      expect(commitGauge('sess-1')).toBe(1);
+    });
+
+    it("starts a session's gauges from zero after a day-boundary reset", () => {
+      tracker.recordToolCall(makeRecord({ command: 'git commit -m "one"' }));
+      tracker.reset('sess-1');
+
+      expect(commitGauge('sess-1')).toBe(0);
+    });
+
     it('records the five git outcome gauges to the aggregator', () => {
       tracker.recordToolCall(makeRecord({ command: 'git commit -m "one"' }));
       tracker.recordToolCall(makeRecord({ command: 'git commit -m "two"' }));
@@ -2233,7 +2407,7 @@ describe('GitEfficiencyTracker', () => {
       tracker.recordToolCall(makeRecord({ command: 'gh pr merge 1' }));
 
       const aggregator = new MetricAggregator();
-      tracker.emitMetrics(aggregator);
+      tracker.emitMetrics(aggregator, (id) => id === 'sess-1');
 
       const metrics = aggregator.harvest(60_000);
       const byName = new Map(metrics.map((m) => [m.name, m]));
@@ -2246,6 +2420,19 @@ describe('GitEfficiencyTracker', () => {
       expect(sumOf('ai.git.force_push_count')).toBe(1);
       expect(sumOf('ai.git.pr_created')).toBe(1);
       expect(sumOf('ai.git.pr_merged')).toBe(1);
+    });
+
+    it('counts in ai.git.pr_merged only the merges that happened', () => {
+      tracker.recordToolCall(makeRecord({ command: 'gh pr merge 6', success: false }));
+      tracker.recordToolCall(makeRecord({ command: 'gh pr merge 7 | tail' }));
+      tracker.recordToolCall(makeRecord({ command: 'gh pr merge 8 --auto' }));
+      tracker.recordToolCall(makeRecord({ command: 'gh pr merge 9' }));
+
+      const aggregator = new MetricAggregator();
+      tracker.emitMetrics(aggregator, (id) => id === 'sess-1');
+      const merged = aggregator.harvest(60_000).find((m) => m.name === 'ai.git.pr_merged');
+
+      expect((merged?.value as { sum: number } | undefined)?.sum).toBe(1);
     });
   });
 });

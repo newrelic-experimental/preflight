@@ -6,11 +6,12 @@
 import { resolve } from 'node:path';
 
 import { createLogger } from '../core/index.js';
+import { resolveRegion } from '../core/transport/http-client.js';
 
 const logger = createLogger('tier-types');
 
 /**
- * Every `eventType` string `NrIngestManager` can emit today (14 values).
+ * Every `eventType` string `NrIngestManager` can emit today.
  *
  * When a new event type is added to `nr-ingest.ts` (or to the
  * `auditRecordToNrEvent` serializer in `src/security/`), add it here AND to
@@ -34,6 +35,8 @@ export const KNOWN_EVENT_TYPES = [
   'AiTurnCost',
   'AiSkillRun',
   'AiWorkUnit',
+  'AiSkillRunSummary',
+  'AiSkillRunNote',
   'AiContextSnapshot',
   'AiBudgetWarning',
   'AiAuditEvent',
@@ -59,9 +62,11 @@ export const EVENT_TYPE_SENSITIVITY: Readonly<Record<KnownEventType, EventSensit
   AiTurnCost: 'safe-shared',
   AiSkillRun: 'safe-shared',
   AiWorkUnit: 'safe-shared',
+  AiSkillRunSummary: 'safe-shared',
   AiContextSnapshot: 'safe-shared',
   AiBudgetWarning: 'safe-shared',
   AiObservabilityHealth: 'safe-shared',
+  AiSkillRunNote: 'personal-only',
   AiToolCall: 'personal-only',
   AiMcpToolCall: 'personal-only',
   AiWorkflowRun: 'personal-only',
@@ -93,7 +98,13 @@ export const WILDCARD_EVENT_TYPE = '*';
  * `TierLocalWriter`, JSONL append).
  */
 export type TierDestination =
-  | { readonly type: 'nr'; readonly licenseKey: string; readonly accountId?: string }
+  | {
+      readonly type: 'nr';
+      readonly licenseKey: string;
+      readonly accountId?: string;
+      /** Region keyword or host for this tier. Unset falls back to the top-level `collectorHost`. */
+      readonly collectorHost?: string;
+    }
   | { readonly type: 'local'; readonly path: string };
 
 /** A tier after `validateTiers()` has checked and normalized it. */
@@ -102,6 +113,23 @@ export interface ResolvedTier {
   readonly destination: TierDestination;
   /** Either `['*']` or a de-duplicated list of `KNOWN_EVENT_TYPES` members. */
   readonly eventTypes: readonly string[];
+  /**
+   * Set only on an `nr` tier that asked for the aggregated Metric API gauges.
+   * The primary tier always carries them, so the flag is redundant there.
+   */
+  readonly metrics?: true;
+  /**
+   * Set only on an `nr` tier that opted out of the NR Logs API audit entries
+   * (tool names, file paths, commands). Only the primary tier ever receives
+   * them, so the flag matters there and is a no-op on any other tier. Absent
+   * means the default: the primary tier receives them.
+   */
+  readonly logs?: false;
+}
+
+/** Whether a tier receives the aggregated gauges: the primary tier always does, others by opt-in. */
+export function carriesMetrics(tier: ResolvedTier, primaryName: string | null): boolean {
+  return tier.destination.type === 'nr' && (tier.name === primaryName || tier.metrics === true);
 }
 
 /**
@@ -113,10 +141,14 @@ export interface TierSummary {
   readonly type: 'nr' | 'local';
   /** The account ID configured for this `nr` tier. Display only: the license key selects the account. */
   readonly accountId?: string;
+  /** The region this `nr` tier sends to: its own `collectorHost`, else the top-level one (an `eu01` top-level key counts as `eu`), else its own key's prefix. A literal host is shown as written. */
+  readonly region?: string;
   /** The directory a `local` tier writes to. */
   readonly path?: string;
-  /** Whether this tier carries metrics, logs, OTLP and send-health. */
+  /** Whether this tier carries OTLP, send-health and, unless it sets `logs: false`, the audit log entries. It always carries metrics too. */
   readonly primary: boolean;
+  /** Whether this tier receives the aggregated Metric API gauges: the primary tier, or an `nr` tier with `metrics: true`. */
+  readonly metrics: boolean;
   readonly eventTypes: readonly string[];
 }
 
@@ -125,15 +157,39 @@ export function primaryTierName(tiers: readonly ResolvedTier[]): string | null {
   return tiers.find((t) => t.destination.type === 'nr')?.name ?? null;
 }
 
-export function summarizeTiers(tiers: readonly ResolvedTier[]): readonly TierSummary[] {
+/** The `collectorHost` an `nr` tier sends with: its own, else the top-level one. */
+export function effectiveCollectorHost(
+  destination: Extract<TierDestination, { type: 'nr' }>,
+  topLevelCollectorHost: string | null | undefined,
+): string | null {
+  return destination.collectorHost ?? topLevelCollectorHost ?? null;
+}
+
+function tierRegion(
+  destination: Extract<TierDestination, { type: 'nr' }>,
+  topLevelCollectorHost: string | null | undefined,
+): string {
+  const host = effectiveCollectorHost(destination, topLevelCollectorHost);
+  if (host !== null && (host.includes('.') || host.includes(':'))) return host;
+  return resolveRegion(destination.licenseKey, host);
+}
+
+export function summarizeTiers(
+  tiers: readonly ResolvedTier[],
+  topLevelCollectorHost?: string | null,
+): readonly TierSummary[] {
   const primaryName = primaryTierName(tiers);
   return tiers.map((t) => ({
     name: t.name,
     type: t.destination.type,
     ...(t.destination.type === 'nr'
-      ? t.destination.accountId !== undefined && { accountId: t.destination.accountId }
+      ? {
+          ...(t.destination.accountId !== undefined && { accountId: t.destination.accountId }),
+          region: tierRegion(t.destination, topLevelCollectorHost),
+        }
       : { path: t.destination.path }),
     primary: t.name === primaryName,
+    metrics: carriesMetrics(t, primaryName),
     eventTypes: t.eventTypes,
   }));
 }
@@ -209,16 +265,36 @@ function validateDestination(
       licenseKey = raw.licenseKey;
     }
     // Optional: the license key selects the account, so the ID is for display only.
-    if (raw.accountId === undefined) return { type: 'nr', licenseKey };
-    if (typeof raw.accountId !== 'string' || !/^\d{1,12}$/.test(raw.accountId)) {
+    if (
+      raw.accountId !== undefined &&
+      (typeof raw.accountId !== 'string' || !/^\d{1,12}$/.test(raw.accountId))
+    ) {
       throw new Error(
         `Tier "${tierName}" destination.accountId must be 1–12 decimal digits (as a JSON string).`,
       );
     }
-    return { type: 'nr', licenseKey, accountId: raw.accountId };
+    // Optional: a free string like the top-level `collectorHost` (a region keyword or a host).
+    if (
+      raw.collectorHost !== undefined &&
+      (typeof raw.collectorHost !== 'string' || raw.collectorHost.trim() === '')
+    ) {
+      throw new Error(`Tier "${tierName}" destination.collectorHost must be a non-empty string.`);
+    }
+    return {
+      type: 'nr',
+      licenseKey,
+      ...(raw.accountId !== undefined && { accountId: raw.accountId }),
+      ...(raw.collectorHost !== undefined && { collectorHost: raw.collectorHost.trim() }),
+    };
   }
 
   if (raw.type === 'local') {
+    if (raw.collectorHost !== undefined) {
+      throw new Error(
+        `Tier "${tierName}" sets collectorHost on a destination.type='local' tier. ` +
+          "Only an 'nr' tier sends to a New Relic region.",
+      );
+    }
     if (typeof raw.path !== 'string' || raw.path.trim() === '') {
       throw new Error(`Tier "${tierName}" destination.type='local' requires a non-empty path.`);
     }
@@ -273,6 +349,44 @@ function validateEventTypes(
   return out;
 }
 
+/** `metrics` is a boolean opt-in on an `nr` tier. A `local` tier has no Metric API to send to. */
+function validateMetricsFlag(
+  raw: unknown,
+  tierName: string,
+  destination: TierDestination,
+): boolean {
+  if (raw === undefined) return false;
+  if (typeof raw !== 'boolean') {
+    throw new Error(`Tier "${tierName}" metrics must be true or false.`);
+  }
+  if (raw && destination.type !== 'nr') {
+    throw new Error(
+      `Tier "${tierName}" sets metrics: true on a destination.type='local' tier. ` +
+        "Only an 'nr' tier can receive the aggregated Metric API gauges.",
+    );
+  }
+  return raw;
+}
+
+/**
+ * `logs` is a boolean on an `nr` tier. `false` keeps the audit log entries (tool
+ * names, file paths, commands) out of the NR Logs API when this tier is primary.
+ * A `local` tier never receives them, so setting it there is an error.
+ */
+function validateLogsFlag(raw: unknown, tierName: string, destination: TierDestination): boolean {
+  if (raw === undefined) return true;
+  if (typeof raw !== 'boolean') {
+    throw new Error(`Tier "${tierName}" logs must be true or false.`);
+  }
+  if (destination.type !== 'nr') {
+    throw new Error(
+      `Tier "${tierName}" sets logs on a destination.type='local' tier. ` +
+        "Only an 'nr' tier can receive NR Logs API audit entries.",
+    );
+  }
+  return raw;
+}
+
 /**
  * Validate and normalize a raw `tiers` array from the config file.
  *
@@ -304,12 +418,13 @@ export function validateTiers(
   const seenNames = new Set<string>();
   const resolved: ResolvedTier[] = [];
 
-  // The primary tier is the FIRST nr-type tier in array order — it alone
-  // carries the aggregated Metric API stream, NR Logs API audit entries,
-  // OTLP export, and event-send-health counters, regardless of its own
-  // eventTypes. Tracked as we walk `tiers` in order so the wildcard warning
+  // The primary tier is the FIRST nr-type tier in array order — it always
+  // carries the aggregated Metric API stream, and alone carries NR Logs API
+  // audit entries, OTLP export, and event-send-health counters, regardless of
+  // its own eventTypes. Tracked as we walk `tiers` in order so the wildcard warning
   // below can exempt it (see the primary-tier warning after the loop).
   let primaryTierName: string | undefined;
+  let primaryLogs = true;
 
   for (let i = 0; i < tiers.length; i++) {
     const raw = tiers[i];
@@ -328,6 +443,8 @@ export function validateTiers(
 
     const destination = validateDestination(raw.destination, name, resolveLicenseKey);
     const eventTypes = validateEventTypes(raw.eventTypes, name, known);
+    const metrics = validateMetricsFlag(raw.metrics, name, destination);
+    const logs = validateLogsFlag(raw.logs, name, destination);
 
     const isPrimaryTier = destination.type === 'nr' && primaryTierName === undefined;
     if (isPrimaryTier) primaryTierName = name;
@@ -356,7 +473,14 @@ export function validateTiers(
       }
     }
 
-    resolved.push({ name, destination, eventTypes });
+    if (isPrimaryTier) primaryLogs = logs;
+    resolved.push({
+      name,
+      destination,
+      eventTypes,
+      ...(metrics && { metrics }),
+      ...(!logs && { logs }),
+    });
   }
 
   if (!resolved.some((tier) => tier.destination.type === 'nr')) {
@@ -369,9 +493,11 @@ export function validateTiers(
   if (primaryTierName !== undefined && primaryTierName !== DEFAULT_TIER_NAME) {
     logger.warn(
       'Primary tier is not named "default" — it carries the aggregated Metric API stream, ' +
-        'NR Logs API audit entries (file_path/command/redacted detail), OTLP export, and ' +
+        (primaryLogs
+          ? 'NR Logs API audit entries (file_path/command/redacted detail), OTLP export, and '
+          : 'OTLP export and ') +
         'event-send-health counters regardless of its own eventTypes',
-      { tier: primaryTierName },
+      { tier: primaryTierName, auditLogEntries: primaryLogs },
     );
   }
 

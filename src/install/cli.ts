@@ -35,6 +35,14 @@ import {
   applyHookCollisionFix,
   installCopilotSdkExtension,
 } from './copilot-install-helper.js';
+import {
+  MANUAL_REMOVE_COMMAND,
+  manualRegisterCommand,
+  registerClaudeUserMcp,
+  removeClaudeUserMcp,
+  serverSpecFromMcpConfig,
+} from './claude-user-mcp.js';
+import { execCliBinary } from './exec-cli.js';
 import { copilotSdkExtensionInstallPath } from '../hooks/copilot-sdk-extension-health.js';
 import { isWsl, resolveWindowsHome } from './platform.js';
 import { resolveInstallCredentials } from './credentials.js';
@@ -67,6 +75,9 @@ import {
 } from './schedule.js';
 import { detectUpdateSupport, updateBlockerLines } from './update-support.js';
 import { readJsonFileStrict, writeJsonFile, errMsg } from './json-utils.js';
+import { mergeTier, TierWouldBePrimaryError, type TierPosition } from '../transport/tier-merge.js';
+import { validateTiers } from '../transport/tier-types.js';
+import { readTierFile, TIER_POSITIONS } from './tier-file.js';
 import { kiroHooksPath, mergeKiroHooksFile, removeKiroHooksFile } from './kiro-install-helper.js';
 import { LocalStore } from '../storage/index.js';
 import { getDashboardAddress, waitForHealthyDashboard } from './dashboard-health.js';
@@ -624,6 +635,39 @@ function hasStoredLicenseSource(): boolean {
 // Install handler
 // ---------------------------------------------------------------------------
 
+// The entry written to ~/.mcp.json is a project-scope server that Claude Code will not
+// start until the user approves it, so a user who never sees the prompt sends nothing.
+// Registering it at user scope too makes it start everywhere. Not finding the CLI is not
+// an install failure: the entry is still in ~/.mcp.json and the manual command is printed.
+function registerUserScopeMcp(mergedMcp: Record<string, unknown>, mcpPath: string): void {
+  const spec = serverSpecFromMcpConfig(mergedMcp);
+  if (spec === null) {
+    print(`\n⚠ Could not read the MCP server entry from ${mcpPath}, so it was not registered at`);
+    print('  user scope. Claude Code will not start it until you approve it.');
+    return;
+  }
+  const result = registerClaudeUserMcp(spec);
+  if (result.status === 'registered') {
+    print('✓ MCP server registered at user scope with the Claude Code CLI');
+    print('  - Starts in every folder, with no approval prompt');
+    return;
+  }
+  if (result.status === 'cli-not-found') {
+    print('\n⚠ The Claude Code CLI (`claude`) was not found, so the MCP server is only in');
+    print(`  ${mcpPath}. Claude Code will not start it until you approve it.`);
+    print('  Once Claude Code is installed, run:');
+  } else {
+    print(`\n⚠ Could not register the MCP server at user scope: ${result.reason}`);
+    if (result.removedExisting) {
+      print(
+        '  The previous user-scope entry was removed while replacing it, so there is none now.',
+      );
+    }
+    print('  To register it by hand, run:');
+  }
+  print(`    ${manualRegisterCommand(spec)}`);
+}
+
 function handleInstall(options: {
   licenseKey?: string;
   accountId?: string;
@@ -632,11 +676,14 @@ function handleInstall(options: {
   project?: boolean;
   windowsCc?: boolean;
   linuxCc?: boolean;
+  tier?: unknown;
+  tierPosition?: TierPosition;
 }): void {
   migrateStoragePath(true);
   const scope = options.project ? 'project' : 'user';
   const binPath = resolveBinaryPath();
   const credentialsProvided = !!options.licenseKey;
+  const tierRequested = options.tier !== undefined;
   const inWsl = isWsl();
 
   // Read config.json once. Serves two purposes:
@@ -654,7 +701,7 @@ function handleInstall(options: {
     existingNrConfig = readJsonFileStrict(NR_CONFIG_PATH);
   } catch (err) {
     const isSyntaxError = err instanceof SyntaxError;
-    if (isSyntaxError || (inWsl && !explicitPlatform) || credentialsProvided) {
+    if (isSyntaxError || (inWsl && !explicitPlatform) || credentialsProvided || tierRequested) {
       eprint(`\n✗ Cannot read existing NR config to determine install target: ${errMsg(err)}`);
       eprint(
         isSyntaxError
@@ -666,6 +713,34 @@ function handleInstall(options: {
     eprint(`\n⚠ Could not read existing NR config to persist platform target: ${errMsg(err)}`);
     eprint('  Platform target not persisted — hook installation will continue. Re-run to save it.');
     skipNrConfigWrite = true;
+  }
+
+  if (tierRequested) {
+    // Dry run before any file is written, so a malformed tier leaves the machine untouched.
+    // It merges into the config as it will be written, so a key given to this run counts.
+    const target = credentialsProvided
+      ? {
+          ...existingNrConfig,
+          ...generateNrConfig(options.licenseKey as string, options.accountId),
+        }
+      : existingNrConfig;
+    try {
+      const dry = mergeTier(target, options.tier, { position: options.tierPosition });
+      if (dry.changed) validateTiers(dry.config.tiers as unknown[]);
+    } catch (err) {
+      if (err instanceof TierWouldBePrimaryError) {
+        eprint(`\n✗ ${errMsg(err)}`);
+        const first = `--tier-position first to make "${err.tierName}" the primary tier`;
+        eprint(
+          err.reason === 'no-account'
+            ? `  Pass --license-key to add your own account, or ${first}.`
+            : `  Pass ${first}.`,
+        );
+      } else {
+        eprint(`\n✗ Invalid --tier-file: ${errMsg(err)}`);
+      }
+      throw err;
+    }
   }
 
   const savedPlatform = parsePlatformTarget(existingNrConfig.platformTarget);
@@ -699,7 +774,7 @@ function handleInstall(options: {
   let nrConfigWritten = false;
   if (!skipNrConfigWrite) {
     try {
-      const nrConfig: Record<string, unknown> = { ...existingNrConfig, platformTarget: platform };
+      let nrConfig: Record<string, unknown> = { ...existingNrConfig, platformTarget: platform };
       if (credentialsProvided) {
         Object.assign(nrConfig, generateNrConfig(options.licenseKey as string, options.accountId));
       }
@@ -708,10 +783,21 @@ function handleInstall(options: {
       } else if (nrConfig.mode === undefined && existingNrConfig.licenseKey === undefined) {
         nrConfig.mode = 'local';
       }
+      if (tierRequested) {
+        const merged = mergeTier(nrConfig, options.tier, { position: options.tierPosition });
+        nrConfig = merged.config;
+        const tierName = (options.tier as { name: string }).name;
+        print(
+          merged.changed
+            ? `\n  Added tier "${tierName}" to config.json.`
+            : `\n  Tier "${tierName}" is already in config.json; left as is.`,
+        );
+        for (const note of merged.notes) print(`  ℹ ${note}`);
+      }
       writeJsonFile(NR_CONFIG_PATH, nrConfig, DEFAULT_STORAGE_PATH);
       nrConfigWritten = credentialsProvided;
     } catch (err) {
-      if (credentialsProvided) {
+      if (credentialsProvided || tierRequested) {
         eprint(`\n✗ Failed to save New Relic config: ${errMsg(err)}`);
         throw err;
       }
@@ -740,6 +826,10 @@ function handleInstall(options: {
   );
   print(`✓ MCP server registered: ${mcpPath}`);
   print('  - Added preflight MCP server');
+  // wsl-windows-cc configures the Windows app, which this machine's `claude` CLI cannot reach.
+  if (scope === 'user' && platform !== 'wsl-windows-cc') {
+    registerUserScopeMcp(mergedMcp, mcpPath);
+  }
 
   if (nrConfigWritten) {
     print(`\n✓ New Relic config written: ${NR_CONFIG_PATH}`);
@@ -787,38 +877,8 @@ function handleInstall(options: {
 // Copilot install/uninstall handlers
 // ---------------------------------------------------------------------------
 
-// Node refuses to spawn a .cmd or .bat without a shell (CVE-2024-27980), and
-// npm installs the Copilot CLI as copilot.cmd on Windows, so that runs through
-// cmd.exe with every argument double-quoted. Inside quotes cmd.exe treats
-// & | < > ^ ( ) as text, but it still expands %VAR%, and a " or line break
-// ends the quote, so an argument holding any of those is refused. Every other
-// path gets an argv array and no shell.
-function execCopilotCli(cliPath: string, args: string[]): void {
-  if (!/\.(?:cmd|bat)$/i.test(cliPath)) {
-    execFileSync(cliPath, args, { stdio: 'pipe' });
-    return;
-  }
-  const quoted = [cliPath, ...args].map((arg) => {
-    if (/["%\r\n]/.test(arg)) {
-      throw new Error(
-        `an argument to ${cliPath} holds a ", %, or line break that cmd.exe cannot quote`,
-      );
-    }
-    // Double trailing backslashes so the closing quote is not escaped. Scanned
-    // by hand: a backslash-run regex anchored at the end is quadratic.
-    let end = arg.length;
-    while (end > 0 && arg[end - 1] === '\\') end--;
-    return `"${arg}${arg.slice(end)}"`;
-  });
-  // execFileSync hands its options to spawnSync, which honors this flag,
-  // though execFileSync's type leaves it out.
-  const options = { stdio: 'pipe' as const, windowsVerbatimArguments: true };
-  const command = `"${quoted.join(' ')}"`;
-  execFileSync(process.env.ComSpec ?? 'cmd.exe', ['/d', '/v:off', '/s', '/c', command], options);
-}
-
 // Idempotent: always remove-then-add rather than parsing `copilot mcp list`
-// output (undocumented/unstable format risk). Goes through execCopilotCli, so
+// output (undocumented/unstable format risk). Goes through execCliBinary, so
 // a license key containing shell metacharacters is never interpreted by a
 // shell.
 //
@@ -836,7 +896,7 @@ function registerCopilotMcpServer(
   accountId?: string,
 ): void {
   try {
-    execCopilotCli(copilotCliPath, ['mcp', 'remove', 'preflight']);
+    execCliBinary(copilotCliPath, ['mcp', 'remove', 'preflight']);
   } catch {
     /* not previously registered — fine */
   }
@@ -855,7 +915,7 @@ function registerCopilotMcpServer(
     target,
     ...targetArgs,
   ];
-  execCopilotCli(copilotCliPath, args);
+  execCliBinary(copilotCliPath, args);
 }
 
 function handleKiroInstall(): void {
@@ -1139,7 +1199,7 @@ async function handleCopilotUninstall(options: {
 
   if (copilotCliPath) {
     try {
-      execCopilotCli(copilotCliPath, ['mcp', 'remove', 'preflight']);
+      execCliBinary(copilotCliPath, ['mcp', 'remove', 'preflight']);
       print('✓ Removed preflight from `copilot mcp list`');
       anyRemoved = true;
     } catch (err) {
@@ -1478,6 +1538,10 @@ async function handleUninstall(options: {
       hadConfigFiles = true;
     }
   }
+  const touchesUserScopeMcp = !options.project && !options.windowsCc;
+  if (touchesUserScopeMcp && hadConfigFiles) {
+    changeSummary.push('  • Remove the user-scope MCP server registration, if there is one');
+  }
   const scheduleStatus = getScheduleStatus();
   const daemonStatus = getDashboardDaemonStatus();
   if (scheduleStatus.installed) {
@@ -1511,6 +1575,19 @@ async function handleUninstall(options: {
   const configStep = removeClaudeCodeConfig(settingsPathsToClean, mcpPathsToClean);
   if (options.windowsCc) {
     print('  To reinstall Windows Claude Code mode, re-run: preflight install --windows-cc');
+  }
+  // Best effort: the install registers the server at user scope too. Silent when there is
+  // no such registration, and points at the manual command when the CLI cannot be found.
+  if (touchesUserScopeMcp) {
+    const removal = removeClaudeUserMcp();
+    if (removal === 'removed') {
+      print('✓ Removed the user-scope MCP server registration');
+    } else if (removal === 'cli-not-found' && hadConfigFiles) {
+      print('ℹ The Claude Code CLI (`claude`) was not found, so a user-scope MCP server');
+      print(
+        `  registration was not checked. If there is one, remove it with: ${MANUAL_REMOVE_COMMAND}`,
+      );
+    }
   }
 
   const scheduleStep = runStep('auto-update schedule', false, () => {
@@ -1772,6 +1849,16 @@ export function createInstallProgram(): Command {
       '--target-user <name>',
       "Run as root and configure this user's home (for MDM tools such as Jamf that run scripts as root)",
     )
+    .option(
+      '--tier-file <path>',
+      'Add the telemetry tier defined in this JSON file to config.json (keeps the existing key as a "default" tier)',
+    )
+    .addOption(
+      new Option(
+        '--tier-position <position>',
+        'Where --tier-file puts the tier; the first nr tier is the primary tier (default: last, so your own account stays primary; refused when the config has none)',
+      ).choices([...TIER_POSITIONS]),
+    )
     .option('--project', 'Write to project-level .claude/settings.json instead of user-level')
     .option('--windows-cc', 'Target Windows Claude Code (desktop app) when running inside WSL')
     .option('--linux-cc', 'Target Linux Claude Code (npm in WSL) when running inside WSL')
@@ -1790,12 +1877,25 @@ export function createInstallProgram(): Command {
         accountId?: string;
         targetUser?: string;
         mode?: Mode;
+        tierFile?: string;
+        tierPosition?: TierPosition;
         project?: boolean;
         windowsCc?: boolean;
         linuxCc?: boolean;
         copilot?: boolean;
         kiro?: boolean;
       }) => {
+        if (cliOptions.tierFile !== undefined || cliOptions.tierPosition !== undefined) {
+          const flag = cliOptions.tierFile !== undefined ? '--tier-file' : '--tier-position';
+          if (cliOptions.tierFile === undefined) {
+            eprint('\n✗ --tier-position needs --tier-file.');
+            process.exit(1);
+          }
+          if (cliOptions.kiro || cliOptions.copilot || cliOptions.project) {
+            eprint(`\n✗ ${flag} cannot be combined with --kiro, --copilot, or --project.`);
+            process.exit(1);
+          }
+        }
         if (cliOptions.kiro) {
           if (cliOptions.targetUser) {
             eprint('\n✗ --kiro cannot be combined with --target-user.');
@@ -1828,6 +1928,15 @@ export function createInstallProgram(): Command {
           print('\n  License key read from NEW_RELIC_LICENSE_KEY');
         }
         if (installForTargetUser(cliOptions, credentials)) return;
+        let tier: unknown;
+        if (cliOptions.tierFile !== undefined) {
+          try {
+            tier = readTierFile(cliOptions.tierFile);
+          } catch (err) {
+            eprint(`\n✗ ${errMsg(err)}`);
+            process.exit(1);
+          }
+        }
         const options = {
           ...cliOptions,
           credentialsRequested: !!(
@@ -1837,6 +1946,7 @@ export function createInstallProgram(): Command {
           ),
           licenseKey: credentials.licenseKey,
           accountId: credentials.accountId,
+          tier,
         };
         if (options.copilot) {
           handleCopilotInstall(options);
@@ -1907,6 +2017,14 @@ export function createInstallProgram(): Command {
       ).choices(Object.keys(RETENTION_PRESETS)),
     )
     .action(async (opts: Record<string, unknown>) => {
+      // The wizard's menus need a terminal; piped stdin can't drive them.
+      if (process.stdin.isTTY !== true || process.stdout.isTTY !== true) {
+        print(
+          '\n✗ `preflight setup` needs a terminal. Run it yourself in one, or write ~/.newrelic-preflight/config.json directly (see docs/ADVANCED.md).',
+        );
+        process.exitCode = 1;
+        return;
+      }
       try {
         const { runSetupWizard } = await import('./setup-wizard.js');
         await runSetupWizard({

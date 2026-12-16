@@ -124,6 +124,7 @@ export interface SnapshotWindowSpec {
 }
 
 interface ToolCallEntry {
+  readonly id: string;
   readonly tool: string;
   readonly success: boolean;
   readonly ts: number;
@@ -168,13 +169,22 @@ export class AlertSnapshotCollector {
    * Push a tool call observation onto the rolling buffer. Caller supplies
    * the timestamp (typically `Date.now()` at the time the hook fired).
    */
-  recordToolCall(record: { toolName: string; success: boolean; ts: number }): void {
+  recordToolCall(record: { id: string; toolName: string; success: boolean; ts: number }): void {
     this.toolCallEvents.push({
+      id: record.id,
       tool: record.toolName,
       success: record.success,
       ts: record.ts,
     });
     this.trimBuffer(this.toolCallEvents);
+  }
+
+  /** Takes a buffered call's final outcome. */
+  amendToolCall(amend: { id: string; success: boolean }): void {
+    const index = this.toolCallEvents.findIndex((e) => e.id === amend.id);
+    if (index >= 0) {
+      this.toolCallEvents[index] = { ...this.toolCallEvents[index]!, success: amend.success };
+    }
   }
 
   /**

@@ -287,3 +287,42 @@ describe('TurnTracker', () => {
     });
   });
 });
+
+describe('TurnTracker.amendToolCall()', () => {
+  const calls = (tracker: TurnTracker) =>
+    tracker
+      .getMetrics()
+      .recentTurns.map((t) => t.toolCalls.map((c) => [c.toolUseId, c.success, c.durationMs]));
+
+  it('shows the final outcome of a call in the open turn and in a finished one', () => {
+    const tracker = new TurnTracker();
+    tracker.recordToolCall(makeRecord({ id: 'a', toolUseId: 'ua', timestamp: 1000 }));
+    tracker.recordToolCall(makeRecord({ id: 'b', toolUseId: 'ub', timestamp: 10_000 }));
+    tracker.amendToolCall(makeRecord({ id: 'a', success: false, durationMs: 700 }));
+    tracker.amendToolCall(makeRecord({ id: 'b', success: false, durationMs: 800 }));
+
+    expect(calls(tracker)).toEqual([[['ua', false, 700]], [['ub', false, 800]]]);
+  });
+
+  it('keeps the amended outcome after the open turn finishes, and repeats converge', () => {
+    const tracker = new TurnTracker();
+    tracker.recordToolCall(makeRecord({ id: 'a', toolUseId: 'ua', timestamp: 1000 }));
+    tracker.amendToolCall(makeRecord({ id: 'a', success: false }));
+    tracker.amendToolCall(makeRecord({ id: 'a', success: false }));
+    tracker.finalizeTurnAt(2000);
+
+    expect(calls(tracker)).toEqual([[['ua', false, 100]]]);
+  });
+
+  it('ignores an amend for a call it does not hold, including one before a reset', () => {
+    const tracker = new TurnTracker();
+    tracker.recordToolCall(makeRecord({ id: 'a', toolUseId: 'ua', timestamp: 1000 }));
+    tracker.finalizeTurnAt(2000);
+    tracker.reset('s1');
+    tracker.recordToolCall(makeRecord({ id: 'b', toolUseId: 'ub', timestamp: 3000 }));
+    tracker.amendToolCall(makeRecord({ id: 'a', success: false }));
+    tracker.amendToolCall(makeRecord({ id: 'x', success: false }));
+
+    expect(calls(tracker)).toEqual([[['ub', true, 100]]]);
+  });
+});

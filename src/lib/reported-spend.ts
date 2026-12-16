@@ -37,10 +37,10 @@ export function parseStoredReportedSpend(raw: unknown): ReportedSpend[] {
   return [...byPeriod.values()];
 }
 
-export function findReportedSpend(
-  entries: readonly ReportedSpend[] | undefined,
+export function findReportedSpend<T extends ReportedSpend>(
+  entries: readonly T[] | undefined,
   periodKind: ReportedSpendPeriod,
-): ReportedSpend | null {
+): T | null {
   return entries?.find((e) => e.periodKind === periodKind) ?? null;
 }
 
@@ -54,4 +54,21 @@ export function isReportedSpendStale(entry: ReportedSpend, nowMs: number = Date.
   const periodStart =
     entry.periodKind === 'daily' ? localStartOfDay(nowMs) : startOfLocalMondayWeek(nowMs);
   return Date.parse(entry.asOf) < periodStart;
+}
+
+export interface ResolvedReportedSpend extends ReportedSpend {
+  readonly source: 'manual' | 'file';
+}
+
+export function resolveReportedSpend(
+  manual: readonly ReportedSpend[],
+  fromFile: readonly ReportedSpend[],
+): ResolvedReportedSpend[] {
+  const filePeriods = new Set(fromFile.map((e) => e.periodKind));
+  return [
+    ...manual
+      .filter((e) => !filePeriods.has(e.periodKind))
+      .map((e) => ({ ...e, source: 'manual' as const })),
+    ...fromFile.map((e) => ({ ...e, source: 'file' as const })),
+  ];
 }

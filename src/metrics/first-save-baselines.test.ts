@@ -5,7 +5,13 @@ import {
   seedSavedRollups,
   toolCallSeedOf,
 } from './first-save-baselines.js';
-import { buildContribution, type FullSessionSummary } from '../storage/session-store.js';
+import {
+  buildContribution,
+  costFieldsOfLedger,
+  type FullSessionSummary,
+} from '../storage/session-store.js';
+import { localDateKey } from '../lib/date.js';
+import { UsageLedger } from './usage-ledger.js';
 import { CostTracker } from './cost-tracker.js';
 import { ModelUsageTracker } from './model-usage-tracker.js';
 import { ZERO_QUALITY_PROXY_COUNTS } from './quality-proxy-tracker.js';
@@ -233,9 +239,25 @@ describe('toolCallSeedOf', () => {
 
 describe('seedSavedRollups', () => {
   const MODEL = 'claude-sonnet-4-6';
+  // A rollup this process saved carries the ledger of the calls it drained.
+  const rollupLedger = new UsageLedger();
+  rollupLedger.insert({
+    id: 'msg_rollup',
+    provisional: false,
+    replaces: true,
+    ts: Date.now() - 1000,
+    day: localDateKey(Date.now() - 1000),
+    model: MODEL,
+    inputTokens: 100_000,
+    outputTokens: 0,
+    thinkingTokens: 0,
+    cacheReadTokens: 0,
+    cacheCreationTokens: 0,
+    costUsd: 0.6,
+    cacheSavingsUsd: 0,
+  });
   const rollup = makeSummary({
-    estimatedCostUsd: 0.6,
-    tokensInput: 100_000,
+    ...costFieldsOfLedger(rollupLedger, false),
     modelBreakdown: {
       [MODEL]: {
         requestCount: 1,

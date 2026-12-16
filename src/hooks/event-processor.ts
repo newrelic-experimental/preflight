@@ -47,7 +47,11 @@ import type {
 import { DedupRingRegistry } from './dedup-ring.js';
 import { clampToken, MODEL_RE, reportKey } from './self-report.js';
 import { isMintedToolUseId } from './minted-tool-use-ids.js';
-import { parseToolSpecificFields } from './tool-parsers.js';
+import {
+  KIRO_CONTEXT_LOADER_TOOL,
+  parseToolSpecificFields,
+  skillCallName,
+} from './tool-parsers.js';
 
 const logger = createLogger('event-processor');
 
@@ -223,6 +227,9 @@ export interface BoundaryFrame {
   readonly timestamp: number;
   readonly sessionId: string | null;
   readonly slashCommand?: string;
+  readonly cwd?: string;
+  /** The collector's platform stamp on the hook line, when it carried one. */
+  readonly platform?: string;
 }
 
 function numAttr(v: unknown): number {
@@ -369,6 +376,8 @@ const LONG_RUNNING_TOOL_TTL_MS: ReadonlyMap<string, number> = new Map([
   ['Task', 30 * 60_000],
 ]);
 const FALLBACK_LATE_POST_WINDOW_MS = DEFAULT_ORPHAN_TIMEOUT_MS;
+const KIRO_PLATFORM_NAME = 'kiro';
+const SUBAGENT_TOOL = 'Agent';
 
 /**
  * Lifecycle of a pre event awaiting its completion. `awaiting_post` is the
@@ -434,6 +443,15 @@ export class HookEventProcessor {
   private readonly onStop: ((event: BoundaryFrame) => void) | null;
   private readonly platformAdapter: PlatformAdapter;
   /**
+   * Kiro CLI engine v3 runs a subagent as a nested session under the parent's
+   * session id, so its `SessionStart` and `UserPromptSubmit` look like a new
+   * session and a new user prompt. Per session, the start time of each open
+   * subagent call (pre seen, post not yet); the nested boundary events that
+   * arrive while one is open are dropped. A call that never returns stops
+   * counting after the subagent TTL, and a `Stop` ends the turn.
+   */
+  private readonly openSubagentCalls = new Map<string, number[]>();
+  /**
    * Set from a non-generic `platform` value carried on a pre/post event (see
    * `applyStampedPlatform`) — overrides `platformAdapter` once a hook-time
    * stamp names a registered adapter. Last non-generic stamp wins; a
@@ -456,8 +474,9 @@ export class HookEventProcessor {
   private registeredAdaptersByName: Map<string, PlatformAdapter> | null = null;
   /**
    * In-memory, per-agent dedup of subagent turns by messageId (one DedupRing
-   * per agent, LRU-bounded across agents). It cannot stop a double count
-   * across a restart; SubagentWatcher gets that from the BilledTurnLedger.
+   * per agent, LRU-bounded across agents). Session cost does not depend on
+   * it: CostTracker keys each subagent turn by its messageId, across restarts
+   * too.
    */
   private readonly subagentDedupRegistry = new DedupRingRegistry(50, 4096);
   /**
@@ -474,9 +493,11 @@ export class HookEventProcessor {
   private readonly workflowRunDedup = new Set<string>();
   private readonly workflowRunDedupOrder: string[] = [];
   /**
-   * In-memory, per-session dedup of token events by messageId. It cannot stop
-   * a double count across a restart or across sessions; parent-transcript
-   * turns get that from the BilledTurnLedger in ParentTranscriptWatcher.
+   * In-memory, per-session dedup of token events by messageId, a cheap first
+   * filter for consumers such as AiTurnCost. Session cost does not depend on
+   * it: CostTracker keys every usage by the same id (`TokenEvent.usageId`),
+   * across restarts too. Across sessions (a fork), the BilledTurnLedger in
+   * the watchers decides.
    */
   private readonly tokenDedupRegistry = new DedupRingRegistry(50, 4096);
 
@@ -696,7 +717,9 @@ export class HookEventProcessor {
           this.handleSelfReportEvent(event);
         } else if (event.mode === 'pre') {
           this.handlePreEvent(event);
+          this.openSubagentCall(event);
         } else if (event.mode === 'post') {
+          this.closeSubagentCall(event);
           this.handlePostEvent(event);
         } else if (event.mode === 'permission_request') {
           this.handlePermissionRequestEvent(event);
@@ -711,14 +734,17 @@ export class HookEventProcessor {
         } else if (event.mode === 'api_failure') {
           this.handleApiFailureEvent(event);
         } else if (event.mode === 'session_start') {
+          if (this.isInsideSubagentCall(event)) continue;
           this.handleSessionStartEvent(event);
         } else if (event.mode === 'instructions_loaded') {
           this.handleInstructionsLoadedEvent(event);
         } else if (event.mode === 'model_switch') {
           this.handleModelSwitchEvent(event);
         } else if (event.mode === 'user_prompt_submit') {
+          if (this.isInsideSubagentCall(event)) continue;
           this.handleBoundaryEvent(event, this.onUserPromptSubmit, 'onUserPromptSubmit');
         } else if (event.mode === 'stop') {
+          if (event.sessionId !== undefined) this.openSubagentCalls.delete(event.sessionId);
           this.handleBoundaryEvent(event, this.onStop, 'onStop');
         }
       } catch (err) {
@@ -728,6 +754,42 @@ export class HookEventProcessor {
         });
       }
     }
+  }
+
+  private isKiroSubagentCall(event: PreHookEvent | PostHookEvent): boolean {
+    return (
+      event.tool === SUBAGENT_TOOL &&
+      event.sessionId !== undefined &&
+      this.adapterForSession(event.sessionId).platformName === KIRO_PLATFORM_NAME
+    );
+  }
+
+  private openSubagentCall(event: PreHookEvent): void {
+    if (!this.isKiroSubagentCall(event) || event.sessionId === undefined) return;
+    const open = this.openSubagentCalls.get(event.sessionId) ?? [];
+    open.push(event.timestamp);
+    this.openSubagentCalls.set(event.sessionId, open);
+  }
+
+  private closeSubagentCall(event: PostHookEvent): void {
+    if (!this.isKiroSubagentCall(event) || event.sessionId === undefined) return;
+    const open = this.openSubagentCalls.get(event.sessionId);
+    open?.shift();
+    if (open?.length === 0) this.openSubagentCalls.delete(event.sessionId);
+  }
+
+  /** True for a boundary event a Kiro subagent raised while its call was open. */
+  private isInsideSubagentCall(event: SessionStartHookEvent | UserPromptSubmitHookEvent): boolean {
+    if (event.sessionId === undefined) return false;
+    const open = this.openSubagentCalls.get(event.sessionId);
+    if (open === undefined) return false;
+    const live = open.filter(
+      (startedAt) =>
+        event.timestamp - startedAt < (LONG_RUNNING_TOOL_TTL_MS.get(SUBAGENT_TOOL) ?? 0),
+    );
+    if (live.length === 0) this.openSubagentCalls.delete(event.sessionId);
+    else this.openSubagentCalls.set(event.sessionId, live);
+    return live.length > 0;
   }
 
   /** Number of pre events awaiting a matching post. */
@@ -868,18 +930,22 @@ export class HookEventProcessor {
 
     if (preEvent) {
       // Matched pair
-      const toolFields = parseToolSpecificFields(
-        preEvent.tool,
-        preEvent.toolInput ?? event.toolInput,
-        event.toolOutput,
-      );
+      // Kiro's loader fires both pre-hooks before either post-hook and sends no
+      // call id, so pairing is by order. The post carries the same input as the
+      // response it is paired with, so its name is the one that stays right
+      // when the posts arrive in the other order.
+      const input =
+        preEvent.tool === KIRO_CONTEXT_LOADER_TOOL
+          ? (event.toolInput ?? preEvent.toolInput)
+          : (preEvent.toolInput ?? event.toolInput);
+      const toolFields = parseToolSpecificFields(preEvent.tool, input, event.toolOutput);
       const wallClockMs = Math.max(0, event.timestamp - preEvent.timestamp);
       const hasNativeDuration =
         typeof event.nativeDurationMs === 'number' && Number.isFinite(event.nativeDurationMs);
       const record: ToolCallRecord = {
         id: counted?.recordId ?? randomUUID(),
         sessionId: preEvent.sessionId ?? event.sessionId ?? null,
-        toolName: preEvent.tool,
+        toolName: skillCallName(preEvent.tool, toolFields),
         toolUseId: counted?.recordToolUseId ?? preEvent.toolUseId ?? key,
         timestamp: preEvent.timestamp,
         durationMs: hasNativeDuration ? (event.nativeDurationMs as number) : wallClockMs,
@@ -912,7 +978,7 @@ export class HookEventProcessor {
       const record: ToolCallRecord = {
         id: randomUUID(),
         sessionId: event.sessionId ?? null,
-        toolName: event.tool,
+        toolName: skillCallName(event.tool, toolFields),
         toolUseId: event.toolUseId ?? key,
         timestamp: event.timestamp - (nativeDurationMs ?? 0),
         durationMs: nativeDurationMs,
@@ -1001,6 +1067,8 @@ export class HookEventProcessor {
       ...(cacheCreation1hTokens > 0 && { cacheCreation1hTokens }),
       model: event.model ?? 'unknown',
       sessionId: event.sessionId,
+      ...(typeof event.messageId === 'string' &&
+        event.messageId.length > 0 && { usageId: event.messageId.slice(0, 256) }),
       ...(event.responseMs !== undefined && { responseMs: event.responseMs }),
       ...(platform !== undefined && { platform }),
     };
@@ -1383,6 +1451,8 @@ export class HookEventProcessor {
           : Date.now(),
       sessionId: event.sessionId ?? null,
       ...(slashCommand !== undefined ? { slashCommand } : {}),
+      ...(typeof event.cwd === 'string' ? { cwd: event.cwd } : {}),
+      ...(typeof event.platform === 'string' ? { platform: event.platform } : {}),
     };
     try {
       callback(frame);

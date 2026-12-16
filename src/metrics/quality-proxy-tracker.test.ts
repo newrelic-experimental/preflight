@@ -439,3 +439,107 @@ describe('QualityProxyTracker own counts', () => {
     expect(tracker.getOwnRawCounts()).toEqual(ZERO_QUALITY_PROXY_COUNTS);
   });
 });
+
+describe('QualityProxyTracker.amendToolCall', () => {
+  const edit = (overrides: Partial<ToolCallRecord> = {}) =>
+    makeRecord({ id: 'edit', toolName: 'Edit', filePath: '/a.ts', ...overrides });
+  const test = (overrides: Partial<ToolCallRecord> = {}) =>
+    makeRecord({ id: 'test', toolName: 'Bash', isTestCommand: true, ...overrides });
+  const read = () => makeRecord({ toolName: 'Read', filePath: '/a.ts' });
+  const counts = (tracker: QualityProxyTracker) => {
+    const c = tracker.getRawCounts();
+    return {
+      clean: c.diffApplyCleanCount,
+      failed: c.diffFailCount,
+      pass: c.testPassCount,
+      fail: c.testFailCount,
+      backtrack: c.backtrackCount,
+      selfCorrection: c.selfCorrectionCount,
+    };
+  };
+  const zero = { clean: 0, failed: 0, pass: 0, fail: 0, backtrack: 0, selfCorrection: 0 };
+
+  it('turns a clean edit that later failed into a failed one, and the re-read into a backtrack', () => {
+    const tracker = new QualityProxyTracker();
+    tracker.recordToolCall(edit());
+    tracker.recordToolCall(read());
+    tracker.amendToolCall(edit({ success: false }));
+    tracker.amendToolCall(edit({ success: false }));
+
+    expect(counts(tracker)).toEqual({ ...zero, failed: 1, backtrack: 1 });
+  });
+
+  it('clears the backtrack when a timed-out edit turns out to have applied', () => {
+    const tracker = new QualityProxyTracker();
+    tracker.recordToolCall(edit({ success: false, errorType: 'timeout' }));
+    tracker.recordToolCall(read());
+    tracker.amendToolCall(edit({ success: true }));
+
+    expect(counts(tracker)).toEqual({ ...zero, clean: 1 });
+  });
+
+  it('counts the re-edit after a test that later failed as a self-correction', () => {
+    const tracker = new QualityProxyTracker();
+    tracker.recordToolCall(edit());
+    tracker.recordToolCall(makeRecord({ toolName: 'Read', filePath: '/b.ts' }));
+    tracker.recordToolCall(test());
+    tracker.recordToolCall(edit({ id: 'edit-again' }));
+    tracker.amendToolCall(test({ success: false }));
+
+    expect(counts(tracker)).toEqual({ ...zero, clean: 2, fail: 1, selfCorrection: 1 });
+  });
+
+  it('keeps the failed edit before the amended call in view of the calls after it', () => {
+    const tracker = new QualityProxyTracker();
+    tracker.recordToolCall(edit({ success: false }));
+    tracker.recordToolCall(test());
+    tracker.recordToolCall(read());
+    tracker.amendToolCall(test({ success: false }));
+
+    expect(counts(tracker)).toEqual({ ...zero, failed: 1, fail: 1, backtrack: 1 });
+  });
+
+  it('leaves the calls before the amended one out of the re-derived edit state', () => {
+    const tracker = new QualityProxyTracker();
+    tracker.recordToolCall(test());
+    tracker.recordToolCall(read());
+    tracker.recordToolCall(edit({ success: false }));
+    tracker.amendToolCall(test({ success: false }));
+
+    expect(counts(tracker)).toEqual({ ...zero, failed: 1, fail: 1 });
+  });
+
+  it('keeps the time each signal was first seen', async () => {
+    const tracker = new QualityProxyTracker();
+    tracker.recordToolCall(test());
+    const seenAt = tracker.getMetrics().events[0]!.timestamp;
+    while (Date.now() === seenAt) await new Promise((r) => setTimeout(r, 1));
+    tracker.amendToolCall(test({ success: false }));
+
+    expect(tracker.getMetrics().events.map((e) => [e.signal, e.timestamp])).toEqual([
+      ['test_fail', seenAt],
+    ]);
+  });
+
+  it('ignores an amend for a call older than the calls it keeps', () => {
+    const tracker = new QualityProxyTracker({ maxEvents: 3 });
+    tracker.recordToolCall(edit());
+    tracker.recordToolCall(test());
+    tracker.recordToolCall(makeRecord({ toolName: 'Read', filePath: '/b.ts' }));
+    tracker.recordToolCall(makeRecord({ toolName: 'Read', filePath: '/b.ts' }));
+    tracker.amendToolCall(edit({ success: false }));
+
+    expect(counts(tracker)).toEqual({ ...zero, clean: 1, pass: 1 });
+  });
+
+  it('ignores an amend for a call it does not hold, including after a reset', () => {
+    const tracker = new QualityProxyTracker();
+    tracker.recordToolCall(test());
+    tracker.amendToolCall(test({ id: 'unknown', success: false }));
+    expect(counts(tracker)).toEqual({ ...zero, pass: 1 });
+
+    tracker.reset('sess-1');
+    tracker.amendToolCall(test({ success: false }));
+    expect(counts(tracker)).toEqual(zero);
+  });
+});

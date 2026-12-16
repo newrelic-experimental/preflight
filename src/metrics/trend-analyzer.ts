@@ -10,8 +10,17 @@
 import type { MetricAggregator } from '../core/index.js';
 import { createLogger } from '../core/index.js';
 import type { SessionStore } from '../storage/session-store.js';
-import type { FullSessionSummary } from '../storage/session-store.js';
-import { getIsoWeekId, getWeekDateRange } from '../storage/weekly-summary.js';
+import type { FullSessionSummary, LoadSessionsOptions } from '../storage/session-store.js';
+import {
+  dayStartOfKey,
+  lastActivityMs,
+  loadSessionsActiveIn,
+  loadSessionsActiveSince,
+  wholeSession,
+  windowedSessions,
+  type WindowedSession,
+} from '../storage/session-window.js';
+import { getIsoWeekId, getWeekDateRange, weekWindow } from '../storage/weekly-summary.js';
 import { classifySessionOutcome, type OutcomeType } from './cost-per-outcome.js';
 
 // Canonical display order for outcome breakdowns — matches the order
@@ -193,7 +202,11 @@ interface WeekAggregates {
   antiPatterns: Record<string, number>;
 }
 
-function aggregateWeek(sessions: FullSessionSummary[]): WeekAggregates {
+/**
+ * Cost and tool calls come from each session's in-window share, and the other
+ * counts and efficiency scale by its weight.
+ */
+function aggregateWeek(sessions: readonly WindowedSession[]): WeekAggregates {
   let totalCost = 0;
   let totalTestsRun = 0;
   let totalTestsPassed = 0;
@@ -203,20 +216,20 @@ function aggregateWeek(sessions: FullSessionSummary[]): WeekAggregates {
   let efficiencyCount = 0;
   const antiPatterns: Record<string, number> = {};
 
-  for (const s of sessions) {
-    totalCost += s.estimatedCostUsd ?? 0;
-    totalTestsRun += s.testRunCount;
-    totalTestsPassed += s.testPassCount;
-    totalToolCalls += s.toolCallCount;
-    totalTasks += s.taskCount;
+  for (const { session: s, share } of sessions) {
+    totalCost += share.costUsd;
+    totalTestsRun += s.testRunCount * share.weight;
+    totalTestsPassed += s.testPassCount * share.weight;
+    totalToolCalls += share.toolCalls;
+    totalTasks += s.taskCount * share.weight;
 
     if (s.efficiencyScore !== null) {
-      efficiencySum += s.efficiencyScore;
-      efficiencyCount++;
+      efficiencySum += s.efficiencyScore * share.weight;
+      efficiencyCount += share.weight;
     }
 
     for (const ap of s.antiPatterns) {
-      antiPatterns[ap.type] = (antiPatterns[ap.type] ?? 0) + 1;
+      antiPatterns[ap.type] = (antiPatterns[ap.type] ?? 0) + share.weight;
     }
   }
 
@@ -225,31 +238,56 @@ function aggregateWeek(sessions: FullSessionSummary[]): WeekAggregates {
     cost: round(totalCost, 4),
     taskSuccess: totalTestsRun > 0 ? round(totalTestsPassed / totalTestsRun, 3) : 0,
     toolCallsPerTask: totalTasks > 0 ? round(totalToolCalls / totalTasks, 1) : 0,
-    antiPatterns,
+    antiPatterns: Object.fromEntries(
+      Object.entries(antiPatterns)
+        .map(([type, n]) => [type, round(n, 2)] as const)
+        .filter(([, n]) => n > 0),
+    ),
   };
 }
 
-function aggregateWeekCacheHitRate(sessions: FullSessionSummary[]): number | null {
+function aggregateWeekCacheHitRate(sessions: readonly WindowedSession[]): number | null {
   let totalCacheRead = 0;
   let totalCacheCreation = 0;
   let totalInput = 0;
-  for (const s of sessions) {
-    totalCacheRead += s.tokensCacheRead ?? 0;
-    totalCacheCreation += s.tokensCacheCreation ?? 0;
-    totalInput += s.tokensInput ?? 0;
+  for (const { session: s, share } of sessions) {
+    totalCacheRead += (s.tokensCacheRead ?? 0) * share.weight;
+    totalCacheCreation += (s.tokensCacheCreation ?? 0) * share.weight;
+    totalInput += (s.tokensInput ?? 0) * share.weight;
   }
   const denominator = totalInput + totalCacheRead + totalCacheCreation;
   if (denominator === 0 || totalCacheRead === 0) return null;
   return totalCacheRead / denominator;
 }
 
-function groupByWeek(sessions: FullSessionSummary[]): Map<string, FullSessionSummary[]> {
-  const groups = new Map<string, FullSessionSummary[]>();
+const DAY_MS = 86_400_000;
+
+/**
+ * Puts each session in every ISO week it was active in, with its share of
+ * that week. A week that begins before `sinceMs` counts only from `sinceMs`.
+ */
+function groupByWeek(
+  sessions: readonly FullSessionSummary[],
+  sinceMs: number,
+): Map<string, WindowedSession[]> {
+  const groups = new Map<string, WindowedSession[]>();
   for (const s of sessions) {
-    const week = getIsoWeekId(new Date(s.startTime));
-    const list = groups.get(week) ?? [];
-    list.push(s);
-    groups.set(week, list);
+    // Cost can be booked to a day outside the recorded span, so its days count too.
+    const last = lastActivityMs(s);
+    const times = [last, ...Object.keys(s.costByDayUsd ?? {}).map(dayStartOfKey)];
+    for (let t = Math.max(s.startTime, sinceMs); t < last; t += DAY_MS) times.push(t);
+    const weeks = new Set(times.map((t) => getIsoWeekId(new Date(t))));
+    for (const week of weeks) {
+      const w = weekWindow(week);
+      for (const windowed of windowedSessions([s], {
+        ...w,
+        startMs: Math.max(w.startMs, sinceMs),
+      })) {
+        const list = groups.get(week) ?? [];
+        list.push(windowed);
+        groups.set(week, list);
+      }
+    }
   }
   return groups;
 }
@@ -298,17 +336,17 @@ function getSessionModelKey(s: FullSessionSummary): string | null {
 // no task-difficulty signal available to stratify on today, so this isn't
 // corrected here; the caveat is surfaced in the recommendation text instead
 // (see RecommendationEngine.getModelRecommendations()).
-function rankModelsForSessions(sessions: FullSessionSummary[]): {
+function rankModelsForSessions(sessions: readonly WindowedSession[]): {
   ranked: ModelOutcomeStats[];
   recommendedModel: string | null;
   confidence: ModelRecommendationConfidence;
 } {
-  const byModel = new Map<string, FullSessionSummary[]>();
-  for (const s of sessions) {
-    const model = getSessionModelKey(s);
+  const byModel = new Map<string, WindowedSession[]>();
+  for (const windowed of sessions) {
+    const model = getSessionModelKey(windowed.session);
     if (!model) continue;
     const group = byModel.get(model) ?? [];
-    group.push(s);
+    group.push(windowed);
     byModel.set(model, group);
   }
 
@@ -377,12 +415,11 @@ export class TrendAnalyzer {
   }
 
   computeTrends(options?: { since?: Date; developer?: string }): TrendData {
-    const sessions = this.sessionStore.loadAllSessions({
-      since: options?.since,
-      developer: options?.developer,
-    });
+    const load = (o: LoadSessionsOptions) =>
+      this.sessionStore.loadAllSessions({ ...o, developer: options?.developer });
+    const sessions = loadSessionsActiveSince(load, options?.since).map((w) => w.session);
 
-    const weekGroups = groupByWeek(sessions);
+    const weekGroups = groupByWeek(sessions, options?.since?.getTime() ?? -Infinity);
     const sortedWeeks = [...weekGroups.keys()].sort();
 
     const weeklyEfficiencyTrend: WeeklyDataPoint[] = [];
@@ -442,13 +479,9 @@ export class TrendAnalyzer {
   }
 
   compareDeveloperToTeam(developer: string, weekId: string): DeveloperComparison {
-    const { start, end } = getWeekDateRange(weekId);
-    const allSessions = this.sessionStore.loadAllSessions({ since: start });
-    const weekSessions = allSessions.filter(
-      (s) => s.startTime >= start.getTime() && s.startTime < end.getTime(),
-    );
+    const weekSessions = this.loadWeek(weekId);
 
-    const devSessions = weekSessions.filter((s) => s.developer === developer);
+    const devSessions = weekSessions.filter((w) => w.session.developer === developer);
     const teamSessions = weekSessions;
 
     const devAgg = aggregateWeek(devSessions);
@@ -472,8 +505,8 @@ export class TrendAnalyzer {
     const sessionsA = allSessions.filter((s) => s.model !== null && s.model.includes(modelA));
     const sessionsB = allSessions.filter((s) => s.model !== null && s.model.includes(modelB));
 
-    const aggA = aggregateWeek(sessionsA);
-    const aggB = aggregateWeek(sessionsB);
+    const aggA = aggregateWeek(sessionsA.map(wholeSession));
+    const aggB = aggregateWeek(sessionsB.map(wholeSession));
 
     // Per-session average cost
     const avgCostA = sessionsA.length > 0 ? round(aggA.cost / sessionsA.length, 4) : 0;
@@ -543,18 +576,12 @@ export class TrendAnalyzer {
   }
 
   emitWeeklySummaryEvent(weekId: string, aggregator: MetricAggregator): void {
-    const { start, end } = getWeekDateRange(weekId);
-    const allSessions = this.sessionStore.loadAllSessions({ since: start });
-    const weekSessions = allSessions.filter(
-      (s) => s.startTime >= start.getTime() && s.startTime < end.getTime(),
-    );
-
     // Group by developer
-    const byDeveloper = new Map<string, FullSessionSummary[]>();
-    for (const s of weekSessions) {
-      const list = byDeveloper.get(s.developer) ?? [];
-      list.push(s);
-      byDeveloper.set(s.developer, list);
+    const byDeveloper = new Map<string, WindowedSession[]>();
+    for (const w of this.loadWeek(weekId)) {
+      const list = byDeveloper.get(w.session.developer) ?? [];
+      list.push(w);
+      byDeveloper.set(w.session.developer, list);
     }
 
     for (const [developer, sessions] of byDeveloper) {
@@ -577,7 +604,7 @@ export class TrendAnalyzer {
       sessions = sessions.filter((s) => s.developer === options.developer);
     }
 
-    const overall = rankModelsForSessions(sessions);
+    const overall = rankModelsForSessions(sessions.map(wholeSession));
 
     const byOutcomeSessions = new Map<OutcomeType, FullSessionSummary[]>();
     for (const s of sessions) {
@@ -589,7 +616,10 @@ export class TrendAnalyzer {
 
     const byOutcome: OutcomeModelRanking[] = OUTCOME_ORDER.filter((outcome) =>
       byOutcomeSessions.has(outcome),
-    ).map((outcome) => ({ outcome, ...rankModelsForSessions(byOutcomeSessions.get(outcome)!) }));
+    ).map((outcome) => ({
+      outcome,
+      ...rankModelsForSessions(byOutcomeSessions.get(outcome)!.map(wholeSession)),
+    }));
 
     return {
       ranked: overall.ranked,
@@ -605,12 +635,11 @@ export class TrendAnalyzer {
   // ---------------------------------------------------------------------------
 
   private loadWeekAggregate(weekId: string): WeekAggregates {
-    const { start, end } = getWeekDateRange(weekId);
-    const allSessions = this.sessionStore.loadAllSessions({ since: start });
-    const weekSessions = allSessions.filter(
-      (s) => s.startTime >= start.getTime() && s.startTime < end.getTime(),
-    );
-    return aggregateWeek(weekSessions);
+    return aggregateWeek(this.loadWeek(weekId));
+  }
+
+  private loadWeek(weekId: string): WindowedSession[] {
+    return loadSessionsActiveIn((o) => this.sessionStore.loadAllSessions(o), weekWindow(weekId));
   }
 }
 

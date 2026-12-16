@@ -1,0 +1,85 @@
+{
+  "meta": {
+    "platform": "copilot-cli",
+    "surface": "cli",
+    "toolVersion": "1.0.127",
+    "capturedOn": "2026-12-15",
+    "scenario": "shell-grep-no-match",
+    "description": "A write then a grep that matches nothing and exits 1",
+    "hookLabelSource": "inferred-from-payload-shape"
+  },
+  "hookEnvNames": [
+    "COPILOT_ALLOW_ALL",
+    "COPILOT_CLI",
+    "COPILOT_CLI_BINARY_VERSION",
+    "COPILOT_CLI_PATH",
+    "COPILOT_CLI_RESOLVED_DIST_DIR",
+    "COPILOT_DEBUG_NONCE",
+    "COPILOT_HOME",
+    "COPILOT_HOOK_DEPTH",
+    "COPILOT_HOOK_DIR",
+    "COPILOT_PROJECT_DIR"
+  ],
+  "events": [
+    {
+      "hook": "sessionStart",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000000,
+        "cwd": "/work/project",
+        "source": "new",
+        "initialPrompt": "Run exactly this one shell command and nothing else: echo hello > a.txt && grep zzqq a.txt\nThen reply with one word."
+      }
+    },
+    {
+      "hook": "userPromptSubmitted",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000100,
+        "cwd": "/work/project",
+        "prompt": "Run exactly this one shell command and nothing else: echo hello > a.txt && grep zzqq a.txt\nThen reply with one word."
+      }
+    },
+    {
+      "hook": "preToolUse",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000200,
+        "cwd": "/work/project",
+        "toolCallId": "toolu_fixture-call-0001",
+        "toolName": "bash",
+        "toolArgs": {
+          "command": "echo hello > a.txt && grep zzqq a.txt",
+          "description": "Run user-specified command"
+        }
+      }
+    },
+    {
+      "hook": "postToolUse",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000300,
+        "cwd": "/work/project",
+        "toolCallId": "toolu_fixture-call-0001",
+        "toolName": "bash",
+        "toolArgs": {
+          "command": "echo hello > a.txt && grep zzqq a.txt",
+          "description": "Run user-specified command"
+        },
+        "toolResult": {
+          "resultType": "success",
+          "textResultForLlm": "\n<shellId: 0 completed with exit code 1>"
+        }
+      }
+    },
+    {
+      "hook": "sessionEnd",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000400,
+        "cwd": "/work/project",
+        "reason": "complete"
+      }
+    }
+  ]
+}

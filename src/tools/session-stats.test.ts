@@ -246,6 +246,15 @@ describe('handleGetSessionTimeline()', () => {
 // ---------------------------------------------------------------------------
 
 describe('handleHealth()', () => {
+  it('tells the user to re-run the hook setup when the hook has no engine stamp', () => {
+    const flagged = JSON.parse(handleHealth({ unstampedHookEngine: 'codex' }).content[0].text);
+    expect(flagged.hook_engine_stamp).toBe('missing');
+    expect(flagged.hook_setup_hint).toContain('MCP_CLIENT=codex');
+    const clean = JSON.parse(handleHealth({}).content[0].text);
+    expect(clean).not.toHaveProperty('hook_engine_stamp');
+    expect(clean).not.toHaveProperty('hook_setup_hint');
+  });
+
   it('returns ok status with version when called with no options', () => {
     const result = handleHealth({});
     const data = JSON.parse(result.content[0].text);
@@ -370,12 +379,20 @@ describe('handleGetConfig()', () => {
   it('returns the resolved tiers with live local-tier write counts', () => {
     const summary = makeConfigSummary({
       tiers: [
-        { name: 'personal', type: 'nr', accountId: '111', primary: true, eventTypes: ['*'] },
+        {
+          name: 'personal',
+          type: 'nr',
+          accountId: '111',
+          primary: true,
+          metrics: true,
+          eventTypes: ['*'],
+        },
         {
           name: 'org',
           type: 'local',
           path: '/tmp/org',
           primary: false,
+          metrics: false,
           eventTypes: ['AiToolCall'],
         },
       ],
@@ -386,12 +403,20 @@ describe('handleGetConfig()', () => {
 
     expect(data.primaryTier).toBe('personal');
     expect(data.tiers).toEqual([
-      { name: 'personal', type: 'nr', accountId: '111', primary: true, eventTypes: ['*'] },
+      {
+        name: 'personal',
+        type: 'nr',
+        accountId: '111',
+        primary: true,
+        metrics: true,
+        eventTypes: ['*'],
+      },
       {
         name: 'org',
         type: 'local',
         path: '/tmp/org',
         primary: false,
+        metrics: false,
         eventTypes: ['AiToolCall'],
         writes: 7,
         failures: 2,

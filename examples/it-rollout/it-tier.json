@@ -1,0 +1,10 @@
+{
+  "name": "nr-it",
+  "destination": {
+    "type": "nr",
+    "licenseKeyCommand": ["/usr/local/libexec/nr-preflight-key"],
+    "accountId": "1234567",
+    "collectorHost": "us"
+  },
+  "eventTypes": ["*"]
+}

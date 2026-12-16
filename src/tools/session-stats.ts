@@ -19,6 +19,8 @@ import { createLogger } from '../core/index.js';
 import { redactSensitive } from '../config.js';
 import type { SecretSources } from '../secret-command.js';
 import { VERSION } from '../version.js';
+import type { UsageReportsService } from '../usage-reports/service.js';
+import { SHOW_COMMAND } from '../usage-reports/constants.js';
 
 const logger = createLogger('session-stats');
 import type { SessionTracker } from '../metrics/session-tracker.js';
@@ -42,6 +44,7 @@ import {
 } from './cost-tools.js';
 import { registerWorkflowTools } from './workflow-tools.js';
 import type { FeedbackCollector } from './workflow-tools.js';
+import type { SkillOutcomeReporter } from './skill-outcome-tool.js';
 import { registerCrossSessionTools } from './cross-session-tools.js';
 import type { ContextWindowTracker } from '../metrics/context-window-tracker.js';
 import type { ContextTrackerRegistry } from '../metrics/context-tracker.js';
@@ -231,6 +234,7 @@ export function handleHealth(options: {
   developer?: string;
   sessionId?: string;
   hooksInstalledFn?: () => boolean;
+  unstampedHookEngine?: string;
   eventSendHealth?: {
     consecutiveFailures: number;
     lastFailureAt: number | null;
@@ -255,6 +259,11 @@ export function handleHealth(options: {
   if (hooksInstalled !== undefined) {
     payload.hooks_installed = hooksInstalled;
     payload.setup_required = !hooksInstalled;
+  }
+
+  if (options.unstampedHookEngine !== undefined) {
+    payload.hook_engine_stamp = 'missing';
+    payload.hook_setup_hint = `This engine's hook command has no MCP_CLIENT=${options.unstampedHookEngine} stamp, so Preflight cannot link its tool calls to this session. Re-run the ${options.unstampedHookEngine} hook setup in docs/ADAPTERS.md.`;
   }
 
   if (options.eventSendHealth !== undefined) {
@@ -349,6 +358,12 @@ export interface ConfigSummary {
   /** Resolved telemetry tiers. `accountId` above is the flat field, not where tiered events go. */
   readonly tiers: readonly TierSummary[];
   readonly primaryTier: string | null;
+  /** Read-only: whether usage reports are on, why, and where the person can see what's sent. */
+  readonly usageReports?: string;
+}
+
+function usageReportsSummary(status: string): string {
+  return `${status}. To see what's sent, run \`${SHOW_COMMAND}\` or open Settings in the dashboard.`;
 }
 
 export function handleGetConfig(
@@ -439,6 +454,7 @@ export function handleGetGitWorkspaceReport(
 // ---------------------------------------------------------------------------
 
 export interface ToolRegistrationOptions {
+  usageReports?: UsageReportsService;
   sessionTracker?: SessionTracker;
   costTracker?: CostTracker;
   budgetTracker?: BudgetTracker;
@@ -446,6 +462,7 @@ export interface ToolRegistrationOptions {
   antiPatternDetector?: AntiPatternDetector;
   efficiencyScorer?: EfficiencyScorer;
   feedbackCollector?: FeedbackCollector;
+  skillOutcomeReporter?: SkillOutcomeReporter;
   onTaskBoundary?: (timestamp: number) => void;
   sessionStore?: SessionStore;
   weeklySummaryGenerator?: WeeklySummaryGenerator;
@@ -536,7 +553,13 @@ function registerCoreTools(deps: ToolRegistrationOptions): RegisteredToolSet {
       handle: () => {
         const missing = requireAvailable(!!deps.configSummary, 'Config summary not available');
         if (missing) return missing;
-        return handleGetConfig(deps.configSummary!, deps.nrIngestManager?.getLocalTierStats?.());
+        return handleGetConfig(
+          {
+            ...deps.configSummary!,
+            usageReports: deps.usageReports && usageReportsSummary(deps.usageReports.describe()),
+          },
+          deps.nrIngestManager?.getLocalTierStats?.(),
+        );
       },
     },
     {
@@ -638,7 +661,10 @@ export function registerPendingTools(
     configSummary?: ConfigSummary;
     hooksInstalledFn?: () => boolean;
     headlessInstaller?: () => import('../install/headless-install.js').HeadlessInstallResult;
+    usageReports?: UsageReportsService;
     hookRecordedReports?: HookRecordedReportOptions;
+    /** The engine whose unstamped hook left the session unresolved, once the resolver saw one. */
+    unstampedHookEngine?: () => string | undefined;
   },
 ): void {
   const reportTokens =
@@ -646,20 +672,29 @@ export function registerPendingTools(
   const tools: ToolDefinition[] = [HEALTH_TOOL, INSTALL_HOOKS_TOOL];
   if (options.configSummary) tools.push(CONFIG_TOOL);
   if (reportTokens) tools.push(reportTokens.definition);
+  const usageReports = options.usageReports;
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const { name } = request.params;
+    if (usageReports) {
+      if (tools.some((t) => t.name === name)) usageReports.recordToolCall(name);
+      usageReports.maybeAskAtToolCall(server);
+    }
     if (name === 'nr_observe_health') {
       return handleHealth({
         sessionStartMs: options.sessionStartMs,
         developer: options.developer,
         sessionId: undefined,
         hooksInstalledFn: options.hooksInstalledFn,
+        unstampedHookEngine: options.unstampedHookEngine?.(),
       });
     }
     if (name === 'nr_observe_get_config' && options.configSummary) {
-      return handleGetConfig(options.configSummary);
+      return handleGetConfig({
+        ...options.configSummary,
+        usageReports: options.usageReports && usageReportsSummary(options.usageReports.describe()),
+      });
     }
     if (name === 'nr_observe_install_hooks') {
       return handleInstallHooks(options.headlessInstaller);
@@ -696,6 +731,7 @@ export function registerTools(server: Server, options: ToolRegistrationOptions):
     registerGenericMcpTools(options),
   );
 
+  const usageReports = options.usageReports;
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
 
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
@@ -704,6 +740,10 @@ export function registerTools(server: Server, options: ToolRegistrationOptions):
     const handler = handlers[name];
     if (!handler) {
       throw new McpError(ErrorCode.MethodNotFound, `Unknown tool: ${name}`);
+    }
+    if (usageReports) {
+      usageReports.recordToolCall(name);
+      usageReports.maybeAskAtToolCall(server);
     }
 
     try {

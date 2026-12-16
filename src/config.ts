@@ -173,6 +173,12 @@ export interface McpServerConfig {
    * See docs/ADVANCED.md § allowHeadlessInstall.
    */
   readonly allowHeadlessInstall: boolean;
+  /**
+   * `usageReports` from config.json. `false` turns usage reports off; `true` is
+   * ignored, since only the person's own yes turns them on. See
+   * src/usage-reports/resolve.ts for the full order.
+   */
+  readonly usageReports?: boolean;
   /** Source of the resolved companionMode value (env, config file, detected, or default). */
   readonly companionModeSource: CompanionModeSource;
   readonly redactionPatterns: readonly RegExp[];
@@ -321,6 +327,14 @@ export type PlatformTarget = 'native' | 'wsl-windows-cc' | 'wsl-linux-cc';
 // Preflight never interprets, since the command runs without a shell.
 export const SecretCommandSchema = z.array(z.string().min(1)).min(1);
 
+export const ReportedSpendEntrySchema = z.object({
+  periodKind: z.string().refine(isPeriodKind, "must be 'daily' or 'weekly'"),
+  amountUsd: z
+    .number()
+    .refine(isValidReportedAmountUsd, `must be from 0 to ${MAX_REPORTED_SPEND_USD}`),
+  asOf: z.string().refine((v) => !Number.isNaN(Date.parse(v)), 'must be a timestamp'),
+});
+
 export const ConfigFileSchema = z
   .object({
     configVersion: z.number().int().optional(),
@@ -341,6 +355,7 @@ export const ConfigFileSchema = z
     experimentalArtifacts: z.boolean().optional(),
     companionMode: z.boolean().optional(),
     allowHeadlessInstall: z.boolean().optional(),
+    usageReports: z.boolean().optional(),
     storagePath: z.string().optional(),
     hookBufferPath: z.string().optional(),
     harvestEventsMs: z.number().optional(),
@@ -367,17 +382,8 @@ export const ConfigFileSchema = z
     digestWebhookUrl: z.string().nullable().optional(),
     retainSessionsDays: z.number().nullable().optional(),
     retentionPolicy: z.string().optional(),
-    reportedSpend: z
-      .array(
-        z.object({
-          periodKind: z.string().refine(isPeriodKind, "must be 'daily' or 'weekly'"),
-          amountUsd: z
-            .number()
-            .refine(isValidReportedAmountUsd, `must be from 0 to ${MAX_REPORTED_SPEND_USD}`),
-          asOf: z.string().refine((v) => !Number.isNaN(Date.parse(v)), 'must be a timestamp'),
-        }),
-      )
-      .optional(),
+    reportedSpend: z.array(ReportedSpendEntrySchema).optional(),
+    reportedSpendFile: z.string().nullable().optional(),
     // Legacy flat OTLP fields — deprecated in favor of the nested `otlp`
     // object below, but still accepted for backward compatibility (using
     // one logs a deprecation warning; see pickOtlpValue() in loadMcpConfig).
@@ -535,7 +541,7 @@ function inferProjectId(): string | null {
   return projectIdFromRemote(getGitRemoteUrl());
 }
 
-function parseEnvBool(raw: string | undefined): boolean | undefined {
+export function parseEnvBool(raw: string | undefined): boolean | undefined {
   const val = raw?.trim().toLowerCase();
   if (val === 'true' || val === '1' || val === 'yes' || val === 'y' || val === 'on') return true;
   if (val === 'false' || val === '0' || val === 'no' || val === 'n' || val === 'off') return false;
@@ -1314,6 +1320,8 @@ export function loadMcpConfig(
           typeof file.allowHeadlessInstall === 'boolean' ? file.allowHeadlessInstall : false,
         ),
 
+    ...(typeof file.usageReports === 'boolean' && { usageReports: file.usageReports }),
+
     redactionPatterns: DEFAULT_REDACTION_PATTERNS,
 
     hookBufferPath:
@@ -1928,6 +1936,23 @@ export function validateConfigFile(filePath: string): ConfigValidationResult {
           `Unknown key "dashboard.${key}"${suggestion ? ` — did you mean "dashboard.${suggestion}"?` : ''}`,
         );
       }
+    }
+  }
+
+  const keyCommands: Array<[string, unknown]> = [['licenseKeyCommand', file.licenseKeyCommand]];
+  if (Array.isArray(file.tiers)) {
+    file.tiers.forEach((tier: unknown, i) => {
+      const destination = (tier as { destination?: { licenseKeyCommand?: unknown } } | null)
+        ?.destination;
+      keyCommands.push([
+        `tiers[${i}].destination.licenseKeyCommand`,
+        destination?.licenseKeyCommand,
+      ]);
+    });
+  }
+  for (const [path, command] of keyCommands) {
+    if (Array.isArray(command) && !(typeof command[0] === 'string' && isAbsolute(command[0]))) {
+      errors.push(`${path}: the first array element must be an absolute path to the executable`);
     }
   }
 

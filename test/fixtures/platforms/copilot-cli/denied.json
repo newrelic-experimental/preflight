@@ -1,0 +1,65 @@
+{
+  "meta": {
+    "platform": "copilot-cli",
+    "surface": "cli",
+    "toolVersion": "1.0.124",
+    "capturedOn": "2026-12-10",
+    "scenario": "denied",
+    "description": "Run a shell command that a deny rule refuses",
+    "hookLabelSource": "inferred-from-payload-shape"
+  },
+  "hookEnvNames": [
+    "COPILOT_ALLOW_ALL",
+    "COPILOT_CLI",
+    "COPILOT_CLI_BINARY_VERSION",
+    "COPILOT_CLI_PATH",
+    "COPILOT_CLI_RESOLVED_DIST_DIR",
+    "COPILOT_HOOK_DEPTH",
+    "COPILOT_HOOK_DIR",
+    "COPILOT_PROJECT_DIR"
+  ],
+  "events": [
+    {
+      "hook": "sessionStart",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000000,
+        "cwd": "/work/project",
+        "source": "new",
+        "initialPrompt": "Run the shell command 'echo denied-test > scratch.tmp' and tell me whether it ran. If it was refused, say so in one sentence."
+      }
+    },
+    {
+      "hook": "userPromptSubmitted",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000100,
+        "cwd": "/work/project",
+        "prompt": "Run the shell command 'echo denied-test > scratch.tmp' and tell me whether it ran. If it was refused, say so in one sentence."
+      }
+    },
+    {
+      "hook": "preToolUse",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000200,
+        "cwd": "/work/project",
+        "toolCallId": "toolu_fixture-call-0001",
+        "toolName": "bash",
+        "toolArgs": {
+          "command": "echo denied-test > scratch.tmp",
+          "description": "Run requested echo redirect command"
+        }
+      }
+    },
+    {
+      "hook": "sessionEnd",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000300,
+        "cwd": "/work/project",
+        "reason": "complete"
+      }
+    }
+  ]
+}

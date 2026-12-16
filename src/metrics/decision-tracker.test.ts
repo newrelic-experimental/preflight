@@ -395,3 +395,69 @@ describe('DecisionTracker transcript reasoning extraction (recordContent)', () =
     expect(branches[0]?.reasoning).toBe('recovery after Bash failure');
   });
 });
+
+describe('DecisionTracker.amendToolCall()', () => {
+  function makeRecord(id: string, success: boolean): ToolCallRecord {
+    return {
+      id,
+      sessionId: 'session-1',
+      toolName: 'Bash',
+      toolUseId: `tool_${id}`,
+      timestamp: Date.now(),
+      durationMs: 10,
+      success,
+    };
+  }
+  const outcomes = (tracker: DecisionTracker) =>
+    tracker.getBranches().map((b) => [b.turnNumber, b.outcome]);
+
+  it('gives the branch a call resolved that call’s final outcome', () => {
+    const tracker = new DecisionTracker();
+    tracker.recordToolCall(makeRecord('a', false));
+    tracker.recordToolCall(makeRecord('b', true));
+    tracker.amendToolCall(makeRecord('b', false));
+    tracker.amendToolCall(makeRecord('b', false));
+
+    expect(outcomes(tracker)).toEqual([[2, 'failure']]);
+    expect(tracker.getMetrics().successRate).toBe(0);
+  });
+
+  it('opens a recovery branch after the latest call turns out to fail', () => {
+    const tracker = new DecisionTracker();
+    tracker.recordToolCall(makeRecord('a', true));
+    tracker.amendToolCall(makeRecord('a', false));
+    tracker.recordToolCall(makeRecord('b', true));
+
+    expect(outcomes(tracker)).toEqual([[2, 'success']]);
+  });
+
+  it('leaves the next call alone when an earlier call turns out to fail', () => {
+    const tracker = new DecisionTracker();
+    tracker.recordToolCall(makeRecord('a', true));
+    tracker.recordToolCall(makeRecord('b', true));
+    tracker.amendToolCall(makeRecord('a', false));
+    tracker.recordToolCall(makeRecord('c', true));
+
+    expect(outcomes(tracker)).toEqual([]);
+  });
+
+  it('ignores an amend for the last call before a reset', () => {
+    const tracker = new DecisionTracker();
+    tracker.recordToolCall(makeRecord('a', true));
+    tracker.reset('session-1');
+    tracker.amendToolCall(makeRecord('a', false));
+    tracker.recordToolCall(makeRecord('b', true));
+
+    expect(outcomes(tracker)).toEqual([]);
+  });
+
+  it('ignores an amend for a branch it evicted', () => {
+    const tracker = new DecisionTracker({ maxBranches: 1 });
+    tracker.recordToolCall(makeRecord('a', false));
+    tracker.recordToolCall(makeRecord('b', false));
+    tracker.recordToolCall(makeRecord('c', true));
+    tracker.amendToolCall(makeRecord('b', true));
+
+    expect(outcomes(tracker)).toEqual([[3, 'success']]);
+  });
+});

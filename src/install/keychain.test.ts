@@ -40,6 +40,20 @@ describe('storeInKeychain', () => {
     expect(deps.read).toHaveBeenCalledWith('licenseKey', argv);
   });
 
+  it('stores a tier key under its own account, apart from the user own entry', () => {
+    const deps = makeDeps();
+
+    const argv = storeInKeychain('licenseKey', 'the-secret', deps, 'team');
+
+    expect(deps.add).toHaveBeenCalledWith(
+      'preflight-license-key',
+      `${keychainAccount()}:tier:team`,
+      'the-secret',
+    );
+    expect(argv).toEqual(keychainReadCommand('licenseKey', `${keychainAccount()}:tier:team`));
+    expect(argv).not.toEqual(keychainReadCommand('licenseKey'));
+  });
+
   it('throws without the secret when the read-back differs', () => {
     const deps = makeDeps({ read: jest.fn(() => 'something-else') });
 

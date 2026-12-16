@@ -335,6 +335,16 @@ export function getDashboardDaemonStatus(): DashboardDaemonStatus {
 // .cmd stays ahead of .exe so npm's global dir resolves exactly as before.
 const WINDOWS_BINARY_SUFFIXES = ['.cmd', '.ps1', '.exe', ''];
 
+export function isExecutableFile(path: string): boolean {
+  try {
+    if (!statSync(path).isFile()) return false;
+    accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // Walk PATH directly — avoids hardcoding the `which` location and is safe
 // for Nix/Homebrew installs where binaries live outside /usr/bin.
 // PATH is ':'-delimited on POSIX and ';'-delimited on Windows (whose
@@ -346,14 +356,7 @@ export function resolveNamedBinaryOnPath(name: string): string | null {
   for (const dir of pathDirs) {
     for (const suffix of suffixes) {
       const candidate = join(dir, `${name}${suffix}`);
-      try {
-        if (statSync(candidate).isFile()) {
-          accessSync(candidate, constants.X_OK);
-          return candidate;
-        }
-      } catch {
-        continue;
-      }
+      if (isExecutableFile(candidate)) return candidate;
     }
   }
   return null;

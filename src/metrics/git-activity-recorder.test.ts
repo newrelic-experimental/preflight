@@ -815,6 +815,23 @@ describe('GitActivityRecorder', () => {
       // segment's index in the (single-segment, here) split command.
       expect(results[0].recordId).toBe('session-1:5000:Bash:git-0');
     });
+
+    it('keeps two sessions apart when their calls share a toolUseId', () => {
+      for (const sessionId of ['session-a', 'session-b']) {
+        recorder.recordToolCall(
+          makeRecord({
+            command: 'git commit -m "test"',
+            cwd: repoDir,
+            sessionId,
+            toolUseId: 'call_0',
+          }),
+        );
+      }
+
+      const results = store.query({ since: 0, until: Date.now() + 1000 });
+
+      expect(results.map((r) => r.sessionId).sort()).toEqual(['session-a', 'session-b']);
+    });
   });
 
   describe('processGhCommand standalone function', () => {
@@ -834,6 +851,17 @@ describe('GitActivityRecorder', () => {
         prNumber: '456',
         timestamp: 1000,
       });
+    });
+
+    it.each([
+      ['gh pr close 7 --delete-branch', 'close', '7'],
+      ['gh pr reopen 7', 'reopen', '7'],
+      ['gh pr close https://github.com/acme/app/pull/7', 'close', '7'],
+      ['gh pr merge https://ghe.example.com/acme/app/pull/7 --squash', 'merge', '7'],
+      ['gh pr close https://ghe.example.com:8443/acme/app/pull/7', 'close', '7'],
+      ['gh pr close https://github.com/ac%20me/app/pull/7', 'close', null],
+    ])('reads `%s` as a %s of PR %s', (command, action, prNumber) => {
+      expect(processGhCommand(command, 1000)).toEqual({ timestamp: 1000, action, prNumber });
     });
 
     it('returns null for unrecognized gh commands', () => {

@@ -12,6 +12,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { loadMcpConfig } from '../../config.js';
+import { setActiveUsageReports, type UsageReportsSink } from '../../usage-reports/active.js';
 import { LocalAlertEngine } from '../../alerts/local-alert-engine.js';
 import { readRulesFile, validateRulesForSave } from '../../alerts/rules-file.js';
 import { WeeklySummaryGenerator, getIsoWeekId } from '../../storage/weekly-summary.js';
@@ -39,7 +40,11 @@ import type { ToolCallRecord } from '../../storage/types.js';
 import type { SessionTracker } from '../../metrics/session-tracker.js';
 import type { FullSessionSummary } from '../../storage/session-store.js';
 import type { GitWorkspaceReport } from '../../metrics/git-workspace-report.js';
-import type { GitWorkspaceReportWithWindow } from '../../metrics/git-workspace-reporter.js';
+import {
+  GitWorkspaceReporter,
+  type GitWorkspaceReportWithWindow,
+} from '../../metrics/git-workspace-reporter.js';
+import { saveAsWriter } from '../../__test-utils__/save-as-writer.js';
 
 jest.mock('../../install/diagnostics.js', () => ({
   runDiagnostics: jest.fn(async () => [
@@ -2376,7 +2381,9 @@ describe('api-handler GET /api/cost-per-outcome', () => {
         loadTodaySessions: () => [],
         listSessions: () => [],
         loadSession: () => null,
-        loadAllSessions: () => fakeSessions,
+        // Each session ran for the last minute, wholly inside the window.
+        loadAllSessions: () =>
+          fakeSessions.map((f) => ({ ...f, startTime: Date.now() - 60_000, endTime: Date.now() })),
       } as unknown as Parameters<typeof createApiHandler>[0]['sessionStore'],
     });
     const req = { method: 'GET', url: '/api/cost-per-outcome?days=7' } as IncomingMessage;
@@ -3475,7 +3482,7 @@ describe('api-handler GET /api/sessions/live', () => {
 });
 
 describe('api-handler GET /api/sessions/today/aggregate', () => {
-  const LATEST_FIXTURE_OFFSET_MS = 20_000;
+  const LATEST_FIXTURE_OFFSET_MS = 30_000;
   const MIDNIGHT_GUARD_MS = 1_000;
   beforeEach(
     async () => {
@@ -4001,7 +4008,7 @@ describe('api-handler GET /api/sessions/today/aggregate', () => {
         }),
       } as unknown as SessionTracker;
       const save = (costTracker: CostTracker): void => {
-        store.saveSession(buildSessionSummary({ sessionTracker, costTracker, developer: 'd' }));
+        saveAsWriter(store, buildSessionSummary({ sessionTracker, costTracker, developer: 'd' }));
       };
       const todayUnpriced = async (): Promise<unknown> => {
         const handler = createApiHandler({
@@ -4080,6 +4087,52 @@ describe('api-handler GET /api/sessions/today/aggregate', () => {
     expect(parsed.estimatedByModel).toEqual({
       'claude-opus-5-9': { calls: 4, tokens: 355, estimatedFrom: 'claude-opus-5' },
     });
+  });
+
+  it("counts only today's unpriced calls for sessions with day buckets", async () => {
+    const todayKey = localDateKey(Date.now());
+    const yesterdayKey = localDateKey(localStartOfDay() - 1);
+    const handler = createApiHandler({
+      localStore: { peekAllBuffers: () => [] },
+      sessionStore: {
+        loadTodaySessions: () => [
+          {
+            sessionId: 'crossed-midnight',
+            unpricedByModel: { m: { calls: 5, tokens: 500 } },
+            unpricedByDay: {
+              [yesterdayKey]: { m: { calls: 3, tokens: 300 } },
+              [todayKey]: { m: { calls: 2, tokens: 200 } },
+            },
+          },
+          {
+            sessionId: 'late-only',
+            unpricedByModel: { m: { calls: 7, tokens: 70 } },
+            unpricedByDay: {},
+          },
+          { sessionId: 'legacy', unpricedByModel: { m: { calls: 1, tokens: 10 } } },
+        ],
+        listSessions: () => [],
+        loadSession: () => null,
+      } as unknown as Parameters<typeof createApiHandler>[0]['sessionStore'],
+      costTracker: {
+        getMetrics: () => ({
+          sessionTotalCostUsd: 0,
+          unpricedByModel: { m: { calls: 4, tokens: 40 } },
+          unpricedByDay: {
+            [yesterdayKey]: { m: { calls: 3, tokens: 30 } },
+            [todayKey]: { m: { calls: 1, tokens: 10 } },
+          },
+        }),
+        getCostForDay: () => 0,
+      } as unknown as Parameters<typeof createApiHandler>[0]['costTracker'],
+    });
+    const req = { method: 'GET', url: '/api/sessions/today/aggregate' } as IncomingMessage;
+    const { res, body } = fakeRes();
+    await handler(req, res);
+    const parsed = JSON.parse(body()) as {
+      unpricedByModel: Record<string, { calls: number; tokens: number }>;
+    };
+    expect(parsed.unpricedByModel).toEqual({ m: { calls: 4, tokens: 220 } });
   });
 
   // A NEW-format session with day buckets contributes exactly its today-bucket
@@ -5251,7 +5304,13 @@ describe('api-handler GET /api/sessions/today/aggregate', () => {
     };
   };
 
-  const statusFor = async (sessions: unknown[]): Promise<SessionStatusPayload> => {
+  const statusFor = async (
+    sessions: { timeline: { timestamp: number }[] }[],
+  ): Promise<SessionStatusPayload> => {
+    const latest = Math.max(...sessions.flatMap((s) => s.timeline.map((e) => e.timestamp)));
+    if (latest > localStartOfDay() + LATEST_FIXTURE_OFFSET_MS) {
+      throw new Error('A fixture sits past LATEST_FIXTURE_OFFSET_MS: raise it.');
+    }
     const handler = createApiHandler({
       localStore: { peekAllBuffers: () => [] },
       sessionStore: {
@@ -5447,6 +5506,118 @@ describe('api-handler GET /api/sessions/today/aggregate', () => {
         prSession('merger', 20_000, 'gh pr merge 42', { cwd: a }),
       ]);
       expect(parsed.sessionStatus.sessionIds.ready_for_review).toEqual([]);
+    });
+  });
+
+  describe('a PR closed without merging', () => {
+    let root: string;
+    beforeEach(() => {
+      root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pr-close-')));
+      const env = { ...process.env, GIT_DIR: undefined, GIT_WORK_TREE: undefined };
+      spawnSync('git', ['init', '-q'], { cwd: root, env, stdio: 'ignore' });
+      spawnSync('git', ['remote', 'add', 'origin', 'https://github.com/acme/app.git'], {
+        cwd: root,
+        env,
+        stdio: 'ignore',
+      });
+    });
+    afterEach(() => {
+      fs.rmSync(root, { recursive: true, force: true });
+    });
+    type Step = string | [string, { success?: boolean; runInBackground?: boolean; cwd?: string }];
+    const readyAfter = async (
+      steps: Step[],
+      createAtMs = 10_000,
+      createdPrRepo: string | null = 'acme/app',
+    ): Promise<readonly string[]> => {
+      const parsed = await statusFor([
+        prSession('creator', createAtMs, 'gh pr create --fill', {
+          cwd: root,
+          createdPrNumber: '42',
+          createdPrRepo: createdPrRepo ?? undefined,
+        }),
+        ...steps.map((step, i) => {
+          const [command, extra] = typeof step === 'string' ? [step, {}] : step;
+          return prSession(`step-${i}`, 20_000 + i * 1_000, command, { cwd: root, ...extra });
+        }),
+      ]);
+      return parsed.sessionStatus.sessionIds.ready_for_review;
+    };
+
+    it.each([
+      'gh pr close 42',
+      'gh pr close https://github.com/acme/app/pull/42',
+      'gh pr close 42 --delete-branch',
+      'gh pr close 42 -c "superseded by #43"',
+      'gh pr close 42 -c "merge #43 with --auto instead"',
+      'git fetch origin && gh pr close 42',
+      'gh pr close 42 -R acme/app',
+      'gh pr merge https://github.com/acme/app/pull/42 --squash',
+    ])('clears ready_for_review after `%s`', async (command) => {
+      expect(await readyAfter([command])).toEqual([]);
+    });
+
+    it.each<[string, Step]>([
+      ['failed', ['gh pr close 42', { success: false }]],
+      ['ran in the background', ['gh pr close 42', { runInBackground: true }]],
+      ['exit status is hidden by a pipe', 'gh pr close 42 | tail -1'],
+      ['named another repo', 'gh pr close 42 -R acme/other'],
+      ['URL named another repo', 'gh pr close https://github.com/acme/other/pull/42'],
+    ])('keeps ready_for_review when the close %s', async (_name, step) => {
+      expect(await readyAfter([step])).toEqual(['creator']);
+    });
+
+    it('clears ready_for_review when the close names the PR by URL from outside any clone', async () => {
+      const url = 'https://github.com/acme/app/pull/42';
+      expect(await readyAfter([[`gh pr close ${url}`, { cwd: os.tmpdir() }]])).toEqual([]);
+    });
+
+    it('matches a close by URL to a create saved before its repo was recorded only when the URL names the clone', async () => {
+      const close = (repo: string) => `gh pr close https://github.com/${repo}/pull/42`;
+      expect(await readyAfter([close('acme/app')], 10_000, null)).toEqual([]);
+      expect(await readyAfter([close('acme/other')], 10_000, null)).toEqual(['creator']);
+    });
+
+    it('counts a close from another clone saved in the same millisecond as the create', async () => {
+      const parsed = await statusFor([
+        prSession('closer', 10_000, 'gh pr close https://github.com/acme/app/pull/42', {
+          cwd: os.tmpdir(),
+        }),
+        prSession('creator', 10_000, 'gh pr create --fill', {
+          cwd: root,
+          createdPrNumber: '42',
+          createdPrRepo: 'acme/app',
+        }),
+      ]);
+      expect(parsed.sessionStatus.sessionIds.ready_for_review).toEqual([]);
+    });
+
+    it('matches a close by a URL with a port to the create on that host', async () => {
+      const close = (repo: string) => `gh pr close https://ghe.example.com:8443/${repo}/pull/42`;
+      const ghe = 'ghe.example.com/acme/app';
+      expect(await readyAfter([close('acme/app')], 10_000, ghe)).toEqual([]);
+      expect(await readyAfter([close('acme/other')], 10_000, ghe)).toEqual(['creator']);
+      expect(await readyAfter([close('acme/other')])).toEqual(['creator']);
+    });
+
+    it('keeps ready_for_review when the close came before the PR was created', async () => {
+      expect(await readyAfter(['gh pr close 42'], 30_000)).toEqual(['creator']);
+    });
+
+    it('puts the PR back in ready_for_review once it is reopened', async () => {
+      expect(await readyAfter(['gh pr close 42', 'gh pr reopen 42'])).toEqual(['creator']);
+      expect(await readyAfter(['gh pr close 42 && gh pr reopen 42'])).toEqual(['creator']);
+    });
+
+    it('keeps the PR closed when its reopen failed', async () => {
+      expect(await readyAfter(['gh pr close 42', ['gh pr reopen 42', { success: false }]])).toEqual(
+        [],
+      );
+    });
+
+    it('clears it again when the reopened PR is closed or merged', async () => {
+      expect(await readyAfter(['gh pr close 42', 'gh pr reopen 42', 'gh pr close 42'])).toEqual([]);
+      expect(await readyAfter(['gh pr close 42 && gh pr reopen 42 && gh pr merge 42'])).toEqual([]);
     });
   });
 
@@ -6457,7 +6628,7 @@ describe('api-handler GET /api/concurrency (96-bucket grid)', () => {
         success: true,
       }));
       for (const sessionId of ['real-a', 'real-b', 'local-1', 'proxy-2', 'pending-3']) {
-        store.saveSession(makeSummary({ sessionId, startTime: t0, timeline }));
+        saveAsWriter(store, makeSummary({ sessionId, startTime: t0, timeline }));
       }
       const handler = createApiHandler({
         liveSessionRegistry: makeLiveRegistry(),
@@ -7499,7 +7670,15 @@ describe('api-handler GET /api/settings', () => {
 
     expect(result.primaryTier).toBe('personal');
     expect(result.tiers).toEqual([
-      { name: 'personal', type: 'nr', accountId: '12345', primary: true, eventTypes: ['*'] },
+      {
+        name: 'personal',
+        type: 'nr',
+        accountId: '12345',
+        region: 'us',
+        primary: true,
+        metrics: true,
+        eventTypes: ['*'],
+      },
     ]);
   });
 
@@ -9065,6 +9244,10 @@ describe('api-handler GET /api/model-usage', () => {
 });
 
 describe('api-handler GET /api/git-efficiency', () => {
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
   it('returns 503 when gitWorkspaceReporter is missing', async () => {
     const handler = createApiHandler({});
     const req = { method: 'GET', url: '/api/git-efficiency' } as IncomingMessage;
@@ -9195,7 +9378,85 @@ describe('api-handler GET /api/git-efficiency', () => {
     expect(reportArgs[0].historical!.length).toBeGreaterThan(0);
     const gitRecord = reportArgs[0].historical!.find((r) => r.kind === 'git');
     expect(gitRecord).toBeDefined();
-    expect(gitRecord!.recordId.startsWith('replay:hist-1:0')).toBe(true);
+    expect(gitRecord!.sessionId).toBe('hist-1');
+  });
+
+  it('counts a live PR create and merge once after their session is saved', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'git-efficiency-saved-'));
+    try {
+      const store = new SessionStore({ storagePath: dir });
+      const reporter = new GitWorkspaceReporter();
+      const sessionId = 'sess-pr';
+      const t0 = Date.now() - 60_000;
+      const calls = [
+        { toolName: 'mcp__github__create_pull_request', toolUseId: 'toolu_mcp_create' },
+        { toolName: 'mcp__github__merge_pull_request', toolUseId: 'toolu_mcp_merge' },
+        { toolName: 'Bash', toolUseId: 'toolu_gh_create', command: 'gh pr create --fill' },
+        { toolName: 'Bash', toolUseId: 'toolu_gh_merge', command: 'gh pr merge 5 --squash' },
+        // With no id, live and replayed records both key on session, time and tool.
+        { toolName: 'mcp__github__create_pull_request', toolUseId: '' },
+      ].map((call, i) => ({
+        ...call,
+        timestamp: t0 + i * 1_000,
+        durationMs: 100,
+        success: true,
+        cwd: dir,
+      }));
+      for (const call of calls) reporter.recordToolCall({ id: call.toolUseId, sessionId, ...call });
+      const handler = createApiHandler({ gitWorkspaceReporter: reporter, sessionStore: store });
+      const prCounts = async (): Promise<{ created: number; merged: number }> => {
+        const { res, body } = fakeRes();
+        await handler(
+          { method: 'GET', url: '/api/git-efficiency?window=week' } as IncomingMessage,
+          res,
+        );
+        const { created, merged } = JSON.parse(body()).metrics.prMetrics;
+        return { created, merged };
+      };
+
+      expect(await prCounts()).toEqual({ created: 3, merged: 2 });
+      saveAsWriter(store, makeSummary({ sessionId, startTime: t0, timeline: calls }));
+      expect(await prCounts()).toEqual({ created: 3, merged: 2 });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('counts a live PR create once after save when the saved session names a repo its cwd is outside', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'git-efficiency-saved-repo-'));
+    try {
+      const store = new SessionStore({ storagePath: dir });
+      const reporter = new GitWorkspaceReporter();
+      const sessionId = 'sess-pr-repo';
+      const call = {
+        toolName: 'mcp__github__create_pull_request',
+        toolUseId: 'toolu_mcp_create_outside',
+        timestamp: Date.now() - 60_000,
+        durationMs: 100,
+        success: true,
+        cwd: dir,
+      };
+      reporter.recordToolCall({ id: call.toolUseId, sessionId, ...call });
+      saveAsWriter(
+        store,
+        makeSummary({
+          sessionId,
+          startTime: call.timestamp,
+          repoName: 'acme/widgets',
+          timeline: [call],
+        }),
+      );
+      const handler = createApiHandler({ gitWorkspaceReporter: reporter, sessionStore: store });
+      const { res, body } = fakeRes();
+      await handler(
+        { method: 'GET', url: '/api/git-efficiency?window=week' } as IncomingMessage,
+        res,
+      );
+
+      expect(JSON.parse(body()).metrics.prMetrics.created).toBe(1);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('reuses the cached replay of a completed session across requests instead of re-replaying its timeline', async () => {
@@ -9265,6 +9526,49 @@ describe('api-handler GET /api/git-efficiency', () => {
     expect(reportArgs[1].historical).toEqual(reportArgs[0].historical);
     const gitRecord = reportArgs[0].historical!.find((r) => r.kind === 'git');
     expect(gitRecord?.kind === 'git' && gitRecord.gitEvent.command).toBe('git commit -m "first"');
+  });
+
+  it('lists in PR activity only the closes, reopens and merges that happened', async () => {
+    const now = new Date(2026, 9, 29, 12).getTime();
+    jest.useFakeTimers({
+      now,
+      doNotFake: ['setTimeout', 'setInterval', 'setImmediate', 'nextTick', 'queueMicrotask'],
+    });
+    const reporter = new GitWorkspaceReporter();
+    const steps: [string, Partial<ToolCallRecord>][] = [
+      ['gh pr close 5', { success: false }],
+      ['gh pr merge 6', { success: false }],
+      ['gh pr close 7 | tail', {}],
+      ['gh pr close 8', {}],
+      ['gh pr reopen 8', {}],
+      ['gh pr merge 9', {}],
+    ];
+    steps.forEach(([command, extra], i) => {
+      reporter.recordToolCall({
+        id: `r-${i}`,
+        sessionId: 's-1',
+        toolName: 'Bash',
+        toolUseId: `tu-${i}`,
+        timestamp: now - 60_000 + i,
+        durationMs: 1,
+        success: true,
+        command,
+        cwd: os.tmpdir(),
+        ...extra,
+      });
+    });
+    const handler = createApiHandler({ gitWorkspaceReporter: reporter });
+    const { res, status, body } = fakeRes();
+    await handler({ method: 'GET', url: '/api/git-efficiency' } as IncomingMessage, res);
+
+    expect(status()).toBe(200);
+    const { prMetrics } = (JSON.parse(body()) as GitWorkspaceReportWithWindow).metrics;
+    expect(prMetrics.prActivity.map((e) => `${e.action} ${e.prNumber}`)).toEqual([
+      'close 8',
+      'reopen 8',
+      'merge 9',
+    ]);
+    expect(prMetrics.merged).toBe(1);
   });
 });
 
@@ -10890,7 +11194,7 @@ describe('api-handler reported spend settings', () => {
     expect(JSON.parse(fs.readFileSync(configFilePath, 'utf-8')).developer).toBe('kept');
 
     const get = await call(handler, 'GET', '/api/settings');
-    expect(get.json.reportedSpend).toEqual(stored);
+    expect(get.json.reportedSpend).toEqual(stored.map((e) => ({ ...e, source: 'manual' })));
   });
 
   it('keeps the daily and weekly values separate and replaces one on a second save', async () => {
@@ -10965,8 +11269,134 @@ describe('api-handler reported spend settings', () => {
     const get = await call(handler, 'GET', '/api/settings');
 
     expect(get.json.reportedSpend).toEqual([
-      { periodKind: 'daily', amountUsd: 4, asOf: '2026-01-01T00:00:00Z' },
+      { periodKind: 'daily', amountUsd: 4, asOf: '2026-01-01T00:00:00Z', source: 'manual' },
     ]);
+  });
+
+  function writeSpendFile(configFilePath: string, contents: string): string {
+    const filePath = path.join(path.dirname(configFilePath), 'org-spend.json');
+    fs.writeFileSync(filePath, contents);
+    return filePath;
+  }
+
+  it('shows a file entry with its own asOf in place of the typed-in one for that period', async () => {
+    const configFilePath = makeConfigFilePath({
+      reportedSpend: [
+        { periodKind: 'daily', amountUsd: 1, asOf: '2026-11-20T08:00:00.000Z' },
+        { periodKind: 'weekly', amountUsd: 2, asOf: '2026-11-20T08:00:00.000Z' },
+      ],
+    });
+    const spendFile = writeSpendFile(
+      configFilePath,
+      JSON.stringify({
+        reportedSpend: [
+          { periodKind: 'daily', amountUsd: 412.5, asOf: '2020-01-02T03:04:05.000Z' },
+        ],
+      }),
+    );
+    fs.writeFileSync(
+      configFilePath,
+      JSON.stringify({
+        ...JSON.parse(fs.readFileSync(configFilePath, 'utf-8')),
+        reportedSpendFile: spendFile,
+      }),
+    );
+    const handler = createApiHandler({ configFilePath, config });
+
+    const get = await call(handler, 'GET', '/api/settings');
+
+    expect(get.status).toBe(200);
+    expect(get.json.reportedSpend).toEqual([
+      { periodKind: 'weekly', amountUsd: 2, asOf: '2026-11-20T08:00:00.000Z', source: 'manual' },
+      { periodKind: 'daily', amountUsd: 412.5, asOf: '2020-01-02T03:04:05.000Z', source: 'file' },
+    ]);
+    expect(get.json.reportedSpendFile).toBe(spendFile);
+    expect(get.json.reportedSpendFileError).toBeNull();
+  });
+
+  it.each([
+    ['missing', null, 'was not found'],
+    ['malformed', '{"reportedSpend":', 'is not valid JSON'],
+    ['oversized', ' '.repeat(64 * 1024 + 1), 'is larger than 64 KiB'],
+    ['wrong-shape', '[]', 'must be an object with a reportedSpend array'],
+  ])(
+    'keeps the typed-in values and reports a %s file with a 200',
+    async (_name, contents, error) => {
+      const manual = { periodKind: 'daily', amountUsd: 7, asOf: '2026-11-20T08:00:00.000Z' };
+      const configFilePath = makeConfigFilePath({ reportedSpend: [manual] });
+      const spendFile =
+        contents === null
+          ? path.join(path.dirname(configFilePath), 'absent.json')
+          : writeSpendFile(configFilePath, contents);
+      fs.writeFileSync(
+        configFilePath,
+        JSON.stringify({ reportedSpend: [manual], reportedSpendFile: spendFile }),
+      );
+      const handler = createApiHandler({ configFilePath, config });
+
+      const get = await call(handler, 'GET', '/api/settings');
+
+      expect(get.status).toBe(200);
+      expect(get.json.reportedSpend).toEqual([{ ...manual, source: 'manual' }]);
+      expect(get.json.reportedSpendFileError).toBe(error);
+    },
+  );
+
+  it('reports no file and no error when reportedSpendFile is unset', async () => {
+    const handler = createApiHandler({ configFilePath: makeConfigFilePath(), config });
+
+    const get = await call(handler, 'GET', '/api/settings');
+
+    expect(get.json.reportedSpendFile).toBeNull();
+    expect(get.json.reportedSpendFileError).toBeNull();
+  });
+
+  it('refuses to set reportedSpendFile and leaves config.json unchanged', async () => {
+    const configFilePath = makeConfigFilePath({ developer: 'kept', reportedSpendFile: '/a.json' });
+    const before = fs.readFileSync(configFilePath, 'utf-8');
+    const handler = createApiHandler({ configFilePath, config });
+
+    for (const body of [
+      { reportedSpendFile: '/etc/passwd' },
+      { reportedSpendFile: null },
+      { developer: 'changed', reportedSpendFile: '/b.json' },
+    ]) {
+      const { status, json } = await call(handler, 'PATCH', '/api/settings', body);
+      expect(status).toBe(400);
+      expect(json.errors).toEqual(['reportedSpendFile can only be set in the config file']);
+    }
+    expect(fs.readFileSync(configFilePath, 'utf-8')).toBe(before);
+  });
+
+  it('feeds the budget tracker nothing from a reported spend file', async () => {
+    const configFilePath = makeConfigFilePath({ dailyBudgetUsd: 10 });
+    const spendFile = writeSpendFile(
+      configFilePath,
+      JSON.stringify({
+        reportedSpend: [{ periodKind: 'daily', amountUsd: 500, asOf: new Date().toISOString() }],
+      }),
+    );
+    fs.writeFileSync(
+      configFilePath,
+      JSON.stringify({ dailyBudgetUsd: 10, reportedSpendFile: spendFile }),
+    );
+    const budgetTracker = new BudgetTracker({
+      sessionBudgetUsd: null,
+      dailyBudgetUsd: 10,
+      weeklyBudgetUsd: null,
+    });
+    budgetTracker.updateCost(0, 6, 6);
+    const updateCost = jest.spyOn(budgetTracker, 'updateCost');
+    const handler = createApiHandler({ configFilePath, config, budgetTracker });
+    const before = await call(handler, 'GET', '/api/budget');
+
+    const settings = await call(handler, 'GET', '/api/settings');
+    const after = await call(handler, 'GET', '/api/budget');
+
+    expect(settings.json.reportedSpend).toEqual([expect.objectContaining({ source: 'file' })]);
+    expect(updateCost).not.toHaveBeenCalled();
+    expect(after.json).toEqual(before.json);
+    expect((after.json.daily as { spentUsd: number }).spentUsd).toBe(6);
   });
 
   it('feeds the budget tracker nothing and leaves its status and alerts unchanged', async () => {
@@ -11052,4 +11482,84 @@ describe('api-handler GET /api/task-completion', () => {
       avgToolCallsPerTask: null,
     });
   });
+});
+
+describe('api-handler PATCH /api/settings usageReports', () => {
+  const tmpDirs: string[] = [];
+
+  afterEach(() => {
+    setActiveUsageReports(undefined);
+    for (const dir of tmpDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  function makeHandler(): ReturnType<typeof createApiHandler> {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'preflight-usage-reports-patch-'));
+    tmpDirs.push(dir);
+    const configFilePath = path.join(dir, 'config.json');
+    fs.writeFileSync(configFilePath, '{}');
+    return createApiHandler({ configFilePath });
+  }
+
+  function makeSink(canAsk: boolean): UsageReportsSink & { answer: jest.Mock } {
+    return {
+      recordPageLoad: () => undefined,
+      recordLiveConnection: () => undefined,
+      status: () => ({ enabled: false, reason: canAsk ? 'unasked' : 'high_security' }),
+      describe: () => 'not set',
+      canAsk: () => canAsk,
+      answer: jest.fn(),
+      preview: () => ({}) as ReturnType<UsageReportsSink['preview']>,
+    };
+  }
+
+  async function patch(
+    handler: ReturnType<typeof createApiHandler>,
+    usageReports: unknown,
+    secFetchSite?: string,
+  ): Promise<{ status: number; json: Record<string, unknown> }> {
+    const req = Readable.from([
+      Buffer.from(JSON.stringify({ usageReports })),
+    ]) as unknown as IncomingMessage;
+    req.method = 'PATCH';
+    req.url = '/api/settings';
+    req.headers = secFetchSite ? { 'sec-fetch-site': secFetchSite } : {};
+    const { res, status, body } = fakeRes();
+    await handler(req, res);
+    return { status: status(), json: JSON.parse(body()) as Record<string, unknown> };
+  }
+
+  it('rejects a value other than yes, no or dismissed', async () => {
+    const sink = makeSink(true);
+    setActiveUsageReports(sink);
+    expect((await patch(makeHandler(), 'maybe', 'same-origin')).status).toBe(400);
+    expect(sink.answer).not.toHaveBeenCalled();
+  });
+
+  it('takes a yes only from the dashboard page itself', async () => {
+    const sink = makeSink(true);
+    setActiveUsageReports(sink);
+    expect((await patch(makeHandler(), 'yes', 'cross-site')).status).toBe(403);
+    expect((await patch(makeHandler(), 'yes')).status).toBe(403);
+    expect(sink.answer).not.toHaveBeenCalled();
+  });
+
+  it('records the answer while one is being asked for', async () => {
+    const sink = makeSink(true);
+    setActiveUsageReports(sink);
+    const { status, json } = await patch(makeHandler(), 'yes', 'same-origin');
+    expect(status).toBe(200);
+    expect(json).toMatchObject({ ok: true, restartRequired: false });
+    expect(sink.answer).toHaveBeenCalledWith('yes', 'dashboard_banner');
+  });
+
+  it.each(['yes', 'no', 'dismissed'])(
+    'stores no %s once the setting is already decided',
+    async (answer) => {
+      const sink = makeSink(false);
+      setActiveUsageReports(sink);
+      const { status } = await patch(makeHandler(), answer, 'same-origin');
+      expect(status).toBe(409);
+      expect(sink.answer).not.toHaveBeenCalled();
+    },
+  );
 });

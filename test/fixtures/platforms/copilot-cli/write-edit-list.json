@@ -1,0 +1,149 @@
+{
+  "meta": {
+    "platform": "copilot-cli",
+    "surface": "cli",
+    "toolVersion": "1.0.124",
+    "capturedOn": "2026-12-10",
+    "scenario": "write-edit-list",
+    "description": "Create a file, edit it by replacing a word, then list the directory",
+    "hookLabelSource": "inferred-from-payload-shape"
+  },
+  "hookEnvNames": [
+    "COPILOT_ALLOW_ALL",
+    "COPILOT_CLI",
+    "COPILOT_CLI_BINARY_VERSION",
+    "COPILOT_CLI_PATH",
+    "COPILOT_CLI_RESOLVED_DIST_DIR",
+    "COPILOT_HOOK_DEPTH",
+    "COPILOT_HOOK_DIR",
+    "COPILOT_PROJECT_DIR"
+  ],
+  "events": [
+    {
+      "hook": "sessionStart",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000000,
+        "cwd": "/work/project",
+        "source": "new",
+        "initialPrompt": "Create a file named greeting.txt containing 'hello world'. Then edit it, replacing 'world' with 'preflight'. Then list the files in this directory. One sentence report."
+      }
+    },
+    {
+      "hook": "userPromptSubmitted",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000100,
+        "cwd": "/work/project",
+        "prompt": "Create a file named greeting.txt containing 'hello world'. Then edit it, replacing 'world' with 'preflight'. Then list the files in this directory. One sentence report."
+      }
+    },
+    {
+      "hook": "preToolUse",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000200,
+        "cwd": "/work/project",
+        "toolCallId": "toolu_fixture-call-0001",
+        "toolName": "create",
+        "toolArgs": {
+          "path": "/work/project/greeting.txt",
+          "file_text": "hello world\n"
+        }
+      }
+    },
+    {
+      "hook": "postToolUse",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000300,
+        "cwd": "/work/project",
+        "toolCallId": "toolu_fixture-call-0001",
+        "toolName": "create",
+        "toolArgs": {
+          "path": "/work/project/greeting.txt",
+          "file_text": "hello world\n"
+        },
+        "toolResult": {
+          "resultType": "success",
+          "textResultForLlm": "Created file /work/project/greeting.txt with 12 characters"
+        }
+      }
+    },
+    {
+      "hook": "preToolUse",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000400,
+        "cwd": "/work/project",
+        "toolCallId": "toolu_fixture-call-0002",
+        "toolName": "edit",
+        "toolArgs": {
+          "path": "/work/project/greeting.txt",
+          "old_str": "world",
+          "new_str": "preflight"
+        }
+      }
+    },
+    {
+      "hook": "preToolUse",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000500,
+        "cwd": "/work/project",
+        "toolCallId": "toolu_fixture-call-0003",
+        "toolName": "glob",
+        "toolArgs": {
+          "pattern": "*",
+          "paths": "/work/project"
+        }
+      }
+    },
+    {
+      "hook": "postToolUse",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000600,
+        "cwd": "/work/project",
+        "toolCallId": "toolu_fixture-call-0002",
+        "toolName": "edit",
+        "toolArgs": {
+          "path": "/work/project/greeting.txt",
+          "old_str": "world",
+          "new_str": "preflight"
+        },
+        "toolResult": {
+          "resultType": "success",
+          "textResultForLlm": "File /work/project/greeting.txt updated with changes."
+        }
+      }
+    },
+    {
+      "hook": "postToolUse",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000700,
+        "cwd": "/work/project",
+        "toolCallId": "toolu_fixture-call-0003",
+        "toolName": "glob",
+        "toolArgs": {
+          "pattern": "*",
+          "paths": "/work/project"
+        },
+        "toolResult": {
+          "resultType": "success",
+          "textResultForLlm": "/work/project/.github/hooks/rec.json\n/work/project/greeting.txt\n/work/project/notes.txt"
+        }
+      }
+    },
+    {
+      "hook": "sessionEnd",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000800,
+        "cwd": "/work/project",
+        "reason": "complete"
+      }
+    }
+  ]
+}

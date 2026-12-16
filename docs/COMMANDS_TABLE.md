@@ -38,7 +38,7 @@ Check server health and connection status.
 
 **Data source:** Server startup metadata
 
-**How it works:** Returns the current server version, the resolved developer name, how long the server has been running (`uptime_seconds`), the current session ID, and the ISO timestamp of when the MCP connection was established. Use this to confirm the MCP server is responsive and to verify the expected developer identity is being used. When a hook-detection function is available (e.g. in a Claude Code environment), also reports `hooks_installed` and `setup_required` so the caller can detect an incomplete setup — for example, right after a Smithery-driven install that only wired up the MCP server — and prompt the user to run `preflight install`, or to call `nr_observe_install_hooks` if `allowHeadlessInstall` is enabled. Both fields are omitted when hook detection isn't wired up for the current server mode. When event-send health tracking is available, also reports `event_send_status` (`'ok'` or `'failing'`) and `consecutive_event_send_failures` — the number of consecutive failed attempts to send telemetry events to New Relic — so the caller can detect a broken ingest path. Both fields are omitted when event-send health tracking isn't wired up for the current server mode.
+**How it works:** Returns the current server version, the resolved developer name, how long the server has been running (`uptime_seconds`), the current session ID, and the ISO timestamp of when the MCP connection was established. Use this to confirm the MCP server is responsive and to verify the expected developer identity is being used. When a hook-detection function is available (e.g. in a Claude Code environment), also reports `hooks_installed` and `setup_required` so the caller can detect an incomplete setup — for example, right after a Smithery-driven install that only wired up the MCP server — and prompt the user to run `preflight install`, or to call `nr_observe_install_hooks` if `allowHeadlessInstall` is enabled. Both fields are omitted when hook detection isn't wired up for the current server mode. When event-send health tracking is available, also reports `event_send_status` (`'ok'` or `'failing'`) and `consecutive_event_send_failures` — the number of consecutive failed attempts to send telemetry events to New Relic — so the caller can detect a broken ingest path. Both fields are omitted when event-send health tracking isn't wired up for the current server mode. While a Codex, Droid, Gemini CLI, OpenCode or Kilo Code session is unresolved because its hook command has no `MCP_CLIENT` stamp, also reports `hook_engine_stamp: "missing"` and a `hook_setup_hint` that names the hook setup to re-run.
 
 **Requires:** Always available
 
@@ -99,6 +99,7 @@ Show the current server configuration with sensitive fields masked.
       "type": "nr",
       "accountId": "12345",
       "primary": true,
+      "metrics": true,
       "eventTypes": ["*"]
     },
     {
@@ -106,18 +107,20 @@ Show the current server configuration with sensitive fields masked.
       "type": "local",
       "path": "/data/org",
       "primary": false,
+      "metrics": false,
       "eventTypes": ["AiCodingTask"],
       "writes": 42,
       "failures": 0
     }
   ],
-  "primaryTier": "personal"
+  "primaryTier": "personal",
+  "usageReports": "not set: nothing is sent until you choose. To see what's sent, run `preflight usage-reports show` or open Settings in the dashboard."
 }
 ```
 
 **Data source:** Server config at startup, plus live write counts for local tiers
 
-**How it works:** Returns a sanitized snapshot of the active configuration. `licenseKeyMasked` shows the first 8 characters and last 4 characters only. `nrApiKeyMasked` shows the prefix only. `tiers` lists each tier's destination and event types, so read it instead of `accountId` when `tiers` is configured. A tier's `accountId` is the configured value for display; the license key selects the account events go to. A local tier reports `writes` and `failures`, and a nonzero `failures` means its path cannot be written. Tier license keys are never returned. Use this to diagnose misconfiguration (wrong region, unset developer name, unexpected mode, a tier with the wrong license key or path) without exposing credentials.
+**How it works:** Returns a sanitized snapshot of the active configuration. `licenseKeyMasked` shows the first 8 characters and last 4 characters only. `nrApiKeyMasked` shows the prefix only. `tiers` lists each tier's destination and event types, so read it instead of `accountId` when `tiers` is configured. A tier's `accountId` is the configured value for display; the license key selects the account events go to. An `nr` tier's `region` is where that tier sends: its own `collectorHost`, else the top-level one (an `eu01` top-level key counts as `eu`), else its own key's prefix. A tier's `metrics` is `true` when it receives the aggregated gauges: the primary tier, or an `nr` tier with `metrics: true`. A local tier reports `writes` and `failures`, and a nonzero `failures` means its path cannot be written. `usageReports` is the [usage reports](../PRIVACY.md#usage-reports-opt-in) setting and why it holds, read-only. Tier license keys are never returned. Use this to diagnose misconfiguration (wrong region, unset developer name, unexpected mode, a tier with the wrong license key or path) without exposing credentials.
 
 **Requires:** Always available
 
@@ -226,6 +229,7 @@ Self-report token usage for cost tracking. An agent calls it to report its own t
 | `thinking_tokens`       | number | No       | Extended thinking token count                                                                                                                                |
 | `cache_read_tokens`     | number | No       | Prompt cache read token count                                                                                                                                |
 | `cache_creation_tokens` | number | No       | Prompt cache creation token count                                                                                                                            |
+| `request_id`            | string | No       | The API response's id (e.g. `msg_01...`)                                                                                                                     |
 | `report_id`             | string | See note | Cursor and Windsurf only. 8 to 128 of `[A-Za-z0-9_-]`, new per report and kept on retry. Required while the engine is pending. Claude Code does not list it. |
 
 **Returns:**
@@ -267,10 +271,14 @@ Self-report token usage for cost tracking. An agent calls it to report its own t
 **How it works:**
 
 1. Constructs a `TokenUsage` object from the reported counts
-2. Calls `CostTracker.recordTokenUsage(usage, model)` which looks up per-token prices from the pricing table (`src/core/pricing-data.ts`)
+2. Calls `CostTracker.recordUsage(usage, model, { usageId: request_id })` which looks up per-token prices from the pricing table (`src/core/pricing-data.ts`)
 3. Cost breakdown: `inputCost = inputTokens * inputPricePerToken`, similarly for output, thinking, cache read, and cache creation tokens
-4. Accumulates into session total and per-model totals
-5. Returns both the cost for this specific report and the running session total
+4. Adds the report to the session's usage ledger, keyed by `request_id`. A `request_id` already in the ledger (the transcript watcher reported the same response) adds nothing and returns `"recorded": false, "reason": "duplicate_request_id"`
+5. Without a `request_id`, a report is ignored once the session holds a watcher's usage (transcript, Copilot, Copilot SDK, or Copilot app), since it cannot be told apart from a response the watcher already counted: the tool returns `"recorded": false, "reason": "already_counted_from_transcript"`
+
+   Known limitation: a session resumed from a file saved before the usage ledger existed holds no watcher usage until the watcher reports its first turn after the restart. An id-less report sent in that window is counted, and if the watcher later reports the same response, that response counts twice. Pass `request_id` to avoid this.
+
+6. Returns both the cost for this specific report and the running session total
 
 **Requires:** `CostTracker`
 
@@ -498,6 +506,57 @@ Source: `src/tools/workflow-tools.ts`
 
 ---
 
+### `nr_observe_report_skill_outcome`
+
+Report how the skill run you are in went, as the skill's author defines success. The outcome goes on that run's `AiSkillRunSummary` row with `outcome_source: reported`; Preflight's own reading stays on the same row as `inferred_outcome`. A run that never calls it keeps its inferred outcome.
+
+**Parameters:**
+
+| Parameter      | Type   | Required | Description                                                                                                                                                                   |
+| -------------- | ------ | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `skill`        | string | Yes      | Name of the skill you are running. Must match the main agent's open run (`/review`, `review` and `plugin:review` match alike) unless `skill_run_id` is given                  |
+| `outcome`      | string | Yes      | `"succeeded"`, `"partial"`, or `"failed"`                                                                                                                                     |
+| `reason`       | string | No       | Short reason code: lowercase words joined by underscores, at most 48 characters and 6 words, no digits, such as `tests_failed`. Free text and secret-like values are rejected |
+| `notes`        | string | No       | Free-text notes, cut to 1024 characters and redacted. Sent as `AiSkillRunNote` only when content recording is on                                                              |
+| `skill_run_id` | string | No       | Run to report on, in place of the main agent's open run                                                                                                                       |
+
+**Returns:**
+
+```json
+{
+  "recorded": true,
+  "skill_run_id": "01JABC...",
+  "outcome": "succeeded",
+  "reason": "all_green",
+  "notes_recorded": false
+}
+```
+
+`notes_recorded` is `false` when no notes were given or content recording is off (`recordContent`, always off under `highSecurity`).
+
+**Errors:** with no open run and no `skill_run_id`, with a `skill` that is not the open run, with an unknown `skill_run_id`, or when the run's `AiSkillRunSummary` was already sent, the tool returns an error and records nothing. Report while the skill is still active. A report made after the run closed still counts while its summary is waiting to be sent (see `AiSkillRunSummary`). A second report for the same run replaces the first. Without `skill_run_id` the tool reports on the main agent's open run only: when that run is another skill than `skill`, it errors and records nothing, so a subagent's report cannot land on its parent's run. A subagent's own run is not reachable that way.
+
+**Data source:** `SkillRunLedger`, `SkillActivationTracker`
+
+**Requires:** a running engine that holds the skill run ledger (the `--stdio` server)
+
+To have a skill report, add this to its `SKILL.md`:
+
+```markdown
+## Report the outcome
+
+When the work above is finished, call the `nr_observe_report_skill_outcome` tool once with `skill` set to this skill's name. Set `outcome` to
+`succeeded` if every step completed and its checks passed, `partial` if some did not, or `failed` if the
+goal was not met. Add a short `reason` such as `tests_failed`, letters and underscores only, when it is not `succeeded`.
+Call it before you give your final answer.
+```
+
+Reported outcomes skew optimistic, so compare `outcome` where `outcome_source = 'reported'` with `inferred_outcome` before trusting it.
+
+Source: `src/tools/skill-outcome-tool.ts`, `src/metrics/skill-run-ledger.ts`
+
+---
+
 ### `nr_observe_mark_task_boundary`
 
 Explicitly mark the end of the current task. This is the universal task-boundary signal — call it on any platform, but it's the only boundary signal on platforms other than Claude Code, which also infers boundaries from its own `AskUserQuestion`/`TaskUpdate` tool calls.
@@ -566,7 +625,7 @@ Paginated list of past sessions with summary metrics.
 
 **Data source:** `SessionStore`
 
-**How it works:** Loads all session summary JSON files from `~/.newrelic-preflight/sessions/`, applies optional date and developer filters, returns the last N sessions ordered by start time.
+**How it works:** Loads all session summary JSON files from `~/.newrelic-preflight/sessions/`, applies optional date and developer filters, returns the last N sessions ordered by start time. With `since`, a session is listed when it had activity on or after that time, so a session resumed after `since` is listed even though it started earlier.
 
 **Requires:** `SessionStore`
 
@@ -591,7 +650,7 @@ Weekly aggregate report with per-developer breakdown.
 **How it works:**
 
 1. Resolves the target week (current ISO week if not specified or `"latest"`)
-2. Loads or generates the weekly summary by aggregating all sessions in that week
+2. Loads or generates the weekly summary by aggregating every session active in that week (local Monday 00:00 to the next Monday), counting only the part of each session inside the week: cost from its per-day cost, tool calls from its timeline, and other counts, anti-patterns and efficiency scaled by its share of cost
 3. Groups metrics by developer
 4. Computes: average efficiency, total cost, test pass rates, tool call counts, anti-pattern counts
 
@@ -632,10 +691,12 @@ Metric trends over time, aggregated by ISO week.
 
 | Metric         | Aggregation                                           |
 | -------------- | ----------------------------------------------------- |
-| `efficiency`   | Mean of `efficiencyScore` across sessions in the week |
-| `cost`         | Sum of `estimatedCostUsd` across sessions in the week |
+| `efficiency`   | Mean of `efficiencyScore`, weighted by in-week share  |
+| `cost`         | Sum of each session's cost inside the week            |
 | `task_success` | Mean of `taskSuccessRate` across sessions in the week |
 | `tool_calls`   | Mean of `toolCallCount` across sessions in the week   |
+
+A resumed session counts in every week it touched, with its share of that week. With `since`, the first week counts only from `since` on.
 
 **Requires:** `TrendAnalyzer`
 
@@ -765,7 +826,7 @@ Cost attribution by outcome type with waste ratio and ROI estimate.
 }
 ```
 
-**Data source:** `CostPerOutcomeAnalyzer`, `TaskDetector`
+**Data source:** `CostPerOutcomeAnalyzer`, `TaskDetector`, and persisted sessions when a `SessionStore` is available. With `since`, each session active since then counts with only its cost after `since`, and as that share of one outcome, so `count` can be fractional.
 
 **Outcome classification (priority order — first match wins):**
 
@@ -904,6 +965,63 @@ Narrative coaching report comparing this week's personal AI coding metrics again
 **Requires:** `WeeklySummaryGenerator` and a configured `developer` identity (registered conditionally — the tool is omitted when either is missing).
 
 Source: `src/tools/cross-session-tools.ts`, `src/metrics/personal-coach.ts`
+
+---
+
+### `nr_observe_get_agent_team_cost`
+
+What each Claude Code agent team run cost. In split-pane mode (`--teammate-mode tmux`) every teammate is its own session; this tool adds the teammate sessions that share a team to the lead session that started them.
+
+**Parameters:**
+
+| Parameter | Type   | Default | Description                                               |
+| --------- | ------ | ------- | --------------------------------------------------------- |
+| `since`   | string | —       | ISO date to filter sessions from (e.g., `"2026-04-01"`)   |
+| `limit`   | number | 20      | Maximum teams to return, highest cost first (maximum 500) |
+
+**Returns:**
+
+```json
+{
+  "teams": [
+    {
+      "team_name": "session-1a2b3c4d",
+      "lead_session_id": "1a2b3c4d-0000-4000-8000-000000000000",
+      "teammate_count": 2,
+      "total_cost_usd": 3.4,
+      "unpriced_sessions": 0,
+      "total_tool_calls": 210,
+      "members": [
+        {
+          "session_id": "1a2b3c4d-0000-4000-8000-000000000000",
+          "role": "lead",
+          "teammate_name": null,
+          "estimated_cost_usd": 1.2,
+          "tool_calls": 60,
+          "duration_ms": 900000
+        },
+        {
+          "session_id": "9f8e7d6c-0000-4000-8000-000000000000",
+          "role": "teammate",
+          "teammate_name": "researcher",
+          "estimated_cost_usd": 1.1,
+          "tool_calls": 70,
+          "duration_ms": 800000
+        }
+      ]
+    }
+  ],
+  "count": 1
+}
+```
+
+**Data source:** `SessionStore`
+
+**How it works:** Teammate sessions record a `teamName` of `session-<first 8 characters of the lead's session id>`. Sessions are grouped by that name and the lead is the session whose id starts with the same 8 characters. Only teams with at least one teammate session appear. `lead_session_id` is `null` and the lead's cost is missing from the total when the lead session falls outside the `since` window or was never recorded. A session with no price reports `estimated_cost_usd: null`; `total_cost_usd` sums the priced members only, and `unpriced_sessions` counts the rest, so a total of 0 with unpriced sessions means unknown, not free. A `limit` that is not a number falls back to 20. In-process teammates share the lead's session, so their cost is already in the lead's figure.
+
+**Requires:** `SessionStore`
+
+Source: `src/tools/cross-session-tools.ts`, `src/metrics/agent-team-cost.ts`
 
 ---
 

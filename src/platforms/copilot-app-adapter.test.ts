@@ -118,6 +118,10 @@ describe('CopilotAppAdapter', () => {
       expect(adapter.mapToolName(platformToolName)).toBe(expected);
     });
 
+    it('maps the skill tool to Skill, sharing the CLI vocabulary', () => {
+      expect(adapter.mapToolName('skill')).toBe('Skill');
+    });
+
     it('returns "Unknown" for the app-level operations rename_session and rename_branch', () => {
       expect(adapter.mapToolName('rename_session')).toBe('Unknown');
       expect(adapter.mapToolName('rename_branch')).toBe('Unknown');

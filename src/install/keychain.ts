@@ -28,6 +28,11 @@ export function keychainAccount(): string {
   return userInfo().username;
 }
 
+/** The Keychain account for a tier's key, kept apart from the user's own so neither replaces the other. */
+function tierKeychainAccount(tierName?: string): string {
+  return tierName === undefined ? keychainAccount() : `${keychainAccount()}:tier:${tierName}`;
+}
+
 /** The argv for the `*Command` config field that reads the secret back. */
 export function keychainReadCommand(field: KeychainField, account = keychainAccount()): string[] {
   return [SECURITY_BIN, 'find-generic-password', '-s', SERVICES[field], '-a', account, '-w'];
@@ -60,15 +65,17 @@ const DEFAULT_DEPS: KeychainDeps = {
 
 /**
  * Stores `secret` in the login Keychain and reads it back through the same
- * argv the config will use, so the returned command is known to work.
+ * argv the config will use, so the returned command is known to work. A
+ * `tierName` stores it under that tier's own account instead of the user's.
  * Throws without the secret in the message.
  */
 export function storeInKeychain(
   field: KeychainField,
   secret: string,
   deps: KeychainDeps = DEFAULT_DEPS,
+  tierName?: string,
 ): string[] {
-  const account = keychainAccount();
+  const account = tierKeychainAccount(tierName);
   const argv = keychainReadCommand(field, account);
   deps.add(SERVICES[field], account, secret);
   if (deps.read(field, argv) !== secret) {
