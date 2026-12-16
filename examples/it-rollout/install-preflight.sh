@@ -13,13 +13,23 @@
 #   5. proves the helper works as that user, reads back that the MCP server is
 #      registered at user scope, then validates the config
 #
-# By default the IT tier is placed first (--tier-position first), which makes it the
-# primary tier. The primary tier alone receives the audit log entries (tool names, file
-# paths, commands), so the IT account sees that detail for every developer. Pass
-# --tier-position last to keep a developer's own account primary.
+# By default the IT tier is placed last (--tier-position last), so a developer's own
+# account stays the primary tier. The primary tier alone receives the audit log entries
+# (tool names, file paths, commands), whatever its event types say. The IT tier lists only
+# the safe-shared event types in it-tier.json, which carry no paths or commands, and sets
+# "logs": false, which stops the audit log reaching it even when it is the primary tier.
+# That setting needs Preflight 1.82.0, the minimum version here.
 #
-# Re-running with the same arguments changes nothing. Re-running with a newer
-# --version upgrades the package and keeps the config.
+# If it-tier.json does not set "logs": false, a machine with no New Relic account of its
+# own cannot take the IT tier at "last", because the IT tier would be its primary tier and
+# would receive that audit log. For such a machine a new install is refused (FAIL, nothing
+# changed). A machine that already has the IT tier is still updated, with a WARN that the
+# audit log keeps flowing to the IT account. --tier-position first accepts that on purpose.
+#
+# Re-running with the same arguments changes nothing. If the IT tier is already in a
+# user's config but differs from it-tier.json (event types, position), the script backs the
+# config up and updates that tier in place. Re-running with a newer --version upgrades the
+# package and keeps the rest of the config.
 #
 # Files it needs next to it: it-tier.json, nr-preflight-key.
 # Use --check first: it reports every problem at once and changes nothing.
@@ -52,7 +62,7 @@ readonly HELPER_SOURCE="$SCRIPT_DIR/nr-preflight-key"
 
 VERSION=""
 REQUESTED_VERSION=""
-readonly MIN_VERSION="1.81.0"
+readonly MIN_VERSION="1.82.0"
 ACCOUNT_ID=""
 KEY_SOURCE=""
 TARGET_USER=""
@@ -63,7 +73,7 @@ LOG_FILE="/var/log/nr-preflight-rollout.log"
 CHECK_ONLY=0
 INSTALL_NODE=0
 NODE_PENDING=0
-TIER_POSITION="first"
+TIER_POSITION="last"
 BACKUP_PATH=""
 # Set to 1 when the install ran but the machine will not send data yet.
 INCOMPLETE=0
@@ -84,10 +94,11 @@ Required:
   --version X.Y.Z     Exact @newrelic/preflight version to install (no ranges), or the
                       word "latest". "latest" is looked up once at the start of the run and
                       then treated as that exact version, so the log shows what it meant.
-                      Minimum 1.81.0, the first release where `preflight install` registers the
-                      MCP server at user scope as well as `--tier-file` and the per-tier
-                      collectorHost. A lower version is refused before
-                      anything is installed.
+                      Minimum 1.82.0, the first release with the per-tier "logs": false
+                      setting that it-tier.json uses, on top of what 1.81.0 added
+                      (`preflight install` registers the MCP server at user scope,
+                      `--tier-file`, the per-tier collectorHost). A lower version is
+                      refused before anything is installed.
   --account-id N      The IT New Relic account ID (1 to 12 digits).
   --key-file PATH     File holding the IT ingest license key (one line). It is copied to
                       the key directory. Never a user API key (NRAK-...).
@@ -101,10 +112,14 @@ Options:
   --registry URL      npm registry for the version check and the install, when the
                       machine must use a mirror.
   --log FILE          Log file. Default: /var/log/nr-preflight-rollout.log
-  --tier-position P   "first" (default) makes the IT tier primary, so the IT account also
-                      receives the audit log (tool names, file paths, commands).
-                      "last" keeps a developer's own account primary. A machine with no key
-                      of its own ends up with the IT tier as primary either way.
+  --tier-position P   "last" (default) keeps a developer's own account primary, so the audit
+                      log (tool names, file paths, commands) goes to their account and not
+                      to the IT account. If it-tier.json does not set "logs": false, a
+                      machine with no key of its own is refused at "last" for a new
+                      install, and an existing IT tier there is updated with a WARN.
+                      "first" makes the IT tier primary. While it-tier.json sets "logs":
+                      false, no account then receives the audit log, including the
+                      developer's own, which is second.
   --install-node      macOS only, needs root. When Node.js 22 or later is not installed,
                       install the pinned official release (see NODE_VERSION in this
                       script) from nodejs.org before the Preflight install. The download
@@ -380,14 +395,14 @@ check_registry_version() {
       VERSION="$found"
       log "OK    'latest' is $PACKAGE@$VERSION on the npm registry"
       version_at_least "$VERSION" "$MIN_VERSION" ||
-        problem "'latest' is $VERSION, which is older than the minimum $MIN_VERSION (the first release that registers the MCP server at user scope during install)."
+        problem "'latest' is $VERSION, which is older than the minimum $MIN_VERSION (the first release with the per-tier \"logs\": false setting that it-tier.json uses)."
       return 0
     fi
     problem "Could not look up $PACKAGE@latest on the npm registry (or the registry is unreachable). If this machine needs a mirror, pass --registry URL."
     return 0
   fi
   if ! version_at_least "$VERSION" "$MIN_VERSION"; then
-    problem "--version $VERSION is older than the minimum $MIN_VERSION (the first release that registers the MCP server at user scope during install)."
+    problem "--version $VERSION is older than the minimum $MIN_VERSION (the first release with the per-tier \"logs\": false setting that it-tier.json uses)."
     return 0
   fi
   if found="$(npm_cmd view "$PACKAGE@$VERSION" version --fetch-retries=1 --fetch-timeout=20000 2>/dev/null)" &&
@@ -410,8 +425,8 @@ check_payload_files() {
   if [ -r "$HELPER_SOURCE" ] && ! sh -n "$HELPER_SOURCE" 2>/dev/null; then
     problem "$HELPER_SOURCE has a shell syntax error."
   fi
-  if [ -n "$JQ_BIN" ] && [ -r "$TIER_TEMPLATE" ] && ! "$JQ_BIN" -e '.name and .destination.type == "nr" and (.eventTypes | length > 0)' "$TIER_TEMPLATE" >/dev/null 2>&1; then
-    problem "$TIER_TEMPLATE is not a valid nr tier (needs name, destination.type nr, and eventTypes)."
+  if [ -n "$JQ_BIN" ] && [ -r "$TIER_TEMPLATE" ] && ! "$JQ_BIN" -e '.name and .destination.type == "nr" and (.eventTypes | length > 0) and ((.logs // true) | type == "boolean")' "$TIER_TEMPLATE" >/dev/null 2>&1; then
+    problem "$TIER_TEMPLATE is not a valid nr tier (needs name, destination.type nr, eventTypes, and a true or false logs if set)."
   fi
 }
 
@@ -439,11 +454,68 @@ check_key_file() {
   fi
 }
 
+# The IT tier as it should sit in a config: this machine's account and helper path filled
+# in, and a collectorHost written beside "destination" moved inside it, as the merge does.
+desired_tier() {
+  # shellcheck disable=SC2016  # $acct and $helper are jq variables
+  "$JQ_BIN" --arg acct "$ACCOUNT_ID" --arg helper "$LIBEXEC_DIR/nr-preflight-key" '
+    .destination.accountId = $acct
+    | .destination.licenseKeyCommand = [$helper]
+    | if ((.collectorHost // "") != "") and .destination.type == "nr"
+      then .destination.collectorHost = (.destination.collectorHost // .collectorHost)
+      else . end
+    | del(.collectorHost)' "$TIER_TEMPLATE"
+}
+
+# Prints "absent" when the config has no IT tier, "current" when it matches desired_tier
+# and sits where --tier-position puts it, and "stale" when it is there but differs.
+tier_state() {
+  local cfg="$USER_HOME/.newrelic-preflight/config.json" want
+  [ -e "$cfg" ] || { printf 'absent'; return; }
+  want="$(desired_tier)"
+  # shellcheck disable=SC2016  # $want and $pos are jq variables
+  "$JQ_BIN" -r --argjson want "$want" --arg pos "$TIER_POSITION" '
+    ($want.name) as $n
+    | (.tiers // []) as $t
+    | ($t | map(.name) | index($n)) as $i
+    | if $i == null then "absent"
+      else
+        ([$t | to_entries[] | select(.key != $i) | .value.destination.type] | any(. == "nr")) as $other
+        | if $t[$i] != $want then "stale"
+          elif $pos == "first" and $i != 0 then "stale"
+          elif $pos == "last" and $other and $i != (($t | length) - 1) then "stale"
+          else "current" end
+      end' "$cfg" 2>/dev/null || printf 'absent'
+}
+
+# True when the IT tier sets "logs": false, so it never receives the audit log even as the
+# primary tier. Needs Preflight 1.82.0 or later (MIN_VERSION).
+tier_logs_off() {
+  desired_tier | "$JQ_BIN" -e '.logs == false' >/dev/null 2>&1
+}
+
+# True when the config has a New Relic account other than the IT tier, so that account
+# can stay primary: a non-IT nr tier, or with no tiers array a top-level key.
+has_own_account() {
+  local cfg="$USER_HOME/.newrelic-preflight/config.json" name
+  [ -e "$cfg" ] || return 1
+  name="$(desired_tier | "$JQ_BIN" -r '.name')"
+  # shellcheck disable=SC2016  # $n is a jq variable
+  "$JQ_BIN" -e --arg n "$name" '
+    if (.tiers | type) == "array"
+    then any(.tiers[]; .name != $n and .destination.type == "nr")
+    else ((.licenseKey // "") != "") or ((.licenseKeyCommand | type) == "array")
+    end' "$cfg" >/dev/null 2>&1
+}
+
 check_existing_config() {
   [ -n "$USER_HOME" ] || return 0
   local cfg="$USER_HOME/.newrelic-preflight/config.json"
   if [ ! -e "$cfg" ]; then
     log "OK    no existing config (a fresh one will be created)"
+    if [ "$TIER_POSITION" = "last" ] && ! tier_logs_off; then
+      problem "$TARGET_USER has no New Relic account of their own, so the IT tier would be their primary tier and receive the audit log (tool names, file paths, commands). Nothing was changed. Set \"logs\": false in it-tier.json, give them their own key first, or pass --tier-position first to accept that on purpose."
+    fi
     return
   fi
   if [ ! -r "$cfg" ]; then
@@ -452,6 +524,24 @@ check_existing_config() {
     problem "The existing config $cfg is not valid JSON. Fix or remove it, then re-run."
   else
     log "OK    existing config is valid JSON (it will be backed up, then merged, not replaced)"
+    local state own=0
+    state="$(tier_state)"
+    has_own_account && own=1
+    case "$state" in
+      absent)
+        if [ "$own" -eq 0 ] && [ "$TIER_POSITION" = "last" ] && ! tier_logs_off; then
+          problem "$TARGET_USER has no New Relic account of their own, so the IT tier would be their primary tier and receive the audit log (tool names, file paths, commands). Nothing was changed. Set \"logs\": false in it-tier.json, give them their own key first, or pass --tier-position first to accept that on purpose."
+        fi ;;
+      stale) log "NOTE  the config has the IT tier, but it differs from it-tier.json or sits in the wrong place. It will be updated in place after a backup." ;;
+      current) log "OK    the config already has the IT tier as it should be" ;;
+    esac
+    if [ "$own" -eq 0 ]; then
+      if tier_logs_off; then
+        log "NOTE  $TARGET_USER has no New Relic account besides the IT tier, so it is their primary tier. It sets \"logs\": false, so it does not receive the audit log (tool names, file paths, commands)."
+      elif [ "$state" != "absent" ]; then
+        warn "$TARGET_USER has no New Relic account besides the IT tier, so the IT tier stays their primary tier and still receives the audit log (tool names, file paths, commands) whatever its event types say. Set \"logs\": false in it-tier.json to stop that."
+      fi
+    fi
     local host want
     host="$("$JQ_BIN" -r '.collectorHost // empty' "$cfg" 2>/dev/null || true)"
     want="$("$JQ_BIN" -r '.destination.collectorHost // .collectorHost // empty' "$TIER_TEMPLATE" 2>/dev/null || true)"
@@ -473,7 +563,7 @@ print_plan() {
   fi
   log "PLAN  install $PACKAGE@$VERSION globally${REGISTRY:+ from $REGISTRY}"
   log "PLAN  install helper to $LIBEXEC_DIR/nr-preflight-key and the key to $KEY_DIR/it-license-key"
-  log "PLAN  back up, run 'preflight install --tier-file' for '$TARGET_USER' to add the nr-it tier for account $ACCOUNT_ID"
+  log "PLAN  back up, update the nr-it tier in place if the config already has a different one, then run 'preflight install --tier-file' for '$TARGET_USER' to add it (position: $TIER_POSITION) for account $ACCOUNT_ID"
   log "PLAN  'preflight install' registers the MCP server at user scope, which needs the Claude Code CLI installed for '$TARGET_USER' (this script does not look for it). The script reads the registration back afterwards and exits 3 if it is missing"
   log "PLAN  verify the helper as '$TARGET_USER', then run 'preflight validate' and 'preflight doctor'"
 }
@@ -593,13 +683,11 @@ deploy_helper_and_key() {
 backup_config() {
   local cfg="$USER_HOME/.newrelic-preflight/config.json"
   [ -e "$cfg" ] || return 0
-  # A tier of that name is left as it is by the merge, so a rerun (for example a
-  # scheduled one) has nothing to protect and would only pile up backups.
-  local tier_name
-  tier_name="$("$JQ_BIN" -r '.name' "$TIER_TEMPLATE" 2>/dev/null || true)"
-  # shellcheck disable=SC2016  # $n is a jq variable
-  if [ -n "$tier_name" ] && "$JQ_BIN" -e --arg n "$tier_name" '(.tiers // []) | map(.name) | index($n) != null' "$cfg" >/dev/null 2>&1; then
-    log "OK    the config already has the '$tier_name' tier, so no backup is needed"
+  # A tier that is already as it should be is left alone, so a rerun (for example a
+  # scheduled one) has nothing to protect and would only pile up backups. A tier that
+  # differs is about to be updated in place, so that case is backed up.
+  if [ "$(tier_state)" = "current" ]; then
+    log "OK    the config already has the IT tier as it should be, so no backup is needed"
     return 0
   fi
   # The folder belongs to the user, so make the backup as that user: root following a
@@ -614,12 +702,43 @@ backup_config() {
   log "OK    backed up the existing config to $backup"
 }
 
+# The merge leaves a tier that already exists as it is, so an IT tier written by an earlier
+# run (event types "*", first position) would never change. This rewrites just that one
+# tier in the user's config: the body comes from it-tier.json, and the position follows
+# --tier-position. Where the IT tier is the user's only New Relic tier it stays where it is.
+# The file is written as the user, mode 600, and replaced in one step.
+update_existing_tier() {
+  local cfg="$USER_HOME/.newrelic-preflight/config.json"
+  [ "$(tier_state)" = "stale" ] || return 0
+  local want new tmp
+  want="$(desired_tier)"
+  # shellcheck disable=SC2016  # $want and $pos are jq variables
+  new="$("$JQ_BIN" --argjson want "$want" --arg pos "$TIER_POSITION" '
+    ($want.name) as $n
+    | .tiers as $t
+    | ($t | map(select(.name != $n))) as $others
+    | .tiers = (
+        if $pos == "first" then [$want] + $others
+        elif ($others | any(.destination.type == "nr")) then $others + [$want]
+        else $t | map(if .name == $n then $want else . end)
+        end)' "$cfg")" || die "Could not build the updated config. ${BACKUP_PATH:+The backup is at $BACKUP_PATH.}"
+  tmp="$(as_user mktemp "$cfg.new.XXXXXX")" || die "Could not create a temporary file next to $cfg."
+  if ! printf '%s\n' "$new" | as_user tee "$tmp" >/dev/null; then
+    as_user rm -f "$tmp" || true
+    die "Could not write the updated config. ${BACKUP_PATH:+The backup is at $BACKUP_PATH.}"
+  fi
+  as_user chmod 600 "$tmp" || die "Could not set mode 600 on $tmp."
+  as_user mv "$tmp" "$cfg" || die "Could not replace $cfg. ${BACKUP_PATH:+The backup is at $BACKUP_PATH.}"
+  [ "$(tier_state)" = "current" ] || die "The IT tier in $cfg is still not as it should be after the update. ${BACKUP_PATH:+The backup is at $BACKUP_PATH.}"
+  log "OK    updated the IT tier in $cfg to match it-tier.json (position: $TIER_POSITION)"
+}
+
 # Writes the IT tier file and hands it to `preflight install --tier-file`, which does
 # the merge: the user's own key stays as the "default" tier, the IT tier goes where
 # --tier-position says, local or unset mode becomes both, and the tier keeps its own
-# collectorHost without touching the user's. Running it again changes nothing.
+# collectorHost without touching the user's. A tier that is already in the config is left
+# as it is here, which is why update_existing_tier runs first.
 run_preflight_install() {
-  local helper="$LIBEXEC_DIR/nr-preflight-key"
   local tier_dir tier_file tier_name status=0
   log "STEP  running 'preflight install --tier-file' for $TARGET_USER"
 
@@ -628,9 +747,7 @@ run_preflight_install() {
   tier_dir="$(mktemp -d "${TMPDIR:-/tmp}/nr-it-tier.XXXXXX")"
   chmod 755 "$tier_dir"
   tier_file="$tier_dir/tier.json"
-  # shellcheck disable=SC2016  # $acct and $helper are jq variables
-  "$JQ_BIN" --arg acct "$ACCOUNT_ID" --arg helper "$helper" \
-    '.destination.accountId = $acct | .destination.licenseKeyCommand = [$helper]' "$TIER_TEMPLATE" >"$tier_file"
+  desired_tier >"$tier_file"
   chmod 644 "$tier_file"
   tier_name="$("$JQ_BIN" -r '.name' "$tier_file")"
 
@@ -782,6 +899,7 @@ main() {
   install_package
   deploy_helper_and_key
   backup_config
+  update_existing_tier
   run_preflight_install
   verify_wiring
   verify
