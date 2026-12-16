@@ -1081,7 +1081,7 @@ describe('runDiagnostics', () => {
     function probedUrls(): string[] {
       return mockFetch.mock.calls
         .map(([url]) => String(url))
-        .filter((url) => !url.startsWith('https://registry.npmjs.org'));
+        .filter((url) => new URL(url).hostname !== 'registry.npmjs.org');
     }
 
     beforeEach(() => {
