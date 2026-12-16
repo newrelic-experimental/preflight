@@ -117,8 +117,9 @@ Options:
                       to the IT account. If it-tier.json does not set "logs": false, a
                       machine with no key of its own is refused at "last" for a new
                       install, and an existing IT tier there is updated with a WARN.
-                      "first" makes the IT tier primary, so the IT account also receives
-                      that audit log.
+                      "first" makes the IT tier primary. While it-tier.json sets "logs":
+                      false, no account then receives the audit log, including the
+                      developer's own, which is second.
   --install-node      macOS only, needs root. When Node.js 22 or later is not installed,
                       install the pinned official release (see NODE_VERSION in this
                       script) from nodejs.org before the Preflight install. The download
@@ -424,8 +425,8 @@ check_payload_files() {
   if [ -r "$HELPER_SOURCE" ] && ! sh -n "$HELPER_SOURCE" 2>/dev/null; then
     problem "$HELPER_SOURCE has a shell syntax error."
   fi
-  if [ -n "$JQ_BIN" ] && [ -r "$TIER_TEMPLATE" ] && ! "$JQ_BIN" -e '.name and .destination.type == "nr" and (.eventTypes | length > 0)' "$TIER_TEMPLATE" >/dev/null 2>&1; then
-    problem "$TIER_TEMPLATE is not a valid nr tier (needs name, destination.type nr, and eventTypes)."
+  if [ -n "$JQ_BIN" ] && [ -r "$TIER_TEMPLATE" ] && ! "$JQ_BIN" -e '.name and .destination.type == "nr" and (.eventTypes | length > 0) and ((.logs // true) | type == "boolean")' "$TIER_TEMPLATE" >/dev/null 2>&1; then
+    problem "$TIER_TEMPLATE is not a valid nr tier (needs name, destination.type nr, eventTypes, and a true or false logs if set)."
   fi
 }
 

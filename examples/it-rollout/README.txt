@@ -40,8 +40,9 @@ is never printed or logged.
   --tier-position first|last
                  where the IT tier goes. Default last: a developer's own account stays primary, so
                  the audit log (tool names, file paths, commands) goes to their account and not to
-                 the IT account. first makes nr-it the primary tier, so the IT account also
-                 receives that audit log for every developer.
+                 the IT account. first makes nr-it the primary tier. While it-tier.json sets
+                 "logs": false, no account then receives the audit log, including the developer's
+                 own, which is second.
                  A machine with no New Relic account of its own has nr-it as its primary tier even
                  at last. it-tier.json sets "logs": false, so nr-it does not receive the audit log
                  there, and the script installs it with a NOTE. If you remove "logs": false from
@@ -183,14 +184,17 @@ AiBudgetWarning and AiObservabilityHealth. They carry counts, durations and cost
 file paths or commands. The personal-only types (AiToolCall, AiMcpToolCall, AiWorkflowRun,
 AiAntiPattern, AiAuditEvent, AiSkillRunNote) are left out, so the IT dashboards that read them
 (security audit, file lists, command log) stay empty. A dashboard built on the aggregated
-gauges still works, because metrics is true. The gauges carry developer and session_id.
+gauges still works, because metrics is true. The gauges carry developer, session_id, repo_url, project_id and a tool
+attribute with tool names (ai.tool.call_count and similar, and MCP tool and server names in
+ai.mcp.tool_popularity), but no file paths or commands.
 
 The primary tier alone receives the audit log entries (tool names, file paths, commands),
 whatever eventTypes lists. "logs": false in it-tier.json (Preflight 1.82.0 and later) stops
-that log reaching nr-it, so it is safe on a machine where nr-it is the only New Relic tier,
+that log reaching nr-it, so no file paths or commands reach it even where nr-it is the only New Relic tier,
 and the script accepts a new install there at the default position. nr-it still goes last by
 default so a developer's own account stays primary. "logs": false does not cover OTLP export,
-which is off unless a user turns it on, and the gauges still carry developer and session_id.
+which is off unless a user turns it on, and the gauges still carry developer, session_id,
+repo_url, project_id and tool names.
 Data sent before this setting was in place stays in the IT account until someone deletes it.
 
 collectorHost sits inside destination in it-tier.json and is set to "us". It is a per-tier
