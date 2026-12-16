@@ -1975,6 +1975,97 @@ describe('breadcrumbs filed by writer', () => {
     },
   );
 
+  describe('a hook with no engine stamp', () => {
+    const writersOf = (platformName: string) =>
+      sessionBreadcrumbWriters(
+        createDefaultRegistry()
+          .getRegistered()
+          .find((a) => a.platformName === platformName)!,
+      );
+    const stampWarnings = () =>
+      stderrSpy.mock.calls.filter((call: unknown[]) => String(call[0]).includes('no engine stamp'))
+        .length;
+
+    /** Runs the resolver for `ms`, then reports what it adopted and how often it flagged a missing stamp. */
+    async function resolveFor(writers: readonly string[], ms: number, during?: () => void) {
+      const abort = new AbortController();
+      const onUnstampedHook = jest.fn();
+      let adopted: string | null = null;
+      const pending = resolveSessionId({
+        writers,
+        claudeJobDir: null,
+        ppid: 424242,
+        ancestorPids: [424242, 424243, 424244],
+        cwd: '/projects/shared',
+        storagePath: tmpDir,
+        signal: abort.signal,
+        onUnstampedHook,
+      }).then(
+        (sid) => (adopted = sid),
+        () => undefined,
+      );
+      if (during) setTimeout(during, ms / 2);
+      await new Promise((r) => setTimeout(r, ms));
+      abort.abort();
+      await pending;
+      return { adopted, flagged: onUnstampedHook.mock.calls.length, warnings: stampWarnings() };
+    }
+
+    it.each(STAMPED_HOOK_ENGINES)(
+      "flags it once, and never adopts its session, when it is a %s server's parent's",
+      async (platformName) => {
+        writeCrumb('unattributed', 'ppid', '424242', 'sess-unstamped');
+        expect(await resolveFor(writersOf(platformName), 900)).toEqual({
+          adopted: null,
+          flagged: 1,
+          warnings: 1,
+        });
+      },
+    );
+
+    it("flags it when it is a server's grandparent's", async () => {
+      writeCrumb('unattributed', 'ppid', '424244', 'sess-unstamped');
+      expect(await resolveFor(['codex'], 400)).toMatchObject({ adopted: null, flagged: 1 });
+    });
+
+    it('stays silent for a cwd match, an unrelated pid or a breadcrumb older than the server', async () => {
+      writeCrumb('unattributed', 'cwd', '-projects-shared', 'sess-same-project');
+      writeCrumb('unattributed', 'ppid', '515151', 'sess-other-engine');
+      const old = new Date(Date.now() - process.uptime() * 1000 - 60_000);
+      utimesSync(writeCrumb('unattributed', 'ppid', '424243', 'sess-old'), old, old);
+      expect(await resolveFor(['codex'], 400)).toEqual({ adopted: null, flagged: 0, warnings: 0 });
+    });
+
+    it("stays silent when the engine's own writer has the session", async () => {
+      writeCrumb('unattributed', 'ppid', '424243', 'sess-unstamped');
+      writeCrumb('codex', 'ppid', '424244', 'sess-codex');
+      expect(await resolveFor(['codex'], 400)).toEqual({
+        adopted: 'sess-codex',
+        flagged: 0,
+        warnings: 0,
+      });
+    });
+
+    it('adopts a stamped breadcrumb that arrives after the flag', async () => {
+      writeCrumb('unattributed', 'ppid', '424242', 'sess-unstamped');
+      const result = await resolveFor(['codex'], 1200, () =>
+        writeCrumb('codex', 'ppid', '424242', 'sess-codex'),
+      );
+      expect(result).toEqual({ adopted: 'sess-codex', flagged: 1, warnings: 1 });
+    });
+
+    it.each(['claude-code', 'kiro', 'copilot', 'generic-mcp', 'cursor', 'amazon-q'])(
+      'stays silent for a %s server, whose hooks need no stamp or which reads them',
+      async (platformName) => {
+        writeCrumb('unattributed', 'ppid', '424242', 'sess-unstamped');
+        expect(await resolveFor(writersOf(platformName), 400)).toMatchObject({
+          flagged: 0,
+          warnings: 0,
+        });
+      },
+    );
+  });
+
   it.each(['generic-mcp', 'cursor'])(
     'hands a %s engine no breadcrumb, even those of hooks that stamp no engine',
     (platformName) => {

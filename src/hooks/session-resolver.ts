@@ -123,6 +123,22 @@ export interface SessionResolverOptions {
     sessionId: string;
     depth?: number;
   }) => void;
+  /** Called once when a hook with no engine stamp is what left this session unresolved. */
+  readonly onUnstampedHook?: () => void;
+}
+
+/**
+ * Whether a missed resolution can be blamed on an unstamped hook. Only an
+ * engine that reads its own writers and never the `unattributed` pool loses
+ * its session to a missing stamp. Claude Code's collector knows its hooks
+ * from Claude Code's env, so they need no stamp.
+ */
+function needsHookStamp(writers: readonly string[]): boolean {
+  return (
+    writers.length > 0 &&
+    !writers.includes(UNATTRIBUTED_BREADCRUMB_WRITER) &&
+    !writers.includes(CLAUDE_CODE_PLATFORM_NAME)
+  );
 }
 
 /**
@@ -516,7 +532,9 @@ export async function resolveSessionId(
   }
 
   const startTime = Date.now();
+  const processStartMs = startTime - process.uptime() * 1000;
   let warnedAt60s = false;
+  let warnedUnstamped = false;
   let attempt = 0;
   // Computed at most once, lazily, and only after a direct-ppid miss — on
   // non-Linux that walk costs a subprocess, and the overwhelmingly common
@@ -591,6 +609,20 @@ export async function resolveSessionId(
         if (options.signal) options.signal.removeEventListener('abort', onAbort);
         resolvePromise(sidFromCwd);
         return;
+      }
+      // Diagnosis only: an unstamped hook of one of our own ancestors is never adopted.
+      if (!warnedUnstamped && needsHookStamp(options.writers)) {
+        const pool = breadcrumbRoot(storagePath, UNATTRIBUTED_BREADCRUMB_WRITER);
+        if (
+          resolveFromBreadcrumb(pool, ppid, processStartMs) ??
+          resolveFromAncestorBreadcrumb(pool, ancestorPids, processStartMs)
+        ) {
+          warnedUnstamped = true;
+          logger.warn(
+            "This engine's hook command has no engine stamp (MCP_CLIENT), so its session breadcrumb is not read and session_id stays unresolved. Re-run the engine's hook setup in docs/ADAPTERS.md.",
+          );
+          options.onUnstampedHook?.();
+        }
       }
       const elapsed = Date.now() - startTime;
       if (!warnedAt60s && elapsed >= WARN_AFTER_MS && !options.suppressWarn) {
