@@ -395,7 +395,8 @@ export function handleGetAgentTeamCost(
     ({ session, share }) => ({
       ...session,
       estimatedCostUsd: session.estimatedCostUsd === null ? null : share.costUsd,
-      toolCallCount: share.toolCalls,
+      // A share is an estimate, and can be a fraction, when the timeline misses calls.
+      toolCallCount: Math.round(share.toolCalls),
     }),
   );
   const teams = summarizeAgentTeams(sessions);

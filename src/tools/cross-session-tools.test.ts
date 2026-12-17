@@ -1771,6 +1771,26 @@ describe('windowed tools count a session resumed inside the window', () => {
     expect(whole).toMatchObject({ teammate_count: 2, total_cost_usd: 10, total_tool_calls: 11 });
   });
 
+  it('handleGetAgentTeamCost reports whole calls for a session whose timeline misses some', () => {
+    saveAsWriter(
+      store,
+      makeSummary({
+        sessionId: 'long',
+        teamName: 'session-9f8e7d6c',
+        teammateName: 'coder',
+        startTime: old,
+        endTime: recent,
+        estimatedCostUsd: 3,
+        costByDayUsd: { [localDateKey(old)]: 2, [localDateKey(recent)]: 1 },
+        toolCallCount: 10,
+        timeline: calls(old, recent),
+      }),
+    );
+    const { teams } = parse(handleGetAgentTeamCost(store, { since }));
+    const team = teams.find((t: { team_name: string }) => t.team_name === 'session-9f8e7d6c');
+    expect(team).toMatchObject({ total_tool_calls: 3, members: [{ tool_calls: 3 }] });
+  });
+
   it('handleGetPlatformComparison averages in-window cost and calls, and whole scores', () => {
     const metric = (m: string) =>
       parse(handleGetPlatformComparison(store, { metric: m, weeks: 1 })).platforms['claude-code'];
