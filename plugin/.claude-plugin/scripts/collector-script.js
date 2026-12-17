@@ -2204,8 +2204,12 @@ function extractInputMeta(toolName, input) {
 }
 var PR_URL_RE = /https?:\/\/([^\s"'/]+)\/([^\s"'/]+)\/([^\s"'/]+)\/pull\/(\d{1,9})\b/g;
 var GH_PR_CREATE_RE = /(?:^|[\s;&|(])gh\s+pr\s+create\b/;
-function findCreatedPr(output) {
+function findCreatedPr(output, readCopilotText = false) {
   const texts = [];
+  if (readCopilotText && !Array.isArray(output)) {
+    const text = output.text_result_for_llm ?? output.textResultForLlm;
+    if (typeof text === "string") texts.push(text);
+  }
   const blocks = Array.isArray(output) ? output : output.content;
   if (!Array.isArray(output) && typeof output.stdout === "string") texts.push(output.stdout);
   if (Array.isArray(blocks)) {
@@ -2256,7 +2260,7 @@ function extractOutputMeta(toolName, output, input) {
   if (mcpPrToolAction(toolName) === "create") {
     return findCreatedPr(output);
   }
-  if (toolName === "Bash") {
+  if (toolName === "Bash" || toolName === "bash") {
     const meta = {};
     if (typeof obj.exitCode === "number") {
       meta.exitCode = obj.exitCode;
@@ -2266,7 +2270,7 @@ function extractOutputMeta(toolName, output, input) {
     }
     const command = input !== null && typeof input === "object" ? input.command : void 0;
     if (typeof command === "string" && GH_PR_CREATE_RE.test(command)) {
-      Object.assign(meta, findCreatedPr(obj));
+      Object.assign(meta, findCreatedPr(obj, copilotShellExitCode(toolName, obj) === 0));
     }
     if (Object.keys(meta).length > 0) return meta;
   }

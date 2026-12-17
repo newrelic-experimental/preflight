@@ -910,8 +910,13 @@ const GH_PR_CREATE_RE = /(?:^|[\s;&|(])gh\s+pr\s+create\b/;
  *  never kept. */
 function findCreatedPr(
   output: Record<string, unknown> | unknown[],
+  readCopilotText = false,
 ): { createdPrNumber: string; createdPrRepo?: string } | undefined {
   const texts: string[] = [];
+  if (readCopilotText && !Array.isArray(output)) {
+    const text = output.text_result_for_llm ?? output.textResultForLlm;
+    if (typeof text === 'string') texts.push(text);
+  }
   const blocks = Array.isArray(output) ? output : output.content;
   if (!Array.isArray(output) && typeof output.stdout === 'string') texts.push(output.stdout);
   if (Array.isArray(blocks)) {
@@ -994,7 +999,7 @@ function extractOutputMeta(
     return findCreatedPr(output as Record<string, unknown> | unknown[]);
   }
 
-  if (toolName === 'Bash') {
+  if (toolName === 'Bash' || toolName === 'bash') {
     const meta: Record<string, unknown> = {};
     if (typeof obj.exitCode === 'number') {
       meta.exitCode = obj.exitCode;
@@ -1007,7 +1012,10 @@ function extractOutputMeta(
         ? (input as Record<string, unknown>).command
         : undefined;
     if (typeof command === 'string' && GH_PR_CREATE_RE.test(command)) {
-      Object.assign(meta, findCreatedPr(obj));
+      // A failed `gh pr create` for a branch with an open PR prints that PR's
+      // URL too, and Copilot reports it as a successful result, so its text
+      // counts only when it states exit code 0.
+      Object.assign(meta, findCreatedPr(obj, copilotShellExitCode(toolName, obj) === 0));
     }
     if (Object.keys(meta).length > 0) return meta;
   }
