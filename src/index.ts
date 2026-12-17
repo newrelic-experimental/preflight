@@ -154,6 +154,7 @@ import {
   deserializeFullSessionSummary,
   type SerializedFullSessionSummary,
 } from './storage/session-store.js';
+import { loadSessionsActiveSince } from './storage/session-window.js';
 import type { SaveResult, WriterContribution } from './storage/session-writers.js';
 import { amendRecord, type ToolCallRecord } from './storage/types.js';
 import { WeeklySummaryGenerator } from './storage/weekly-summary.js';
@@ -1710,9 +1711,12 @@ async function main(): Promise<void> {
     // weekAgo window below). Sessions persisted before this field existed
     // have instructionPromptHash === null and are naturally excluded.
     const weekAgoForDrift = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
-    const historicalDriftSessions = sessionStore.loadAllSessions({ since: weekAgoForDrift });
+    const historicalDriftSessions = loadSessionsActiveSince(
+      sessionStore.loadAllSessions.bind(sessionStore),
+      weekAgoForDrift,
+    );
     const driftRecords: SessionOutcomeRecord[] = [];
-    for (const session of historicalDriftSessions) {
+    for (const { session } of historicalDriftSessions) {
       const record = sessionSummaryToDriftRecord(session);
       if (record) driftRecords.push(record);
     }

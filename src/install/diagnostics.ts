@@ -7,6 +7,7 @@ import { checkNodeVersion, MIN_SUPPORTED_NODE_MAJOR } from './node-version-check
 import { isNewerVersion, fetchLatestNpmVersion } from './npm-version-check.js';
 import { VERSION } from '../version.js';
 import { withClaudeSettingsEnv } from '../lib/claude-settings-env.js';
+import { localDateKey } from '../lib/date.js';
 import { getEventsApiUrl, resolveRegion } from '../core/transport/http-client.js';
 import { effectiveCollectorHost } from '../transport/tier-types.js';
 
@@ -32,6 +33,7 @@ import {
 import { isWsl, resolveWindowsHome } from './platform.js';
 import { checkMcpRegistration } from './claude-mcp-check.js';
 import { LocalStore, SessionStore } from '../storage/index.js';
+import { lastActivityMs } from '../storage/session-window.js';
 import { createDefaultRegistry } from '../platforms/index.js';
 import { resolvePricing } from '../metrics/pricing-overlay.js';
 import {
@@ -267,6 +269,7 @@ function listRunningServerCompanionModes(
 }
 
 const UNPRICED_LOOKBACK_DAYS = 7;
+const DAY_MS = 86_400_000;
 
 // Reads the process's pricing state as it stands; it never loads pricing itself,
 // because the running server calls runDiagnostics from /api/diagnostics.
@@ -276,12 +279,26 @@ function checkUnpricedModels(storagePath: string): DiagnosticCheck {
   try {
     const since = new Date();
     since.setDate(since.getDate() - UNPRICED_LOOKBACK_DAYS);
-    const sessions = new SessionStore({ storagePath }).loadAllSessions({ since });
+    const sinceKey = localDateKey(since.getTime());
+    // A resumed session keeps its start-date filename, so also read the files
+    // written since. Filename dates are UTC, so reach back a day.
+    const sessions = new SessionStore({ storagePath }).loadAllSessions({
+      since: new Date(since.getTime() - DAY_MS),
+      includeModifiedSince: since,
+    });
 
+    // Only the calls made on a day in the window count. A summary without day
+    // buckets books all its calls to its latest day.
     const callsByModel = new Map<string, number>();
     for (const session of sessions) {
-      for (const [model, usage] of Object.entries(session.unpricedByModel ?? {})) {
-        callsByModel.set(model, (callsByModel.get(model) ?? 0) + usage.calls);
+      const byDay = session.unpricedByDay ?? {
+        [localDateKey(lastActivityMs(session))]: session.unpricedByModel ?? {},
+      };
+      for (const [day, byModel] of Object.entries(byDay)) {
+        if (day < sinceKey) continue;
+        for (const [model, usage] of Object.entries(byModel)) {
+          callsByModel.set(model, (callsByModel.get(model) ?? 0) + usage.calls);
+        }
       }
     }
 

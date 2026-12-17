@@ -106,6 +106,7 @@ import * as platform from './platform.js';
 import { LocalStore, SessionStore } from '../storage/index.js';
 import { applyCustomPricing, resolvePricing } from '../metrics/pricing-overlay.js';
 import { CI_VENDOR_VARS } from '../usage-reports/resolve.js';
+import { localDateKey } from '../lib/date.js';
 
 const mockedExistSync = nodeFs.existsSync as jest.Mock;
 const mockedReadFileSync = nodeFs.readFileSync as jest.Mock;
@@ -428,9 +429,9 @@ describe('runDiagnostics', () => {
   });
 
   describe('Check: Unpriced models', () => {
-    const mockSessions = (sessions: unknown[]) =>
+    const mockSessions = (sessions: object[]) =>
       (SessionStore as unknown as jest.Mock).mockImplementation(() => ({
-        loadAllSessions: jest.fn(() => sessions),
+        loadAllSessions: jest.fn(() => sessions.map((s) => ({ startTime: Date.now(), ...s }))),
       }));
 
     it('reports ok when no recent session has unpriced models', async () => {
@@ -455,6 +456,56 @@ describe('runDiagnostics', () => {
       expect(c.detail).toContain('acme-gateway-x (3 calls)');
       expect(c.fix).toContain('aliases');
       expect(c.fix).toContain('customPricingFile');
+    });
+
+    it("counts only the calls made in the window, a resumed session's included", async () => {
+      const DAY = 86_400_000;
+      const at = (daysAgo: number) => Date.now() - daysAgo * DAY;
+      const day = (daysAgo: number) => localDateKey(at(daysAgo));
+      const usage = (calls: number) => ({ 'acme-gateway-x': { calls, tokens: 1 } });
+      const sessions = [
+        // Resumed: 5 calls 20 days ago, 2 calls 2 days ago.
+        {
+          startTime: at(20),
+          endTime: at(2),
+          unpricedByModel: usage(7),
+          unpricedByDay: { [day(20)]: usage(5), [day(2)]: usage(2) },
+        },
+        // Wholly before the window.
+        {
+          startTime: at(20),
+          endTime: at(20),
+          unpricedByModel: usage(4),
+          unpricedByDay: { [day(20)]: usage(4) },
+        },
+        {
+          startTime: at(1),
+          endTime: at(1),
+          unpricedByModel: usage(1),
+          unpricedByDay: { [day(1)]: usage(1) },
+        },
+        // No day buckets: its calls count on its latest day.
+        {
+          startTime: at(20),
+          endTime: at(3),
+          unpricedByModel: { 'acme-legacy': { calls: 6, tokens: 1 } },
+        },
+        {
+          startTime: at(20),
+          endTime: at(20),
+          unpricedByModel: { 'acme-stale': { calls: 9, tokens: 1 } },
+        },
+      ];
+      // Every file was written just now, so a load that reads files written in
+      // the window gets them all; a start-date load gets only the fresh one.
+      (SessionStore as unknown as jest.Mock).mockImplementation(() => ({
+        loadAllSessions: jest.fn((o: { since: Date; includeModifiedSince?: Date }) =>
+          sessions.filter((s) => o.includeModifiedSince || s.startTime >= o.since.getTime()),
+        ),
+      }));
+      const checks = await runDiagnostics(makeOpts());
+      const c = checks.find((x) => x.check === 'Unpriced models')!;
+      expect(c.detail).toContain(': acme-gateway-x (3 calls), acme-legacy (6 calls).');
     });
 
     it('drops a model that now resolves to a price', async () => {
