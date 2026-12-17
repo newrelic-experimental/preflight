@@ -1410,7 +1410,7 @@ Data-driven model recommendation ranked by historical efficiency score, cost, an
 **Parameters:**
 
 - `developer` (optional) — Developer name to scope the ranking to; aggregate across all developers if omitted.
-- `since` (optional) — ISO date string; only consider sessions on or after this date.
+- `since` (optional) — ISO date string. Sessions active at or after this time are included, each counted whole, so average cost can include spend from before it.
 
 **Returns:**
 

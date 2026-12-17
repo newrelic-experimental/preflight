@@ -217,7 +217,8 @@ export const MODEL_RECOMMENDATION_TOOL = {
       },
       since: {
         type: 'string',
-        description: 'ISO date string; only consider sessions on or after this date',
+        description:
+          'ISO date string. Sessions active at or after this time are included, each counted whole, so average cost can include spend from before it.',
       },
     },
   },
