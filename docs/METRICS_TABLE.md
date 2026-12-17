@@ -817,6 +817,8 @@ FROM AiTurnCost SELECT sum(cost_usd) WHERE session_id = '<id>' SINCE 90 days ago
 FROM (FROM AiSubagentTurn SELECT latest(usd) AS usd WHERE parent_session_id = '<id>' FACET message_id LIMIT MAX) SELECT sum(usd) SINCE 90 days ago
 ```
 
+To reprice a session from its transcripts instead, run `preflight cost-audit <session-id>` on the machine that ran it. It reads the session's Claude Code transcripts (parent and subagent) and its saved session file, counts each API call once, and prints the repriced total beside the saved total and the sum of the saved day buckets, with the repriced cost for each day. It prices at the current list prices, so a custom pricing file or rate multiplier is not applied. It changes nothing. `--storage-path` and `--projects-dir` point it at other directories than `~/.newrelic-preflight` and `~/.claude/projects`. It needs the transcripts to still be on disk.
+
 | Metric Name                      | Value | How Computed                                                                                     | What it tells you                                                                                                                                 |
 | -------------------------------- | ----- | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ai.cost.session_total_usd`      | USD   | Cumulative session cost across all token reports                                                 | Total estimated spend for the session so far, in US dollars.                                                                                      |
