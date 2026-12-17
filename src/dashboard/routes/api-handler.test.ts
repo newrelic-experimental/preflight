@@ -9349,6 +9349,7 @@ describe('api-handler GET /api/git-efficiency', () => {
         loadAllSessions: () => [
           {
             sessionId: 'hist-1',
+            startTime: Date.now() - 3_600_000,
             timeline: [
               {
                 timestamp: Date.now() - 3_600_000,
@@ -9493,6 +9494,7 @@ describe('api-handler GET /api/git-efficiency', () => {
           return [
             {
               sessionId: 'hist-completed',
+              startTime: Date.now() - 3_600_000,
               outcome: 'completed',
               timeline: [
                 {
