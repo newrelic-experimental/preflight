@@ -3143,18 +3143,15 @@ export function createApiHandler(
     // in-memory retention, but correctness-first for now.
     let historical: GitActivityRecord[] = [];
     const historicalIdentities = new Map<string, WorktreeIdentity>();
-    if (deps.sessionStore?.loadAllSessions) {
-      const sessions = deps.sessionStore.loadAllSessions({
-        since: new Date(since),
-      }) as unknown as readonly {
-        sessionId: string;
-        outcome?: string;
-        endTime?: number;
-        toolCallCount?: number;
-        timeline?: readonly ReplayTimelineEntry[];
-        repoName?: string | null;
-      }[];
-      for (const session of sessions) {
+    const store = deps.sessionStore;
+    if (store?.loadAllSessions) {
+      // A resumed session counts when it has calls in the window. The reporter
+      // drops each replayed record outside `[since, until)`.
+      const sessions = loadSessionsActiveIn((o) => store.loadAllSessions?.(o) ?? [], {
+        startMs: since,
+        endMs: until,
+      });
+      for (const { session } of sessions) {
         const replayed = gitReplayCache.replay(session, gitIdentityResolver);
         historical = historical.concat(replayed.records);
         for (const [key, identity] of replayed.identities) {
@@ -3357,7 +3354,15 @@ export function createApiHandler(
         }
         const startMs = dayBoundaries[0];
 
-        const sessions = deps.sessionStore?.loadAllSessions?.({ since: new Date(startMs) }) ?? [];
+        // A resumed session counts by its calls in the window; the walk below
+        // drops each entry before `startMs`.
+        const store = deps.sessionStore;
+        const sessions = store?.loadAllSessions
+          ? loadSessionsActiveIn((o) => store.loadAllSessions?.(o) ?? [], {
+              startMs,
+              endMs: Infinity,
+            }).map((w) => w.session)
+          : [];
 
         const dayMap = new Map<string, number>();
         for (const boundary of dayBoundaries) {

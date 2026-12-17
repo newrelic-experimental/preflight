@@ -1,9 +1,12 @@
 import { localEndOfDay } from '../lib/date.js';
+import type { SessionOutcomeRecord } from '../metrics/instruction-drift-tracker.js';
 import {
   hasAttributableActivity,
+  sessionSummaryToDriftRecord,
   type AttributableActivity,
   type FullSessionSummary,
   type LoadSessionsOptions,
+  type SessionStore,
 } from './session-store.js';
 
 const DAY_MS = 86_400_000;
@@ -211,4 +214,14 @@ export function loadSessionsActiveSince(
   return since
     ? loadSessionsActiveIn(loadAllSessions, { startMs: since.getTime(), endMs: Infinity })
     : loadAllSessions({}).map(wholeSession);
+}
+
+/** The drift records of the sessions with activity at or after `since`, each counted whole. */
+export function loadDriftRecords(
+  store: Pick<SessionStore, 'loadAllSessions'>,
+  since: Date,
+): SessionOutcomeRecord[] {
+  return loadSessionsActiveSince((o) => store.loadAllSessions(o), since).flatMap(
+    ({ session }) => sessionSummaryToDriftRecord(session) ?? [],
+  );
 }
