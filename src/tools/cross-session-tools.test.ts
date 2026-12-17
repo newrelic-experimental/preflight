@@ -331,6 +331,26 @@ describe('Cross-session tool handlers', () => {
     expect(parsed.week).toBe('2026-W16');
   });
 
+  it('get_weekly_summary keeps a saved week by id once retention may have deleted its sessions', () => {
+    const week = '2026-W10';
+    const generator = new WeeklySummaryGenerator({
+      storagePath: tmpDir,
+      sessionStore: store,
+      retainSessionsDays: 30,
+      now: () => Date.UTC(2026, 5, 1),
+    });
+    const file = resolve(tmpDir, 'weekly_summaries', `${week}.json`);
+    mkdirSync(resolve(tmpDir, 'weekly_summaries'));
+    // Saved mid-week, so only retention stops it from being rebuilt.
+    const saved = JSON.stringify({ week, generatedAt: Date.UTC(2026, 2, 4), totalCostUsd: 7 });
+    writeFileSync(file, saved);
+
+    const result = handleGetWeeklySummary(generator, { week });
+
+    expect(JSON.parse(result.content[0]!.text)).toMatchObject({ week, totalCostUsd: 7 });
+    expect(readFileSync(file, 'utf-8')).toBe(saved);
+  });
+
   it('handleGetWeeklySummary returns a clean error for a nonexistent ISO week 53', () => {
     const generator = new WeeklySummaryGenerator({ storagePath: tmpDir, sessionStore: store });
     const result = handleGetWeeklySummary(generator, { week: '2025-W53' });
