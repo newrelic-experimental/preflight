@@ -557,3 +557,77 @@ describe('collector reading a camelCase payload', () => {
     expect(glob.toolInput).toMatchObject({ pattern: '*' });
   });
 });
+
+describe.each([['read-shell-failed-read'], ['write-edit-list']])(
+  'collector replaying kiro-ide/%s',
+  (scenario) => {
+    const fixture = loadPlatformFixture('kiro-ide', scenario);
+
+    it('records every hook event, stamped kiro, under the session the payload names', () => {
+      const lines = replay(fixture, 'kiro');
+      expect(lines).toHaveLength(fixture.events.length);
+      expect(new Set(lines.map((l) => l.platform))).toEqual(new Set(['kiro']));
+      expect(new Set(lines.map((l) => l.sessionId))).toEqual(
+        new Set(fixture.events.map((e) => e.payload.session_id)),
+      );
+    });
+
+    it('records each tool call under the name and id the IDE sent, the same on its pre and post', () => {
+      const lines = replay(fixture, 'kiro');
+      const sent = fixture.events.filter((e) => typeof e.payload.tool_name === 'string');
+      expect(
+        lines
+          .filter((l) => l.mode === 'pre' || l.mode === 'post')
+          .map((l) => [l.tool, l.toolUseId]),
+      ).toEqual(sent.map((e) => [e.payload.tool_name, e.payload.tool_use_id]));
+      expect(toolLines(lines, 'pre').map((l) => l.toolUseId)).toEqual(
+        toolLines(lines, 'post').map((l) => l.toolUseId),
+      );
+    });
+
+    it('keeps the prompt text out of the buffer', () => {
+      const prompt = fixture.events.find((e) => e.hook === 'UserPromptSubmit')!.payload.prompt;
+      replay(fixture, 'kiro');
+      expect(readFileSync(bufferPath, 'utf8')).not.toContain(prompt as string);
+    });
+  },
+);
+
+describe('collector replaying Kiro IDE file tools that send the file as path', () => {
+  it('records the file a read opened', () => {
+    const pre = toolLines(
+      replay(loadPlatformFixture('kiro-ide', 'read-shell-failed-read'), 'kiro'),
+      'pre',
+    );
+    expect(pre.find((l) => l.tool === 'read_file')!.toolInput).toMatchObject({
+      file_path: '/work/project/notes.txt',
+    });
+  });
+
+  it('records the file and the sizes of a replacement, and no text', () => {
+    const pre = toolLines(
+      replay(loadPlatformFixture('kiro-ide', 'write-edit-list'), 'kiro'),
+      'pre',
+    );
+    const input = pre.find((l) => l.tool === 'str_replace')!.toolInput;
+    expect(input).toMatchObject({
+      file_path: '/work/project/greeting.txt',
+      oldStringLength: 5,
+      newStringLength: 7,
+      isDelete: false,
+    });
+    expect(JSON.stringify(input)).not.toContain('goodbye');
+  });
+
+  it('records the command and its classification of a shell call', () => {
+    const pre = toolLines(
+      replay(loadPlatformFixture('kiro-ide', 'write-edit-list'), 'kiro'),
+      'pre',
+    );
+    expect(pre.find((l) => l.tool === 'execute_bash')!.toolInput).toMatchObject({
+      command: 'ls -la',
+      bashDestructive: false,
+      bashNetwork: false,
+    });
+  });
+});

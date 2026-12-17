@@ -1,0 +1,160 @@
+{
+  "meta": {
+    "platform": "kiro-ide",
+    "surface": "ide",
+    "toolVersion": "1.7.43",
+    "capturedOn": "2026-12-17",
+    "scenario": "write-edit-list",
+    "description": "Create a file, replace text in it, then list the directory",
+    "hookLabelSource": "payload"
+  },
+  "hookEnvNames": ["KIRO_SESSION_ID", "KIRO_TRUST_CLASSIFIER_MODE"],
+  "events": [
+    {
+      "hook": "UserPromptSubmit",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "UserPromptSubmit",
+        "cwd": "/work/project",
+        "prompt": "Create greeting.txt containing 'hello world', change 'hello' to 'goodbye' in it, then list the directory\""
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "PreToolUse",
+        "cwd": "/work/project",
+        "tool_use_id": "call_fixture-call-0001",
+        "tool_name": "fs_write",
+        "tool_input": {
+          "path": "/work/project/greeting.txt",
+          "text": "hello world"
+        }
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "PostToolUse",
+        "cwd": "/work/project",
+        "tool_name": "fs_write",
+        "tool_input": {
+          "path": "/work/project/greeting.txt",
+          "text": "hello world"
+        },
+        "tool_response": "Created the /work/project/greeting.txt file.",
+        "tool_use_id": "call_fixture-call-0001",
+        "tool_response_details": {
+          "success": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "Created the /work/project/greeting.txt file."
+            }
+          ],
+          "result": {}
+        }
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "PreToolUse",
+        "cwd": "/work/project",
+        "tool_use_id": "call_fixture-call-0002",
+        "tool_name": "str_replace",
+        "tool_input": {
+          "path": "/work/project/greeting.txt",
+          "oldStr": "hello",
+          "newStr": "goodbye",
+          "replace_all": false
+        }
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "PostToolUse",
+        "cwd": "/work/project",
+        "tool_name": "str_replace",
+        "tool_input": {
+          "path": "/work/project/greeting.txt",
+          "oldStr": "hello",
+          "newStr": "goodbye",
+          "replace_all": false
+        },
+        "tool_response": "Replaced text in /work/project/greeting.txt",
+        "tool_use_id": "call_fixture-call-0002",
+        "tool_response_details": {
+          "success": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "Replaced text in /work/project/greeting.txt"
+            }
+          ],
+          "result": {}
+        }
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "PreToolUse",
+        "cwd": "/work/project",
+        "tool_use_id": "call_fixture-call-0003",
+        "tool_name": "execute_bash",
+        "tool_input": {
+          "command": "ls -la",
+          "description": "List directory contents",
+          "cwd": "/work/project",
+          "run_in_background": false,
+          "timeout": null
+        }
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "PostToolUse",
+        "cwd": "/work/project",
+        "tool_name": "execute_bash",
+        "tool_input": {
+          "command": "ls -la",
+          "description": "List directory contents",
+          "cwd": "/work/project",
+          "run_in_background": false,
+          "timeout": null
+        },
+        "tool_response": "Output:\ntotal 16\r\ndrwxr-xr-x@ 5 user  staff  160 Jan 15 08:00 .\r\ndrwxr-xr-x@ 3 user  staff   96 Jan 15 08:00 ..\r\ndrwxr-xr-x@ 3 user  staff   96 Jan 15 08:00 .kiro\r\n-rw-r--r--@ 1 user  staff   13 Jan 15 08:00 greeting.txt\r\n-rw-r--r--@ 1 user  staff   25 Jan 15 08:00 notes.txt\r\n\nExit Code: 0",
+        "tool_use_id": "call_fixture-call-0003",
+        "tool_response_details": {
+          "success": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "Output:\ntotal 16\r\ndrwxr-xr-x@ 5 user  staff  160 Jan 15 08:00 .\r\ndrwxr-xr-x@ 3 user  staff   96 Jan 15 08:00 ..\r\ndrwxr-xr-x@ 3 user  staff   96 Jan 15 08:00 .kiro\r\n-rw-r--r--@ 1 user  staff   13 Jan 15 08:00 greeting.txt\r\n-rw-r--r--@ 1 user  staff   25 Jan 15 08:00 notes.txt\r\n\nExit Code: 0"
+            }
+          ],
+          "result": {
+            "exit_code": 0
+          }
+        }
+      }
+    },
+    {
+      "hook": "Stop",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "Stop",
+        "cwd": "/work/project"
+      }
+    }
+  ]
+}
