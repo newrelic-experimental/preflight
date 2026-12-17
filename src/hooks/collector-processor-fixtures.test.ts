@@ -47,37 +47,28 @@ function startOver(): void {
   store.initialize();
 }
 
-interface Counted {
-  readonly records: ToolCallRecord[];
-  readonly amended: ToolCallRecord[];
-}
-
 /**
  * Pipes `events` through the collector one hook call at a time, drains the buffer
  * it wrote, and gives the lines to the event processor. A pre still open at the
  * end is counted by `stop()`, as the processor does for a call that never ends.
  */
-function countCalls(events: readonly FixtureEvent[], platformStamp: string): Counted {
+function countCalls(events: readonly FixtureEvent[], platformStamp: string): ToolCallRecord[] {
   process.env.NEW_RELIC_AI_PLATFORM = platformStamp;
   for (const event of events) processHook(hookStdin(event));
-  const counted: Counted = { records: [], amended: [] };
+  const records: ToolCallRecord[] = [];
   const processor = new HookEventProcessor({
     store,
-    onRecord: (record) => counted.records.push(record),
-    onRecordAmend: (record) => counted.amended.push(record),
+    onRecord: (record) => records.push(record),
   });
   processor.processEvents(store.drainBuffer());
   processor.stop();
-  return counted;
+  return records;
 }
-
-const named = (counted: Counted, tool: string): ToolCallRecord[] =>
-  counted.records.filter((r) => r.toolName === tool);
 
 describe('collector and event processor replaying a recording in the order it was captured', () => {
   it('counts one call per tool call when Copilot posts in another order than its pres', () => {
     const fixture = loadPlatformFixture('copilot-cli', 'read-shell-failed-read');
-    const { records } = countCalls(fixture.events, 'copilot');
+    const records = countCalls(fixture.events, 'copilot');
     expect(records.map((r) => r.toolName).sort()).toEqual(['Bash', 'Read', 'Read']);
     expect(records.every((r) => r.durationMs !== null)).toBe(true);
     expect(records.filter((r) => r.success === false)).toHaveLength(1);
@@ -85,22 +76,22 @@ describe('collector and event processor replaying a recording in the order it wa
 
   it('pairs the two subagent calls Kiro opens before any post, and the calls around them', () => {
     const fixture = loadPlatformFixture('kiro-cli', 'parallel-subagents');
-    const { records } = countCalls(fixture.events, 'kiro');
-    expect(named({ records, amended: [] }, 'Agent')).toHaveLength(2);
+    const records = countCalls(fixture.events, 'kiro');
+    expect(records.filter((r) => r.toolName === 'Agent')).toHaveLength(2);
     expect(records).toHaveLength(4);
     expect(records.every((r) => r.durationMs !== null)).toBe(true);
   });
 
   it('pairs the two context loads Kiro opens before either post', () => {
     const fixture = loadPlatformFixture('kiro-cli', 'skill-and-steering-load');
-    const { records } = countCalls(fixture.events, 'kiro');
+    const records = countCalls(fixture.events, 'kiro');
     expect(records).toHaveLength(2);
     expect(records.every((r) => r.durationMs !== null)).toBe(true);
   });
 
   it('counts a call a deny rule refused once, as unpaired, since no post comes', () => {
     const fixture = loadPlatformFixture('copilot-cli', 'denied');
-    const { records } = countCalls(fixture.events, 'copilot');
+    const records = countCalls(fixture.events, 'copilot');
     expect(records).toHaveLength(1);
     expect(records[0]!.durationMs).toBeNull();
   });
@@ -136,9 +127,9 @@ describe.each([
   (platform, stamp) => {
     it('counts each call once and leaves its outcome as the first post set it', () => {
       const fixture = loadPlatformFixture(platform, 'read-shell-failed-read');
-      const once = countCalls(fixture.events, stamp).records;
+      const once = countCalls(fixture.events, stamp);
       startOver();
-      const twice = countCalls(withEachPostTwice(fixture.events), stamp).records;
+      const twice = countCalls(withEachPostTwice(fixture.events), stamp);
       expect(outcomes(twice)).toEqual(outcomes(once));
       expect(twice).toHaveLength(3);
     });
@@ -149,7 +140,7 @@ describe('collector and event processor replaying copilot-cli/read-shell-failed-
   it('keeps the failure on the call that failed, by the id its pre carried', () => {
     const fixture = loadPlatformFixture('copilot-cli', 'read-shell-failed-read');
     const failed = fixture.events.find((e) => e.hook === 'postToolUseFailure')!;
-    const { records } = countCalls(swapPosts(fixture.events, 0, 1), 'copilot');
+    const records = countCalls(swapPosts(fixture.events, 0, 1), 'copilot');
     expect(records).toHaveLength(3);
     expect(records.every((r) => r.durationMs !== null)).toBe(true);
     const failures = records.filter((r) => r.success === false);
@@ -160,7 +151,7 @@ describe('collector and event processor replaying copilot-cli/read-shell-failed-
 describe('collector and event processor replaying kiro-cli/parallel-subagents with the subagent posts swapped', () => {
   it('still pairs both subagent calls, since Kiro sends no id to pair them by', () => {
     const fixture = loadPlatformFixture('kiro-cli', 'parallel-subagents');
-    const captured = countCalls(fixture.events, 'kiro').records;
+    const captured = countCalls(fixture.events, 'kiro');
     startOver();
     const subagentPosts = fixture.events.filter(
       (e) => isPost(e) && e.payload.tool_name === 'invoke_sub_agent',
@@ -168,7 +159,7 @@ describe('collector and event processor replaying kiro-cli/parallel-subagents wi
     expect(subagentPosts).toHaveLength(2);
     const postSlots = fixture.events.filter(isPost);
     const [a, b] = subagentPosts.map((e) => postSlots.indexOf(e)) as [number, number];
-    const { records } = countCalls(swapPosts(fixture.events, a, b), 'kiro');
+    const records = countCalls(swapPosts(fixture.events, a, b), 'kiro');
     expect(outcomes(records)).toEqual(outcomes(captured));
     expect(records).toHaveLength(4);
     expect(records.every((r) => r.durationMs !== null)).toBe(true);
