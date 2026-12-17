@@ -132,6 +132,7 @@ describe.each([
   ['shell-nonzero-exit'],
   ['shell-grep-no-match'],
   ['shell-unfinished-killed-background'],
+  ['shell-pr-create'],
 ])('collector replaying copilot-cli-pascal/%s', (scenario) => {
   const fixture = loadPlatformFixture('copilot-cli-pascal', scenario);
 
@@ -263,6 +264,7 @@ describe.each([
   ['denied'],
   ['shell-nonzero-exit'],
   ['shell-grep-no-match'],
+  ['shell-pr-create'],
 ])('collector replaying copilot-cli/%s', (scenario) => {
   const fixture = loadPlatformFixture('copilot-cli', scenario);
   const sentPre = fixture.events.filter((e) => e.hook === 'preToolUse');
@@ -338,6 +340,63 @@ describe.each([
     expect(posts).toHaveLength(1);
     expect(posts[0].toolOutput).toEqual({ exitCode: 1 });
     expect(posts[0].success).toBe(true);
+  });
+});
+
+describe.each([
+  ['copilot-cli-pascal', 'Bash', '1'],
+  ['copilot-cli', 'bash', '2'],
+])('collector replaying a %s gh pr create', (platform, rawTool, prNumber) => {
+  const posts = (): BufferLine[] =>
+    toolLines(replay(loadPlatformFixture(platform, 'shell-pr-create'), 'copilot'), 'post').filter(
+      (l) => l.tool === rawTool,
+    );
+
+  it('records the PR the successful create printed', () => {
+    const [created] = posts();
+    expect(created.toolOutput).toEqual({
+      exitCode: 0,
+      createdPrNumber: prNumber,
+      createdPrRepo: 'example-org/scratch-repo',
+    });
+  });
+
+  it('records no PR for the create that failed because one already exists', () => {
+    const failed = posts()[1];
+    expect(failed.success).toBe(false);
+    expect(failed.toolOutput).toEqual({ exitCode: 1 });
+  });
+});
+
+describe('collector reading a created PR from Copilot result text', () => {
+  const post = (command: string, text: string): BufferLine => {
+    process.env.NEW_RELIC_AI_PLATFORM = 'copilot';
+    processHook(
+      JSON.stringify({
+        hook_event_name: 'PostToolUse',
+        session_id: 's',
+        tool_use_id: 't',
+        tool_name: 'Bash',
+        tool_input: { command },
+        tool_result: { result_type: 'success', text_result_for_llm: text },
+      }),
+    );
+    return readFileSync(bufferPath, 'utf8')
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => JSON.parse(l) as BufferLine)
+      .find((l) => l.mode === 'post')!;
+  };
+  const url = 'https://github.com/acme/app/pull/9';
+
+  it('records nothing while the command has not finished', () => {
+    const line = post('gh pr create', `${url}\n<command started in background with shellId: bg1>`);
+    expect(line.toolOutput).toBeUndefined();
+  });
+
+  it('records nothing for a command that is not gh pr create', () => {
+    const line = post('gh pr view 9', `${url}\n<shellId: 0 completed with exit code 0>`);
+    expect(line.toolOutput).toEqual({ exitCode: 0 });
   });
 });
 
