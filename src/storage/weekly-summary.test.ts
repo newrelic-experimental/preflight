@@ -593,6 +593,15 @@ describe('WeeklySummaryGenerator saved weeks', () => {
     expect(onDisk()).toMatchObject({ totalCostUsd: 1, version: 1 });
   });
 
+  it('leaves a week saved by a newer totals logic alone', () => {
+    saveOn('mon', 0);
+    generatorAt(settled).generate(WEEK);
+    writeFileSync(weekFile(), JSON.stringify({ ...onDisk(), version: 2, totalCostUsd: 9 }));
+
+    expect(generatorAt(settled + DAY_MS).loadRecentWeeks(12)[0]!.totalCostUsd).toBe(9);
+    expect(onDisk()).toMatchObject({ totalCostUsd: 9, version: 2 });
+  });
+
   it('leaves a current saved week alone and loads no sessions for it', () => {
     saveOn('mon', 0);
     generatorAt(settled).generate(WEEK);

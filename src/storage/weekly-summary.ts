@@ -158,7 +158,7 @@ export function weekWindow(weekId: string): ActivityWindow {
 
 /**
  * What a saved week needs. `fresh` was built after the week settled by this
- * totals logic. `open` weeks can still change. `kept` weeks may have lost
+ * totals logic or a newer one. `open` weeks can still change. `kept` weeks may have lost
  * session files to retention, so rebuilding them would undercount. `stale`
  * weeks can be rebuilt whole.
  */
@@ -192,7 +192,10 @@ export class WeeklySummaryGenerator {
   private stateOf(summary: WeeklySummary, nowMs: number): SavedWeekState {
     const { startMs, endMs } = weekWindow(summary.week);
     const settledMs = endMs + SETTLE_MS;
-    if (summary.version === TOTALS_VERSION && summary.generatedAt >= settledMs) return 'fresh';
+    // A newer version counts as current, so servers of two versions that share
+    // the files do not rebuild each other's weeks.
+    const current = (summary.version ?? 0) >= TOTALS_VERSION;
+    if (current && summary.generatedAt >= settledMs) return 'fresh';
     if (nowMs < settledMs) return 'open';
     if (this.retainMs !== null && startMs < nowMs - this.retainMs) return 'kept';
     return 'stale';
