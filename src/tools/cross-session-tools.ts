@@ -465,7 +465,7 @@ export function handleGetWeeklySummary(
 
   let summary: WeeklySummary;
   try {
-    summary = weeklySummaryGenerator.generate(args.week);
+    summary = weeklySummaryGenerator.getWeek(args.week);
   } catch (err) {
     return {
       content: [
