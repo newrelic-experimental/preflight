@@ -599,7 +599,11 @@ export class TrendAnalyzer {
   }
 
   rankModelsByOutcome(options?: { developer?: string; since?: Date }): ModelRecommendationReport {
-    let sessions = this.sessionStore.loadAllSessions({ since: options?.since });
+    // A session resumed after `since` counts whole, like one that started after it.
+    let sessions = loadSessionsActiveSince(
+      (o) => this.sessionStore.loadAllSessions(o),
+      options?.since,
+    ).map((w) => w.session);
     if (options?.developer) {
       sessions = sessions.filter((s) => s.developer === options.developer);
     }
