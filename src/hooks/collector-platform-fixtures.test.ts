@@ -587,8 +587,10 @@ describe.each([['read-shell-failed-read'], ['write-edit-list']])(
 
     it('keeps the prompt text out of the buffer', () => {
       const prompt = fixture.events.find((e) => e.hook === 'UserPromptSubmit')!.payload.prompt;
+      // The buffer is JSON, so a recorded prompt would hold its quotes escaped.
+      const needle = JSON.stringify(prompt).slice(1, -1);
       replay(fixture, 'kiro');
-      expect(readFileSync(bufferPath, 'utf8')).not.toContain(prompt as string);
+      expect(readFileSync(bufferPath, 'utf8')).not.toContain(needle);
     });
   },
 );
