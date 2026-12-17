@@ -274,7 +274,7 @@ const DAY_MS = 86_400_000;
 // Reads the process's pricing state as it stands; it never loads pricing itself,
 // because the running server calls runDiagnostics from /api/diagnostics.
 // Each entry point calls initModelPricing() first.
-function checkUnpricedModels(storagePath: string): DiagnosticCheck {
+export function checkUnpricedModels(storagePath: string): DiagnosticCheck {
   const name = 'Unpriced models';
   try {
     const since = new Date();

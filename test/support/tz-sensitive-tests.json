@@ -7,6 +7,7 @@
     "src/hooks/cost-double-count.test.ts",
     "src/hooks/forked-session-cost.test.ts",
     "src/hooks/subagent-watcher.test.ts",
+    "src/install/diagnostics.resumed-sessions.test.ts",
     "src/install/diagnostics.test.ts",
     "src/lib/date.test.ts",
     "src/lib/reported-spend.test.ts",
