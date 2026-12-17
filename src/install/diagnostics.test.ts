@@ -508,6 +508,15 @@ describe('runDiagnostics', () => {
       expect(c.detail).toContain(': acme-gateway-x (3 calls), acme-legacy (6 calls).');
     });
 
+    it('counts a call on no day when its session started in the window', async () => {
+      mockSessions([
+        { unpricedByModel: { 'acme-late': { calls: 2, tokens: 1 } }, unpricedByDay: {} },
+      ]);
+      const checks = await runDiagnostics(makeOpts());
+      const c = checks.find((x) => x.check === 'Unpriced models')!;
+      expect(c.detail).toContain('acme-late (2 calls)');
+    });
+
     it('drops a model that now resolves to a price', async () => {
       mockSessions([{ unpricedByModel: { 'claude-sonnet-4-6': { calls: 4, tokens: 1 } } }]);
       const checks = await runDiagnostics(makeOpts());

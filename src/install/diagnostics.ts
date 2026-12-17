@@ -287,11 +287,13 @@ function checkUnpricedModels(storagePath: string): DiagnosticCheck {
       includeModifiedSince: since,
     });
 
-    // Only the calls made on a day in the window count. A summary without day
-    // buckets books all its calls to its latest day.
+    // A session that started in the window counts whole, since some of its calls
+    // can be on no day. An older one counts only its calls on days in the window,
+    // or all of them on its latest day when it has no day buckets.
     const callsByModel = new Map<string, number>();
     for (const session of sessions) {
-      const byDay = session.unpricedByDay ?? {
+      const startedIn = localDateKey(session.startTime) >= sinceKey;
+      const byDay = (!startedIn && session.unpricedByDay) || {
         [localDateKey(lastActivityMs(session))]: session.unpricedByModel ?? {},
       };
       for (const [day, byModel] of Object.entries(byDay)) {
