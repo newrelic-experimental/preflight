@@ -217,7 +217,8 @@ export const MODEL_RECOMMENDATION_TOOL = {
       },
       since: {
         type: 'string',
-        description: 'ISO date string; only consider sessions on or after this date',
+        description:
+          'ISO date string. Sessions active at or after this time are included, each counted whole, so average cost can include spend from before it.',
       },
     },
   },
@@ -390,7 +391,16 @@ export function handleGetAgentTeamCost(
       isError: true,
     };
   }
-  const teams = summarizeAgentTeams(sessionStore.loadAllSessions({ since }));
+  // A session resumed after `since` counts only its cost and calls from `since` on.
+  const sessions = loadSessionsActiveSince((o) => sessionStore.loadAllSessions(o), since).map(
+    ({ session, share }) => ({
+      ...session,
+      estimatedCostUsd: session.estimatedCostUsd === null ? null : share.costUsd,
+      // A share is an estimate, and can be a fraction, when the timeline misses calls.
+      toolCallCount: Math.round(share.toolCalls),
+    }),
+  );
+  const teams = summarizeAgentTeams(sessions);
   const requested = Number.isFinite(args.limit) ? Math.floor(args.limit as number) : 20;
   const limit = Math.max(1, Math.min(requested, 500));
   const limited = teams.slice(0, limit).map((t) => ({
@@ -779,14 +789,15 @@ export function handleGetPlatformComparison(
   const since = new Date(Date.now() - weeks * 7 * 86_400_000);
   const metric = args.metric ?? 'efficiency';
 
-  const sessions = sessionStore.loadAllSessions({ since });
+  // Cost and calls count only their part since `since`; scores stay per session.
+  const sessions = loadSessionsActiveSince((o) => sessionStore.loadAllSessions(o), since);
 
   // Group sessions by platform (uses 'claude-code' as default)
   const byPlatform = new Map<string, typeof sessions>();
-  for (const s of sessions) {
-    const platform = s.platform ?? 'claude-code';
+  for (const w of sessions) {
+    const platform = w.session.platform ?? 'claude-code';
     const list = byPlatform.get(platform) ?? [];
-    list.push(s);
+    list.push(w);
     byPlatform.set(platform, list);
   }
 
@@ -803,25 +814,28 @@ export function handleGetPlatformComparison(
     let value: number;
     switch (metric) {
       case 'cost': {
-        const total = platformSessions.reduce((sum, s) => sum + (s.estimatedCostUsd ?? 0), 0);
+        const total = platformSessions.reduce((sum, w) => sum + w.share.costUsd, 0);
         value = Math.round((total / count) * 100) / 100;
         break;
       }
       case 'task_success': {
-        const total = platformSessions.reduce((sum, s) => sum + (s.taskSuccessRate ?? 0), 0);
+        const total = platformSessions.reduce(
+          (sum, w) => sum + (w.session.taskSuccessRate ?? 0),
+          0,
+        );
         value = Math.round((total / count) * 100) / 100;
         break;
       }
       case 'tool_calls': {
-        const total = platformSessions.reduce((sum, s) => sum + (s.toolCallCount ?? 0), 0);
+        const total = platformSessions.reduce((sum, w) => sum + w.share.toolCalls, 0);
         value = Math.round(total / count);
         break;
       }
       case 'error_rate': {
         let weightedErrors = 0;
         let totalTc = 0;
-        for (const s of platformSessions) {
-          const tc = s.toolCallCount ?? 0;
+        for (const { session: s, share } of platformSessions) {
+          const tc = share.toolCalls;
           const errorRate = 1 - (s.toolSuccessRate ?? 1);
           weightedErrors += tc * errorRate;
           totalTc += tc;
@@ -831,7 +845,10 @@ export function handleGetPlatformComparison(
       }
       case 'efficiency':
       default: {
-        const total = platformSessions.reduce((sum, s) => sum + (s.efficiencyScore ?? 0), 0);
+        const total = platformSessions.reduce(
+          (sum, w) => sum + (w.session.efficiencyScore ?? 0),
+          0,
+        );
         value = Math.round((total / count) * 100) / 100;
         break;
       }

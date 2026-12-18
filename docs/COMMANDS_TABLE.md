@@ -1018,7 +1018,7 @@ What each Claude Code agent team run cost. In split-pane mode (`--teammate-mode 
 
 **Data source:** `SessionStore`
 
-**How it works:** Teammate sessions record a `teamName` of `session-<first 8 characters of the lead's session id>`. Sessions are grouped by that name and the lead is the session whose id starts with the same 8 characters. Only teams with at least one teammate session appear. `lead_session_id` is `null` and the lead's cost is missing from the total when the lead session falls outside the `since` window or was never recorded. A session with no price reports `estimated_cost_usd: null`; `total_cost_usd` sums the priced members only, and `unpriced_sessions` counts the rest, so a total of 0 with unpriced sessions means unknown, not free. A `limit` that is not a number falls back to 20. In-process teammates share the lead's session, so their cost is already in the lead's figure.
+**How it works:** Teammate sessions record a `teamName` of `session-<first 8 characters of the lead's session id>`. Sessions are grouped by that name and the lead is the session whose id starts with the same 8 characters. Only teams with at least one teammate session appear. With `since`, a session counts when it had activity on or after that time, so a teammate resumed after `since` is included, and each member's `estimated_cost_usd` and `tool_calls` cover only its part from `since` on. `duration_ms` stays the whole session's. `lead_session_id` is `null` and the lead's cost is missing from the total when the lead session had no activity in the `since` window or was never recorded. A session with no price reports `estimated_cost_usd: null`; `total_cost_usd` sums the priced members only, and `unpriced_sessions` counts the rest, so a total of 0 with unpriced sessions means unknown, not free. A `limit` that is not a number falls back to 20. In-process teammates share the lead's session, so their cost is already in the lead's figure.
 
 **Requires:** `SessionStore`
 
@@ -1057,12 +1057,12 @@ Side-by-side comparison of AI coding platforms on a given metric.
 | Metric         | Aggregation                                          |
 | -------------- | ---------------------------------------------------- |
 | `efficiency`   | Mean of `efficiencyScore` across platform's sessions |
-| `cost`         | Mean of `estimatedCostUsd`                           |
+| `cost`         | Mean of each session's cost inside the window        |
 | `task_success` | Mean of `taskSuccessRate`                            |
-| `tool_calls`   | Mean of `toolCallCount`                              |
-| `error_rate`   | Mean of `(1 - taskSuccessRate)`                      |
+| `tool_calls`   | Mean of each session's tool calls inside the window  |
+| `error_rate`   | `(1 - toolSuccessRate)`, weighted by in-window calls |
 
-Sessions are grouped by platform (defaults to `"claude-code"` if not set). Only sessions within the lookback window are included.
+Sessions are grouped by platform (defaults to `"claude-code"` if not set). A session counts when it had activity in the lookback window, so one resumed inside the window counts even though it started earlier. Cost and tool calls count only the part inside the window; the scores are the whole session's.
 
 **Requires:** `SessionStore`
 
@@ -1411,7 +1411,7 @@ Data-driven model recommendation ranked by historical efficiency score, cost, an
 **Parameters:**
 
 - `developer` (optional) — Developer name to scope the ranking to; aggregate across all developers if omitted.
-- `since` (optional) — ISO date string; only consider sessions on or after this date.
+- `since` (optional) — ISO date string. Sessions active at or after this time are included, each counted whole, so average cost can include spend from before it.
 
 **Returns:**
 
@@ -1467,7 +1467,7 @@ Data-driven model recommendation ranked by historical efficiency score, cost, an
 
 **How it works:**
 
-- Loads all sessions (optionally filtered by `developer` and/or `since`).
+- Loads all sessions (optionally filtered by `developer` and/or `since`). With `since`, a session counts when it had activity on or after that time, so one resumed after `since` is ranked, whole, like one that started after it.
 - Groups by model and outcome type (using `classifySessionOutcome`).
 - Computes per-model averages (cost, efficiency, task success).
 - Ranks by efficiency descending, cost ascending on ties, null-efficiency last.

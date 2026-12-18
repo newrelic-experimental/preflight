@@ -88,7 +88,6 @@ import {
   GitWorkspaceReporter,
   replaySessionToActivityRecords,
 } from './metrics/git-workspace-reporter.js';
-import type { SessionOutcomeRecord } from './metrics/instruction-drift-tracker.js';
 import { InstructionDriftTracker } from './metrics/instruction-drift-tracker.js';
 import { LatencyDecompositionTracker } from './metrics/latency-decomposition.js';
 import { LatencyTracker } from './metrics/latency-tracker.js';
@@ -154,6 +153,7 @@ import {
   deserializeFullSessionSummary,
   type SerializedFullSessionSummary,
 } from './storage/session-store.js';
+import { loadDriftRecords } from './storage/session-window.js';
 import type { SaveResult, WriterContribution } from './storage/session-writers.js';
 import { amendRecord, type ToolCallRecord } from './storage/types.js';
 import { WeeklySummaryGenerator } from './storage/weekly-summary.js';
@@ -1710,13 +1710,7 @@ async function main(): Promise<void> {
     // weekAgo window below). Sessions persisted before this field existed
     // have instructionPromptHash === null and are naturally excluded.
     const weekAgoForDrift = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
-    const historicalDriftSessions = sessionStore.loadAllSessions({ since: weekAgoForDrift });
-    const driftRecords: SessionOutcomeRecord[] = [];
-    for (const session of historicalDriftSessions) {
-      const record = sessionSummaryToDriftRecord(session);
-      if (record) driftRecords.push(record);
-    }
-    instructionDriftTracker.loadRecords(driftRecords);
+    instructionDriftTracker.loadRecords(loadDriftRecords(sessionStore, weekAgoForDrift));
 
     // Also hydrate from git log — commit commands often aren't captured by
     // tool hooks (Claude Code commits internally), so we read the actual

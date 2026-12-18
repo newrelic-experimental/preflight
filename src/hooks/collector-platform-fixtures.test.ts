@@ -132,6 +132,7 @@ describe.each([
   ['shell-nonzero-exit'],
   ['shell-grep-no-match'],
   ['shell-unfinished-killed-background'],
+  ['shell-pr-create'],
 ])('collector replaying copilot-cli-pascal/%s', (scenario) => {
   const fixture = loadPlatformFixture('copilot-cli-pascal', scenario);
 
@@ -263,6 +264,7 @@ describe.each([
   ['denied'],
   ['shell-nonzero-exit'],
   ['shell-grep-no-match'],
+  ['shell-pr-create'],
 ])('collector replaying copilot-cli/%s', (scenario) => {
   const fixture = loadPlatformFixture('copilot-cli', scenario);
   const sentPre = fixture.events.filter((e) => e.hook === 'preToolUse');
@@ -338,6 +340,63 @@ describe.each([
     expect(posts).toHaveLength(1);
     expect(posts[0].toolOutput).toEqual({ exitCode: 1 });
     expect(posts[0].success).toBe(true);
+  });
+});
+
+describe.each([
+  ['copilot-cli-pascal', 'Bash', '1'],
+  ['copilot-cli', 'bash', '2'],
+])('collector replaying a %s gh pr create', (platform, rawTool, prNumber) => {
+  const posts = (): BufferLine[] =>
+    toolLines(replay(loadPlatformFixture(platform, 'shell-pr-create'), 'copilot'), 'post').filter(
+      (l) => l.tool === rawTool,
+    );
+
+  it('records the PR the successful create printed', () => {
+    const [created] = posts();
+    expect(created.toolOutput).toEqual({
+      exitCode: 0,
+      createdPrNumber: prNumber,
+      createdPrRepo: 'example-org/scratch-repo',
+    });
+  });
+
+  it('records no PR for the create that failed because one already exists', () => {
+    const failed = posts()[1];
+    expect(failed.success).toBe(false);
+    expect(failed.toolOutput).toEqual({ exitCode: 1 });
+  });
+});
+
+describe('collector reading a created PR from Copilot result text', () => {
+  const post = (command: string, text: string): BufferLine => {
+    process.env.NEW_RELIC_AI_PLATFORM = 'copilot';
+    processHook(
+      JSON.stringify({
+        hook_event_name: 'PostToolUse',
+        session_id: 's',
+        tool_use_id: 't',
+        tool_name: 'Bash',
+        tool_input: { command },
+        tool_result: { result_type: 'success', text_result_for_llm: text },
+      }),
+    );
+    return readFileSync(bufferPath, 'utf8')
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => JSON.parse(l) as BufferLine)
+      .find((l) => l.mode === 'post')!;
+  };
+  const url = 'https://github.com/acme/app/pull/9';
+
+  it('records nothing while the command has not finished', () => {
+    const line = post('gh pr create', `${url}\n<command started in background with shellId: bg1>`);
+    expect(line.toolOutput).toBeUndefined();
+  });
+
+  it('records nothing for a command that is not gh pr create', () => {
+    const line = post('gh pr view 9', `${url}\n<shellId: 0 completed with exit code 0>`);
+    expect(line.toolOutput).toEqual({ exitCode: 0 });
   });
 });
 
@@ -496,5 +555,81 @@ describe('collector reading a camelCase payload', () => {
       'pre',
     ).find((l) => l.tool === 'glob')!;
     expect(glob.toolInput).toMatchObject({ pattern: '*' });
+  });
+});
+
+describe.each([['read-shell-failed-read'], ['write-edit-list']])(
+  'collector replaying kiro-ide/%s',
+  (scenario) => {
+    const fixture = loadPlatformFixture('kiro-ide', scenario);
+
+    it('records every hook event, stamped kiro, under the session the payload names', () => {
+      const lines = replay(fixture, 'kiro');
+      expect(lines).toHaveLength(fixture.events.length);
+      expect(new Set(lines.map((l) => l.platform))).toEqual(new Set(['kiro']));
+      expect(new Set(lines.map((l) => l.sessionId))).toEqual(
+        new Set(fixture.events.map((e) => e.payload.session_id)),
+      );
+    });
+
+    it('records each tool call under the name and id the IDE sent, the same on its pre and post', () => {
+      const lines = replay(fixture, 'kiro');
+      const sent = fixture.events.filter((e) => typeof e.payload.tool_name === 'string');
+      expect(
+        lines
+          .filter((l) => l.mode === 'pre' || l.mode === 'post')
+          .map((l) => [l.tool, l.toolUseId]),
+      ).toEqual(sent.map((e) => [e.payload.tool_name, e.payload.tool_use_id]));
+      expect(toolLines(lines, 'pre').map((l) => l.toolUseId)).toEqual(
+        toolLines(lines, 'post').map((l) => l.toolUseId),
+      );
+    });
+
+    it('keeps the prompt text out of the buffer', () => {
+      const prompt = fixture.events.find((e) => e.hook === 'UserPromptSubmit')!.payload.prompt;
+      // The buffer is JSON, so a recorded prompt would hold its quotes escaped.
+      const needle = JSON.stringify(prompt).slice(1, -1);
+      replay(fixture, 'kiro');
+      expect(readFileSync(bufferPath, 'utf8')).not.toContain(needle);
+    });
+  },
+);
+
+describe('collector replaying Kiro IDE file tools that send the file as path', () => {
+  it('records the file a read opened', () => {
+    const pre = toolLines(
+      replay(loadPlatformFixture('kiro-ide', 'read-shell-failed-read'), 'kiro'),
+      'pre',
+    );
+    expect(pre.find((l) => l.tool === 'read_file')!.toolInput).toMatchObject({
+      file_path: '/work/project/notes.txt',
+    });
+  });
+
+  it('records the file and the sizes of a replacement, and no text', () => {
+    const pre = toolLines(
+      replay(loadPlatformFixture('kiro-ide', 'write-edit-list'), 'kiro'),
+      'pre',
+    );
+    const input = pre.find((l) => l.tool === 'str_replace')!.toolInput;
+    expect(input).toMatchObject({
+      file_path: '/work/project/greeting.txt',
+      oldStringLength: 5,
+      newStringLength: 7,
+      isDelete: false,
+    });
+    expect(JSON.stringify(input)).not.toContain('goodbye');
+  });
+
+  it('records the command and its classification of a shell call', () => {
+    const pre = toolLines(
+      replay(loadPlatformFixture('kiro-ide', 'write-edit-list'), 'kiro'),
+      'pre',
+    );
+    expect(pre.find((l) => l.tool === 'execute_bash')!.toolInput).toMatchObject({
+      command: 'ls -la',
+      bashDestructive: false,
+      bashNetwork: false,
+    });
   });
 });

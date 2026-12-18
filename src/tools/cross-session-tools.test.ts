@@ -1718,3 +1718,123 @@ describe('GET_DIGEST_PREVIEW_TOOL', () => {
     expect(GET_DIGEST_PREVIEW_TOOL.annotations.readOnlyHint).toBe(true);
   });
 });
+
+describe('windowed tools count a session resumed inside the window', () => {
+  const DAY = 86_400_000;
+  const now = Date.now();
+  const [old, recent] = [now - 10 * DAY, now - 3_600_000];
+  const since = new Date(now - 7 * DAY).toISOString();
+  const calls = (...times: number[]) =>
+    times.map((timestamp) => ({ timestamp, toolName: 'Read', durationMs: null, success: true }));
+  const parse = (r: { content: Array<{ text: string }> }) => JSON.parse(r.content[0]!.text);
+
+  // `resumed` started before the window and has $1 and 2 calls inside it,
+  // `ended` never came back, and the lead started inside the window.
+  beforeEach(() => {
+    const team = { teamName: 'session-1a2b3c4d', teammateName: 'coder' };
+    saveAsWriter(
+      store,
+      makeSummary({
+        ...team,
+        sessionId: 'resumed',
+        model: 'opus',
+        startTime: old,
+        endTime: recent,
+        estimatedCostUsd: 5,
+        costByDayUsd: { [localDateKey(old)]: 4, [localDateKey(recent)]: 1 },
+        toolCallCount: 5,
+        timeline: calls(old, old + 1, old + 2, recent - 1, recent),
+        efficiencyScore: 0.5,
+        toolSuccessRate: 0.6,
+      }),
+    );
+    saveAsWriter(
+      store,
+      makeSummary({
+        ...team,
+        sessionId: 'ended',
+        model: 'haiku',
+        startTime: old,
+        endTime: old + 60_000,
+        estimatedCostUsd: 3,
+        costByDayUsd: { [localDateKey(old)]: 3 },
+        toolCallCount: 2,
+        timeline: calls(old, old + 60_000),
+      }),
+    );
+    saveAsWriter(
+      store,
+      makeSummary({
+        sessionId: '1a2b3c4d-lead',
+        model: 'sonnet',
+        startTime: recent,
+        endTime: recent + 60_000,
+        estimatedCostUsd: 2,
+        costByDayUsd: { [localDateKey(recent)]: 2 },
+        toolCallCount: 4,
+        timeline: calls(recent, recent, recent + 1, recent + 2),
+        efficiencyScore: 0.9,
+      }),
+    );
+  });
+
+  it('handleGetAgentTeamCost sums only the in-window cost and calls of a resumed teammate', () => {
+    const [team] = parse(handleGetAgentTeamCost(store, { since })).teams;
+    expect(team).toMatchObject({ teammate_count: 1, total_cost_usd: 3, total_tool_calls: 6 });
+    expect(team.members.map((m: { session_id: string }) => m.session_id)).toEqual([
+      '1a2b3c4d-lead',
+      'resumed',
+    ]);
+    expect(team.members[1]).toMatchObject({ estimated_cost_usd: 1, tool_calls: 2 });
+
+    const [whole] = parse(handleGetAgentTeamCost(store, {})).teams;
+    expect(whole).toMatchObject({ teammate_count: 2, total_cost_usd: 10, total_tool_calls: 11 });
+  });
+
+  it('handleGetAgentTeamCost reports whole calls for a session whose timeline misses some', () => {
+    saveAsWriter(
+      store,
+      makeSummary({
+        sessionId: 'long',
+        teamName: 'session-9f8e7d6c',
+        teammateName: 'coder',
+        startTime: old,
+        endTime: recent,
+        estimatedCostUsd: 3,
+        costByDayUsd: { [localDateKey(old)]: 2, [localDateKey(recent)]: 1 },
+        toolCallCount: 10,
+        timeline: calls(old, recent),
+      }),
+    );
+    const { teams } = parse(handleGetAgentTeamCost(store, { since }));
+    const team = teams.find((t: { team_name: string }) => t.team_name === 'session-9f8e7d6c');
+    expect(team).toMatchObject({ total_tool_calls: 3, members: [{ tool_calls: 3 }] });
+  });
+
+  it('handleGetPlatformComparison averages in-window cost and calls, and whole scores', () => {
+    const metric = (m: string) =>
+      parse(handleGetPlatformComparison(store, { metric: m, weeks: 1 })).platforms['claude-code'];
+    expect(metric('cost')).toMatchObject({ session_count: 2, average: 1.5 });
+    expect(metric('tool_calls').average).toBe(3);
+    expect(metric('error_rate').average).toBe(0.13);
+    expect(metric('efficiency').average).toBe(0.7);
+  });
+
+  it('handleGetModelRecommendation ranks a resumed session whole, after the developer filter', () => {
+    const analyzer = new TrendAnalyzer({ sessionStore: store });
+    const ranked = (args: { since?: string; developer?: string }) =>
+      parse(handleGetModelRecommendation(analyzer, args)).ranked.map(
+        (r: { model: string; avgCostUsd: number }) => [r.model, r.avgCostUsd],
+      );
+    expect(ranked({ since })).toEqual([
+      ['sonnet', 2],
+      ['opus', 5],
+    ]);
+    expect(ranked({ since, developer: 'bob' })).toEqual([]);
+    expect(ranked({})).toEqual([
+      ['sonnet', 2],
+      ['haiku', 3],
+      ['opus', 5],
+    ]);
+  });
+});
