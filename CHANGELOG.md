@@ -10,6 +10,27 @@ entry here; see [Changesets](CONTRIBUTING.md#changesets) in CONTRIBUTING.md. Rel
 (Added, Fixed, and so on). Later releases group them by semver bump: Major, Minor, or Patch
 Changes.
 
+## 1.83.0 - 2026-12-18
+
+### Minor Changes
+
+- A new Anti-patterns dashboard shows anti-pattern counts by type, a trend, and the files, commands and sessions behind each one, with a short fix for every type. `deploy-dashboards` and the Terraform module both deploy it.
+- `preflight cost-audit <session-id>` reprices a Claude Code session from its transcripts and prints the result beside the total Preflight saved for it, so you can see whether a session's cost reads too high (for example a session that was resumed before 1.69.0) and by how much. It only reads: it does not change the saved session or its totals.
+
+### Patch Changes
+
+- A pull request created with `gh pr create` through GitHub Copilot CLI is now recorded, as it already was for Claude Code. A `gh pr create` that fails because the branch already has an open pull request records none.
+- `preflight doctor` now checks that the host Preflight actually sends to is reachable. The "NR reachable" line used to probe the US production host whatever your config said, so it passed for setups using `collectorHost` (such as `staging`), an EU or gov license key, or a tier with its own `collectorHost`. It now probes each tier's resolved host and names it in the result.
+- `preflight install` no longer refuses to write its config files when your home directory or project folder is reached through a symlink (for example a temporary HOME under macOS `/var`, which points to `/private/var`). Writes that a symlink would redirect outside your home directory or project are still refused.
+
+  A HOME set to an empty string no longer turns the write check off: it now resolves to the current directory, so a write outside it is refused.
+
+- The example IT rollout kit in `examples/it-rollout/` now puts the IT tier last by default, lists only the safe-shared event types and sets `"logs": false`, so the IT account receives no file paths or commands, even on a machine where it is the only New Relic tier. Its gauges still carry tool names, `repo_url`, `project_id`, `developer` and `session_id`. The script now needs Preflight 1.82.0 or later, accepts a new install on a machine with no New Relic account of its own, and updates an IT tier that is already in a user's config when it differs from `it-tier.json`.
+- A Codex, Droid, Gemini CLI, OpenCode or Kilo Code server now explains a session it cannot resolve because the engine's hook command has no `MCP_CLIENT` stamp. It logs one warning, and `nr_observe_health` reports `hook_engine_stamp: "missing"` with a hint to re-run the documented hook setup. The unstamped hook's session is still never adopted.
+- Past weeks in the weekly summary now show the whole week. A week saved before it ended, or by an older version of the totals, used to keep those totals for good. It is now rebuilt once, an hour after the week ends, for the dashboard's weekly view, personal insights and `nr_observe_get_weekly_summary`. A week that started longer ago than `retainSessionsDays` keeps its saved totals, because some of its sessions may already be deleted.
+- `nr_observe_get_agent_team_cost`, `nr_observe_get_platform_comparison` and `nr_observe_get_model_recommendation` now count a session that started before their window and was resumed inside it. Before, they picked sessions by start date, so that work was left out. The agent team and platform cost and tool-call figures count only the part inside the window. The model recommendation ranks such a session whole, as it ranks every session. Without `since`, the agent team and model recommendation results are unchanged.
+- The dashboard's git efficiency view and activity history heatmap, the "Unpriced models" check in `preflight doctor`, and the instruction drift history loaded at startup now count a session that started before their window and was resumed inside it. They used to pick sessions by start date, so that work was missing. Each still counts only the activity inside its window: the unpriced check counts the calls made on days in its last 7 days, not the whole session's.
+
 ## 1.82.0 - 2026-12-15
 
 ### Minor Changes
