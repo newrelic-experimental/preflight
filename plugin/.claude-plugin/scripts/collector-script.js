@@ -2102,6 +2102,15 @@ function extractInputMeta(toolName, input) {
       if (typeof obj.offset === "number") meta.offset = obj.offset;
       if (typeof obj.limit === "number") meta.limit = obj.limit;
       break;
+    // `fs_write` sends {path, text}. Only the length of `text` is kept, under the
+    // names Write uses, so a file Kiro creates counts as modified.
+    case "fs_write":
+      if (typeof obj.path === "string") meta.file_path = obj.path;
+      if (typeof obj.text === "string") {
+        meta.contentLength = obj.text.length;
+        meta.lineCount = obj.text.length > 0 ? countLines(obj.text) : 0;
+      }
+      break;
     case "str_replace": {
       if (typeof obj.path === "string") meta.file_path = obj.path;
       const kiroOld = obj.oldStr;
@@ -2409,6 +2418,8 @@ function processHook(raw, cliEvent) {
     const toolResponse = data.tool_response ?? data.tool_result;
     const responseObj = toolResponse !== null && typeof toolResponse === "object" && !Array.isArray(toolResponse) ? toolResponse : void 0;
     const responseSuccess = responseObj === void 0 ? void 0 : responseObj.success !== void 0 ? responseObj.success : responseObj.result_type !== void 0 ? responseObj.result_type !== "failure" : void 0;
+    const details = data.tool_response_details;
+    const detailsSuccess = details !== null && typeof details === "object" && !Array.isArray(details) ? details.success : void 0;
     const copilotExitCode = copilotShellExitCode(toolName, toolResponse);
     event = {
       mode: "post",
@@ -2418,7 +2429,7 @@ function processHook(raw, cliEvent) {
       success: copilotExitCode !== void 0 && isShellFailure(
         copilotExitCode,
         data.tool_input?.command
-      ) ? false : typeof responseSuccess === "boolean" ? responseSuccess : true
+      ) ? false : typeof responseSuccess === "boolean" ? responseSuccess : typeof detailsSuccess === "boolean" ? detailsSuccess : true
     };
     if (typeof data.duration_ms === "number" && Number.isFinite(data.duration_ms) && data.duration_ms >= 0) {
       event.nativeDurationMs = data.duration_ms;

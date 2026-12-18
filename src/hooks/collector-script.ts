@@ -794,6 +794,15 @@ function extractInputMeta(toolName: string, input: unknown): Record<string, unkn
       if (typeof obj.offset === 'number') meta.offset = obj.offset;
       if (typeof obj.limit === 'number') meta.limit = obj.limit;
       break;
+    // `fs_write` sends {path, text}. Only the length of `text` is kept, under the
+    // names Write uses, so a file Kiro creates counts as modified.
+    case 'fs_write':
+      if (typeof obj.path === 'string') meta.file_path = obj.path;
+      if (typeof obj.text === 'string') {
+        meta.contentLength = obj.text.length;
+        meta.lineCount = obj.text.length > 0 ? countLines(obj.text) : 0;
+      }
+      break;
     case 'str_replace': {
       if (typeof obj.path === 'string') meta.file_path = obj.path;
       const kiroOld = obj.oldStr;
@@ -1293,6 +1302,14 @@ function processHook(raw: string, cliEvent?: string): void {
           : responseObj.result_type !== undefined
             ? responseObj.result_type !== 'failure'
             : undefined;
+    // Kiro IDE sends the outcome of every call as `tool_response_details.success`
+    // beside a `tool_response` that is plain text, so a failed read arrives as an
+    // ordinary post. Kiro CLI sends no such object and keeps the default.
+    const details = data.tool_response_details;
+    const detailsSuccess =
+      details !== null && typeof details === 'object' && !Array.isArray(details)
+        ? (details as Record<string, unknown>).success
+        : undefined;
     // Copilot reports a finished shell command as a successful result and
     // states the exit code only in its text. Claude Code records a non-zero
     // exit as a failure (`PostToolUseFailure`, `Exit code N`), except exit 1
@@ -1312,7 +1329,9 @@ function processHook(raw: string, cliEvent?: string): void {
           ? false
           : typeof responseSuccess === 'boolean'
             ? responseSuccess
-            : true,
+            : typeof detailsSuccess === 'boolean'
+              ? detailsSuccess
+              : true,
     };
 
     if (
