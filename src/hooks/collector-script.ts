@@ -1304,7 +1304,8 @@ function processHook(raw: string, cliEvent?: string): void {
             : undefined;
     // Kiro IDE sends the outcome of every call as `tool_response_details.success`
     // beside a `tool_response` that is plain text, so a failed read arrives as an
-    // ordinary post. Kiro CLI sends no such object and keeps the default.
+    // ordinary post. Kiro CLI sends it from 3.12.1 on; older builds and engine v2
+    // send none and keep the default.
     const details = data.tool_response_details;
     const detailsSuccess =
       details !== null && typeof details === 'object' && !Array.isArray(details)

@@ -148,8 +148,31 @@ describe('collector and event processor replaying copilot-cli/read-shell-failed-
   });
 });
 
+/** `events` with `tool_use_id` removed, the shape Kiro CLI sent before it numbered its calls. */
+const withoutIds = (events: readonly FixtureEvent[]): FixtureEvent[] =>
+  events.map((e) => {
+    const { tool_use_id: _id, ...payload } = e.payload;
+    return { ...e, payload };
+  });
+
+describe('collector and event processor replaying kiro-cli/read-shell-failed-read with a post sent twice', () => {
+  it('counts each call once, by the id Kiro sends, where the same events without it count more', () => {
+    const fixture = loadPlatformFixture('kiro-cli', 'read-shell-failed-read');
+    expect(fixture.events.some((e) => 'tool_use_id' in e.payload)).toBe(true);
+    const once = countCalls(fixture.events, 'kiro');
+    startOver();
+    const twice = countCalls(withEachPostTwice(fixture.events), 'kiro');
+    startOver();
+    const twiceWithoutIds = countCalls(withEachPostTwice(withoutIds(fixture.events)), 'kiro');
+    expect(once).toHaveLength(3);
+    expect(twice).toHaveLength(3);
+    expect(outcomes(twice)).toEqual(outcomes(once));
+    expect(twiceWithoutIds).toHaveLength(6);
+  });
+});
+
 describe('collector and event processor replaying kiro-cli/parallel-subagents with the subagent posts swapped', () => {
-  it('still pairs both subagent calls, since Kiro sends no id to pair them by', () => {
+  it('still pairs both subagent calls, by the id each pre and post carries', () => {
     const fixture = loadPlatformFixture('kiro-cli', 'parallel-subagents');
     const captured = countCalls(fixture.events, 'kiro');
     startOver();

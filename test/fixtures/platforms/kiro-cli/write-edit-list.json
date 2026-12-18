@@ -2,13 +2,14 @@
   "meta": {
     "platform": "kiro-cli",
     "surface": "cli",
-    "toolVersion": "3.10.2",
-    "capturedOn": "2026-12-10",
+    "toolVersion": "3.12.1",
+    "capturedOn": "2026-12-18",
     "scenario": "write-edit-list",
     "description": "Create a file, edit it by replacing a word, then list the directory (Kiro agent engine v3)",
     "hookLabelSource": "payload"
   },
   "hookEnvNames": [
+    "COPILOT_DEBUG_NONCE",
     "KIRO_CHAT_LOG_FILE",
     "KIRO_CONTENT_COLLECTION_ENABLED",
     "KIRO_CUSTOM_USER_AGENT",
@@ -41,10 +42,11 @@
         "session_id": "sess_00000000-0000-4000-8000-000000000001",
         "hook_event_name": "PreToolUse",
         "cwd": "/work/project",
+        "tool_use_id": "call_fixture-call-0001",
         "tool_name": "fs_write",
         "tool_input": {
           "path": "/work/project/greeting.txt",
-          "text": "hello world"
+          "text": "hello world\n"
         }
       }
     },
@@ -57,9 +59,20 @@
         "tool_name": "fs_write",
         "tool_input": {
           "path": "/work/project/greeting.txt",
-          "text": "hello world"
+          "text": "hello world\n"
         },
-        "tool_response": "Created the /work/project/greeting.txt file."
+        "tool_response": "Created the /work/project/greeting.txt file.",
+        "tool_use_id": "call_fixture-call-0001",
+        "tool_response_details": {
+          "success": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "Created the /work/project/greeting.txt file."
+            }
+          ],
+          "result": {}
+        }
       }
     },
     {
@@ -68,11 +81,12 @@
         "session_id": "sess_00000000-0000-4000-8000-000000000001",
         "hook_event_name": "PreToolUse",
         "cwd": "/work/project",
+        "tool_use_id": "call_fixture-call-0002",
         "tool_name": "str_replace",
         "tool_input": {
           "path": "/work/project/greeting.txt",
-          "oldStr": "world",
-          "newStr": "preflight",
+          "oldStr": "hello world",
+          "newStr": "hello preflight",
           "replace_all": false
         }
       }
@@ -86,11 +100,22 @@
         "tool_name": "str_replace",
         "tool_input": {
           "path": "/work/project/greeting.txt",
-          "oldStr": "world",
-          "newStr": "preflight",
+          "oldStr": "hello world",
+          "newStr": "hello preflight",
           "replace_all": false
         },
-        "tool_response": "Replaced text in /work/project/greeting.txt"
+        "tool_response": "Replaced text in /work/project/greeting.txt",
+        "tool_use_id": "call_fixture-call-0002",
+        "tool_response_details": {
+          "success": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "Replaced text in /work/project/greeting.txt"
+            }
+          ],
+          "result": {}
+        }
       }
     },
     {
@@ -99,11 +124,12 @@
         "session_id": "sess_00000000-0000-4000-8000-000000000001",
         "hook_event_name": "PreToolUse",
         "cwd": "/work/project",
+        "tool_use_id": "call_fixture-call-0003",
         "tool_name": "execute_bash",
         "tool_input": {
-          "command": "ls /work/project/",
-          "description": "List files in workspace",
-          "cwd": null,
+          "command": "ls",
+          "description": "List files in workspace directory",
+          "cwd": "/work/project",
           "start_in_background": null,
           "timeout": null
         }
@@ -117,13 +143,26 @@
         "cwd": "/work/project",
         "tool_name": "execute_bash",
         "tool_input": {
-          "command": "ls /work/project/",
-          "description": "List files in workspace",
-          "cwd": null,
+          "command": "ls",
+          "description": "List files in workspace directory",
+          "cwd": "/work/project",
           "start_in_background": null,
           "timeout": null
         },
-        "tool_response": "Output:\ngreeting.txt\nnotes.txt\n\n\nExit Code: 0"
+        "tool_response": "Output:\ndata.txt\ngreeting.txt\n\n\nExit Code: 0",
+        "tool_use_id": "call_fixture-call-0003",
+        "tool_response_details": {
+          "success": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "Output:\ndata.txt\ngreeting.txt\n\n\nExit Code: 0"
+            }
+          ],
+          "result": {
+            "exit_code": 0
+          }
+        }
       }
     },
     {

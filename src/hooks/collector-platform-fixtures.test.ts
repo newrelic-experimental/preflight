@@ -51,17 +51,19 @@ function replay(fixture: PlatformFixture, platformStamp: string): BufferLine[] {
 const toolLines = (lines: BufferLine[], mode: 'pre' | 'post'): BufferLine[] =>
   lines.filter((l) => l.mode === mode);
 
+// Kiro CLI engine v3 numbers its calls from 3.12.1 on; the 3.10.2 recording and
+// engine v2 carry no id, so the collector mints one.
 describe.each([
-  ['kiro-cli', 'read-shell-failed-read'],
-  ['kiro-cli', 'write-edit-list'],
-  ['kiro-cli', 'mcp-tool'],
-  ['kiro-cli', 'subagent'],
-  ['kiro-cli', 'parallel-subagents'],
-  ['kiro-cli-v2', 'read-shell'],
-  ['kiro-cli-v2', 'write-edit-list'],
-  ['kiro-cli-v2', 'mcp-tool'],
-  ['kiro-cli-v2', 'subagent'],
-])('collector replaying %s/%s', (platform, scenario) => {
+  ['kiro-cli', 'read-shell-failed-read', true],
+  ['kiro-cli', 'write-edit-list', true],
+  ['kiro-cli', 'mcp-tool', false],
+  ['kiro-cli', 'subagent', true],
+  ['kiro-cli', 'parallel-subagents', true],
+  ['kiro-cli-v2', 'read-shell', false],
+  ['kiro-cli-v2', 'write-edit-list', false],
+  ['kiro-cli-v2', 'mcp-tool', false],
+  ['kiro-cli-v2', 'subagent', false],
+])('collector replaying %s/%s', (platform, scenario, sendsId) => {
   const fixture = loadPlatformFixture(platform, scenario);
 
   it('records every hook event, stamped kiro, under the session the payload names', () => {
@@ -81,12 +83,20 @@ describe.each([
     );
   });
 
-  it('gives a tool call the id Kiro does not send, the same on its pre and its post', () => {
+  it('keeps the id Kiro sends on a tool call, or mints one the same on its pre and its post', () => {
     const lines = replay(fixture, 'kiro');
     const pre = toolLines(lines, 'pre');
     const post = toolLines(lines, 'post');
+    const tooled = fixture.events.filter((e) => typeof e.payload.tool_name === 'string');
     expect(pre.length).toBeGreaterThan(0);
-    expect(fixture.events.every((e) => !('tool_use_id' in e.payload))).toBe(true);
+    expect(tooled.every((e) => 'tool_use_id' in e.payload)).toBe(sendsId);
+    expect(tooled.some((e) => 'tool_use_id' in e.payload)).toBe(sendsId);
+    if (sendsId) {
+      const sent = fixture.events
+        .filter((e) => /^pretooluse$/i.test(e.hook))
+        .map((e) => e.payload.tool_use_id);
+      expect(pre.map((l) => l.toolUseId)).toEqual(sent);
+    }
     expect(new Set(pre.map((l) => l.toolUseId)).size).toBe(pre.length);
     expect(post.map((l) => l.toolUseId).sort()).toEqual(pre.map((l) => l.toolUseId).sort());
   });
@@ -113,12 +123,12 @@ describe.each([
 });
 
 describe('collector replaying a Kiro read that fails', () => {
-  it('records the failed read as a successful post, because Kiro sends no failure hook', () => {
+  it('records the failed read as a failed post, from the flag on an ordinary post', () => {
     const fixture = loadPlatformFixture('kiro-cli', 'read-shell-failed-read');
     const lines = replay(fixture, 'kiro');
     const posts = toolLines(lines, 'post');
     expect(posts).toHaveLength(3);
-    expect(posts.every((l) => l.success === true)).toBe(true);
+    expect(posts.map((l) => l.success)).toEqual([true, true, false]);
   });
 });
 
@@ -152,8 +162,9 @@ describe.each([
     'kiro-cli',
     'invoke_sub_agent',
     {
-      description: 'Using a sub-agent to list the files in the workspace directory as requested.',
-      promptLength: 'List the files in the directory /work/project and return the result.'.length,
+      description:
+        'The user explicitly requested that a sub-agent perform the directory listing, so I am delegating the file listing task to it.',
+      promptLength: 286,
       name: 'semantic_reviewer',
     },
   ],
@@ -634,7 +645,10 @@ describe('collector replaying Kiro IDE file tools that send the file as path', (
   });
 });
 
-describe.each([['kiro-ide'], ['kiro-cli']])('collector replaying %s file creation', (platform) => {
+describe.each([
+  ['kiro-ide', 'hello world', 1],
+  ['kiro-cli', 'hello world\n', 2],
+])('collector replaying %s file creation', (platform, text, lineCount) => {
   const lines = (): BufferLine[] =>
     replay(loadPlatformFixture(platform, 'write-edit-list'), 'kiro');
 
@@ -642,8 +656,8 @@ describe.each([['kiro-ide'], ['kiro-cli']])('collector replaying %s file creatio
     const pre = toolLines(lines(), 'pre').find((l) => l.tool === 'fs_write')!;
     expect(pre.toolInput).toEqual({
       file_path: '/work/project/greeting.txt',
-      contentLength: 'hello world'.length,
-      lineCount: 1,
+      contentLength: text.length,
+      lineCount,
     });
     expect(JSON.stringify(pre)).not.toContain('hello world');
   });
@@ -667,11 +681,15 @@ describe('collector replaying a failed Kiro read', () => {
     ]);
   });
 
-  it('records the CLI read of a missing file as it always has, since the CLI sends no flag', () => {
+  it('records the CLI read of a missing file as a failure, from the flag it now sends', () => {
     const posts = toolLines(
       replay(loadPlatformFixture('kiro-cli', 'read-shell-failed-read'), 'kiro'),
       'post',
     );
-    expect(posts.filter((l) => l.tool === 'read_file').map((l) => l.success)).toEqual([true, true]);
+    expect(posts.map((l) => [l.tool, l.success])).toEqual([
+      ['read_file', true],
+      ['execute_bash', true],
+      ['read_file', false],
+    ]);
   });
 });
