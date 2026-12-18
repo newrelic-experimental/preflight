@@ -523,6 +523,190 @@ describe('WeeklySummaryGenerator', () => {
   });
 });
 
+describe('WeeklySummaryGenerator saved weeks', () => {
+  const DAY_MS = 86_400_000;
+  const WEEK = '2026-W16';
+  const { start, end } = getWeekDateRange(WEEK);
+  const day = (n: number) => start.getTime() + n * DAY_MS + 12 * 3_600_000;
+  const settled = end.getTime() + 2 * 3_600_000;
+  const weekFile = (week = WEEK) => join(tmpDir, 'weekly_summaries', `${week}.json`);
+  const onDisk = (week = WEEK) =>
+    JSON.parse(readFileSync(weekFile(week), 'utf-8')) as {
+      totalCostUsd: number;
+      sessionCount: number;
+      version?: number;
+      generatedAt: number;
+    };
+
+  let store: SessionStore;
+  beforeEach(() => {
+    store = new SessionStore({ storagePath: tmpDir });
+  });
+
+  const saveOn = (id: string, n: number, usd = 1, week = WEEK) =>
+    saveAsWriter(
+      store,
+      makeSummary({
+        sessionId: id,
+        startTime: getWeekDateRange(week).start.getTime() + n * DAY_MS + 12 * 3_600_000,
+        estimatedCostUsd: usd,
+      }),
+    );
+  const generatorAt = (nowMs: number, retainSessionsDays: number | null = null) =>
+    new WeeklySummaryGenerator({
+      storagePath: tmpDir,
+      sessionStore: store,
+      retainSessionsDays,
+      now: () => nowMs,
+    });
+  // A week saved on Wednesday, with Monday's and Tuesday's sessions.
+  const saveMidweek = () => {
+    saveOn('mon', 0);
+    saveOn('tue', 1);
+    generatorAt(day(2)).generate(WEEK);
+  };
+
+  it('rebuilds a week saved mid-week once the week is over', () => {
+    saveMidweek();
+    saveOn('fri', 4);
+
+    expect(generatorAt(day(6)).loadRecentWeeks(12)[0]!.totalCostUsd).toBe(2);
+    const [week] = generatorAt(settled).loadRecentWeeks(12);
+    expect(week!.totalCostUsd).toBe(3);
+    expect(week!.sessionCount).toBe(3);
+    expect(onDisk()).toMatchObject({ totalCostUsd: 3, version: 1, generatedAt: settled });
+  });
+
+  it('rebuilds a week saved after it ended by an older totals logic', () => {
+    saveOn('mon', 0);
+    writeFileSync(
+      weekFile(),
+      JSON.stringify({
+        week: WEEK,
+        generatedAt: settled + DAY_MS,
+        sessionCount: 0,
+        totalCostUsd: 0,
+      }),
+    );
+
+    expect(generatorAt(settled + 2 * DAY_MS).loadRecentWeeks(12)[0]!.totalCostUsd).toBe(1);
+    expect(onDisk()).toMatchObject({ totalCostUsd: 1, version: 1 });
+  });
+
+  it('leaves a week saved by a newer totals logic alone', () => {
+    saveOn('mon', 0);
+    generatorAt(settled).generate(WEEK);
+    writeFileSync(weekFile(), JSON.stringify({ ...onDisk(), version: 2, totalCostUsd: 9 }));
+
+    expect(generatorAt(settled + DAY_MS).loadRecentWeeks(12)[0]!.totalCostUsd).toBe(9);
+    expect(onDisk()).toMatchObject({ totalCostUsd: 9, version: 2 });
+  });
+
+  it('leaves a current saved week alone and loads no sessions for it', () => {
+    saveOn('mon', 0);
+    generatorAt(settled).generate(WEEK);
+    const before = readFileSync(weekFile(), 'utf-8');
+    saveOn('late', 3);
+    const load = jest.spyOn(store, 'loadAllSessions');
+
+    expect(generatorAt(settled + DAY_MS).loadRecentWeeks(12)[0]!.totalCostUsd).toBe(1);
+    expect(load).not.toHaveBeenCalled();
+    expect(readFileSync(weekFile(), 'utf-8')).toBe(before);
+  });
+
+  it.each([
+    ['partly', ['fri']],
+    ['fully', []],
+  ])('leaves a week alone when retention may have %s deleted its sessions', (_label, remaining) => {
+    saveMidweek();
+    const before = readFileSync(weekFile(), 'utf-8');
+    rmSync(join(tmpDir, 'sessions'), { recursive: true, force: true });
+    for (const id of remaining) saveOn(id, 4);
+    const later = start.getTime() + 31 * DAY_MS;
+
+    const generator = generatorAt(later, 30);
+    expect(generator.loadRecentWeeks(12)[0]!.totalCostUsd).toBe(2);
+    expect(generator.getLatest()!.totalCostUsd).toBe(2);
+    expect(generator.getWeek(WEEK).totalCostUsd).toBe(2);
+    expect(readFileSync(weekFile(), 'utf-8')).toBe(before);
+  });
+
+  it('rebuilds a week that started inside the retention period', () => {
+    saveMidweek();
+    saveOn('fri', 4);
+
+    const generator = generatorAt(start.getTime() + 29 * DAY_MS, 30);
+    expect(generator.loadRecentWeeks(12)[0]!.totalCostUsd).toBe(3);
+  });
+
+  it('serves the rebuilt week and keeps the old file readable when the write fails', () => {
+    if (process.getuid?.() === 0) return; // root bypasses permission checks
+    saveMidweek();
+    saveOn('fri', 4);
+    const before = readFileSync(weekFile(), 'utf-8');
+    chmodSync(join(tmpDir, 'weekly_summaries'), 0o500);
+    try {
+      expect(generatorAt(settled).loadRecentWeeks(12)[0]!.totalCostUsd).toBe(3);
+      expect(readFileSync(weekFile(), 'utf-8')).toBe(before);
+    } finally {
+      chmodSync(join(tmpDir, 'weekly_summaries'), 0o700);
+    }
+  });
+
+  it('serves the saved week when loading sessions fails', () => {
+    saveMidweek();
+    jest.spyOn(store, 'loadAllSessions').mockImplementation(() => {
+      throw new Error('EIO');
+    });
+
+    expect(generatorAt(settled).loadRecentWeeks(12)[0]!.totalCostUsd).toBe(2);
+    expect(onDisk().totalCostUsd).toBe(2);
+  });
+
+  it('skips an unreadable file and still rebuilds the others', () => {
+    saveMidweek();
+    saveOn('fri', 4);
+    writeFileSync(weekFile('2026-W15'), 'NOT VALID JSON');
+
+    const weeks = generatorAt(settled).loadRecentWeeks(12);
+    expect(weeks.map((w) => [w.week, w.totalCostUsd])).toEqual([[WEEK, 3]]);
+  });
+
+  it('loads sessions once for all stale weeks, and not again', () => {
+    for (const week of ['2026-W14', '2026-W15', WEEK]) {
+      saveOn(`${week}-a`, 0, 1, week);
+      generatorAt(getWeekDateRange(week).start.getTime() + DAY_MS).generate(week);
+      saveOn(`${week}-b`, 4, 1, week);
+    }
+    const load = jest.spyOn(store, 'loadAllSessions');
+
+    const first = generatorAt(settled).loadRecentWeeks(12);
+    expect(first.map((w) => w.totalCostUsd)).toEqual([2, 2, 2]);
+    expect(load).toHaveBeenCalledTimes(1);
+    generatorAt(settled + DAY_MS).loadRecentWeeks(12);
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives the same week whichever of two servers rebuilds it', () => {
+    saveMidweek();
+    saveOn('fri', 4);
+    const a = generatorAt(settled).loadRecentWeeks(12)[0];
+    writeFileSync(weekFile(), JSON.stringify({ ...onDisk(), version: undefined }));
+    const b = generatorAt(settled).loadRecentWeeks(12)[0];
+
+    expect(b).toEqual(a);
+    expect(onDisk()).toEqual(a);
+  });
+
+  it('getWeek rebuilds a stale week', () => {
+    saveMidweek();
+    saveOn('fri', 4);
+
+    expect(generatorAt(settled).getWeek(WEEK).totalCostUsd).toBe(3);
+    expect(onDisk().totalCostUsd).toBe(3);
+  });
+});
+
 describe('WeeklySummaryGenerator and resumed sessions', () => {
   const HOUR_MS = 3_600_000;
   // Wednesday noon UTC, the same local date in almost every zone.

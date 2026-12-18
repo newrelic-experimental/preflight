@@ -1890,6 +1890,7 @@ async function main(): Promise<void> {
     weeklySummaryGenerator = new WeeklySummaryGenerator({
       storagePath: config.storagePath,
       sessionStore,
+      retainSessionsDays: config.retainSessionsDays,
     });
 
     const trendAnalyzer = new TrendAnalyzer({ sessionStore });

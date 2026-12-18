@@ -651,6 +651,7 @@ Weekly aggregate report with per-developer breakdown.
 
 1. Resolves the target week (current ISO week if not specified or `"latest"`)
 2. Loads or generates the weekly summary by aggregating every session active in that week (local Monday 00:00 to the next Monday), counting only the part of each session inside the week: cost from its per-day cost, tool calls from its timeline, and other counts, anti-patterns and efficiency scaled by its share of cost
+   - A saved past week is rebuilt once, an hour after the week ends, when it was saved before then or by an older version of the totals. A week that started more than `retainSessionsDays` ago keeps its saved totals, because retention may have deleted some of its sessions. `"latest"` and the dashboard's weekly view follow the same rule.
 3. Groups metrics by developer
 4. Computes: average efficiency, total cost, test pass rates, tool call counts, anti-pattern counts
 
@@ -949,7 +950,7 @@ Narrative coaching report comparing this week's personal AI coding metrics again
 }
 ```
 
-**Data source:** `WeeklySummaryGenerator.loadRecentWeeks(8)` — pulls up to 8 weeks of `WeeklySummary` from disk, filters to the configured `developer`, and ignores weeks with zero sessions for that developer.
+**Data source:** `WeeklySummaryGenerator.loadRecentWeeks(8)` — pulls up to 8 weeks of `WeeklySummary` from disk (a past week saved before it ended is rebuilt once, as `nr_observe_get_weekly_summary` describes), filters to the configured `developer`, and ignores weeks with zero sessions for that developer.
 
 **How each section is determined:**
 

@@ -22,6 +22,7 @@ import { createLogger } from '../core/index.js';
 import type { SessionStore } from './session-store.js';
 import {
   loadSessionsActiveIn,
+  windowedSessions,
   type ActivityWindow,
   type WindowedSession,
 } from './session-window.js';
@@ -29,6 +30,12 @@ import { getPlatformVisibilityMap } from '../platforms/platform-registry.js';
 import type { PlatformVisibilityLevel } from '../platforms/types.js';
 
 const logger = createLogger('weekly-summary');
+
+/** Bump when a change to the totals would change a saved week. A file without it is older. */
+const TOTALS_VERSION = 1;
+/** How long after a week ends a session write for it may still land. */
+const SETTLE_MS = 60 * 60 * 1000;
+const DAY_MS = 86_400_000;
 
 // ---------------------------------------------------------------------------
 // Types
@@ -51,6 +58,8 @@ export interface PlatformWeeklyStats extends DeveloperWeeklyStats {
 
 export interface WeeklySummary {
   readonly week: string;
+  /** The totals logic that built it. Files saved by older builds have none. */
+  readonly version?: number;
   readonly generatedAt: number;
   readonly developers: string[];
   readonly sessionCount: number;
@@ -147,13 +156,97 @@ export function weekWindow(weekId: string): ActivityWindow {
 // WeeklySummaryGenerator
 // ---------------------------------------------------------------------------
 
+/**
+ * What a saved week needs. `fresh` was built after the week settled by this
+ * totals logic or a newer one. `open` weeks can still change. `kept` weeks may have lost
+ * session files to retention, so rebuilding them would undercount. `stale`
+ * weeks can be rebuilt whole.
+ */
+type SavedWeekState = 'fresh' | 'open' | 'kept' | 'stale';
+
 export class WeeklySummaryGenerator {
   private readonly summariesDir: string;
   private readonly sessionStore: SessionStore;
+  private readonly retainMs: number | null;
+  private readonly now: () => number;
 
-  constructor(options: { storagePath: string; sessionStore: SessionStore }) {
+  constructor(options: {
+    storagePath: string;
+    sessionStore: SessionStore;
+    /** Session retention, as `runRetentionSweep` applies it. */
+    retainSessionsDays?: number | null;
+    now?: () => number;
+  }) {
     this.summariesDir = join(options.storagePath, 'weekly_summaries');
     this.sessionStore = options.sessionStore;
+    const days = options.retainSessionsDays ?? null;
+    this.retainMs = days !== null && days > 0 ? days * DAY_MS : null;
+    this.now = options.now ?? Date.now;
+  }
+
+  /**
+   * Retention deletes a session file once its last write is older than the
+   * retention period. A session active in a week was written after the week
+   * started, so a week that started inside the period still has all of them.
+   */
+  private stateOf(summary: WeeklySummary, nowMs: number): SavedWeekState {
+    const { startMs, endMs } = weekWindow(summary.week);
+    const settledMs = endMs + SETTLE_MS;
+    // A newer version counts as current, so servers of two versions that share
+    // the files do not rebuild each other's weeks.
+    const current = (summary.version ?? 0) >= TOTALS_VERSION;
+    if (current && summary.generatedAt >= settledMs) return 'fresh';
+    if (nowMs < settledMs) return 'open';
+    if (this.retainMs !== null && startMs < nowMs - this.retainMs) return 'kept';
+    return 'stale';
+  }
+
+  /** Rebuilds the stale weeks from one load of their sessions, and saves them. */
+  private refreshed(summaries: WeeklySummary[]): WeeklySummary[] {
+    const nowMs = this.now();
+    try {
+      const stale = summaries.filter((s) => {
+        try {
+          return this.stateOf(s, nowMs) === 'stale';
+        } catch {
+          return false; // not a valid ISO week, so nothing to rebuild it from
+        }
+      });
+      if (stale.length === 0) return summaries;
+      const windows = stale.map((s) => weekWindow(s.week));
+      const sessions = loadSessionsActiveIn((o) => this.sessionStore.loadAllSessions(o), {
+        startMs: Math.min(...windows.map((w) => w.startMs)),
+        endMs: Math.max(...windows.map((w) => w.endMs)),
+      }).map((w) => w.session);
+      const rebuilt = new Map(
+        stale.map((s, i) => [
+          s.week,
+          this.save(aggregateSessions(s.week, windowedSessions(sessions, windows[i]!), nowMs)),
+        ]),
+      );
+      return summaries.map((s) => rebuilt.get(s.week) ?? s);
+    } catch (err) {
+      logger.warn('Failed to refresh weekly summaries; serving the saved ones', {
+        error: String(err),
+      });
+      return summaries;
+    }
+  }
+
+  /** The saved week when it is final or must be kept, else a newly generated one. */
+  getWeek(weekId: string): WeeklySummary {
+    // generate() rejects a malformed id, so it never reaches a file path here.
+    const saved = /^\d{4}-W\d{2}$/.test(weekId) ? this.read(`${weekId}.json`) : null;
+    const state = saved?.week === weekId ? this.stateOf(saved, this.now()) : null;
+    return saved && (state === 'fresh' || state === 'kept') ? saved : this.generate(weekId);
+  }
+
+  private read(file: string): WeeklySummary | null {
+    try {
+      return JSON.parse(readFileSync(join(this.summariesDir, file), 'utf-8')) as WeeklySummary;
+    } catch {
+      return null;
+    }
   }
 
   generate(weekId: string, options: { persist?: boolean } = {}): WeeklySummary {
@@ -166,10 +259,13 @@ export class WeeklySummaryGenerator {
       weekWindow(weekId),
     );
 
-    const summary = aggregateSessions(weekId, weekSessions);
+    const summary = aggregateSessions(weekId, weekSessions, this.now());
+    return options.persist === false ? summary : this.save(summary);
+  }
 
-    if (options.persist === false) return summary;
-
+  /** Writes the summary through a temp file, so a failed write leaves the old file whole. */
+  private save(summary: WeeklySummary): WeeklySummary {
+    const weekId = summary.week;
     if (!existsSync(this.summariesDir)) {
       mkdirSync(this.summariesDir, { recursive: true, mode: 0o700 });
     }
@@ -179,7 +275,7 @@ export class WeeklySummaryGenerator {
     try {
       writeFileSync(tmpFilepath, JSON.stringify(summary, null, 2) + '\n', { mode: 0o600 });
       renameSync(tmpFilepath, filepath);
-      logger.debug('Weekly summary generated', { weekId, sessions: weekSessions.length });
+      logger.debug('Weekly summary generated', { weekId, sessions: summary.sessionCount });
     } catch (err) {
       logger.error('Failed to write weekly summary to disk', { weekId, error: String(err) });
       try {
@@ -206,12 +302,9 @@ export class WeeklySummaryGenerator {
     // callers to every older, still-valid summary.
     for (let i = files.length - 1; i >= 0; i--) {
       const file = files[i]!;
-      try {
-        const raw = readFileSync(join(this.summariesDir, file), 'utf-8');
-        return JSON.parse(raw) as WeeklySummary;
-      } catch {
-        logger.warn('Failed to read weekly summary; trying next-most-recent', { file });
-      }
+      const summary = this.read(file);
+      if (summary) return this.refreshed([summary])[0]!;
+      logger.warn('Failed to read weekly summary; trying next-most-recent', { file });
     }
 
     return null;
@@ -240,15 +333,12 @@ export class WeeklySummaryGenerator {
 
     const results: WeeklySummary[] = [];
     for (const file of files) {
-      try {
-        const raw = readFileSync(join(this.summariesDir, file), 'utf-8');
-        results.push(JSON.parse(raw) as WeeklySummary);
-      } catch {
-        logger.warn('Skipping unreadable weekly summary', { file });
-      }
+      const summary = this.read(file);
+      if (summary) results.push(summary);
+      else logger.warn('Skipping unreadable weekly summary', { file });
     }
 
-    return results;
+    return this.refreshed(results);
   }
 }
 
@@ -260,7 +350,11 @@ export class WeeklySummaryGenerator {
  * Sums each session's part of the week. Cost and tool calls come from the
  * session's in-window share, and the other counts and efficiency scale by its weight.
  */
-function aggregateSessions(weekId: string, sessions: readonly WindowedSession[]): WeeklySummary {
+function aggregateSessions(
+  weekId: string,
+  sessions: readonly WindowedSession[],
+  generatedAt: number,
+): WeeklySummary {
   const perDeveloper = new Map<string, WindowedSession[]>();
   const perPlatform = new Map<string, WindowedSession[]>();
 
@@ -297,7 +391,8 @@ function aggregateSessions(weekId: string, sessions: readonly WindowedSession[])
   const totals = aggregateDeveloperSessions(sessions);
   return {
     week: weekId,
-    generatedAt: Date.now(),
+    version: TOTALS_VERSION,
+    generatedAt,
     developers: [...perDeveloper.keys()].sort(),
     ...totals,
     avgCostPerSession: sessions.length > 0 ? round(totals.totalCostUsd / sessions.length, 4) : 0,
