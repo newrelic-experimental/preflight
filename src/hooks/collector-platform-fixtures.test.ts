@@ -633,3 +633,45 @@ describe('collector replaying Kiro IDE file tools that send the file as path', (
     });
   });
 });
+
+describe.each([['kiro-ide'], ['kiro-cli']])('collector replaying %s file creation', (platform) => {
+  const lines = (): BufferLine[] =>
+    replay(loadPlatformFixture(platform, 'write-edit-list'), 'kiro');
+
+  it('records the file and the length of the text an fs_write created, and no text', () => {
+    const pre = toolLines(lines(), 'pre').find((l) => l.tool === 'fs_write')!;
+    expect(pre.toolInput).toEqual({
+      file_path: '/work/project/greeting.txt',
+      contentLength: 'hello world'.length,
+      lineCount: 1,
+    });
+    expect(JSON.stringify(pre)).not.toContain('hello world');
+  });
+
+  it('repeats the file on the post, which carries it when the pre is missing', () => {
+    const post = toolLines(lines(), 'post').find((l) => l.tool === 'fs_write')!;
+    expect(post.toolInput).toMatchObject({ file_path: '/work/project/greeting.txt' });
+  });
+});
+
+describe('collector replaying a failed Kiro read', () => {
+  it('records the IDE read of a missing file as a failure, and the others as successes', () => {
+    const posts = toolLines(
+      replay(loadPlatformFixture('kiro-ide', 'read-shell-failed-read'), 'kiro'),
+      'post',
+    );
+    expect(posts.map((l) => [l.tool, l.success])).toEqual([
+      ['read_file', true],
+      ['execute_bash', true],
+      ['read_file', false],
+    ]);
+  });
+
+  it('records the CLI read of a missing file as it always has, since the CLI sends no flag', () => {
+    const posts = toolLines(
+      replay(loadPlatformFixture('kiro-cli', 'read-shell-failed-read'), 'kiro'),
+      'post',
+    );
+    expect(posts.filter((l) => l.tool === 'read_file').map((l) => l.success)).toEqual([true, true]);
+  });
+});
