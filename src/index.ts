@@ -601,6 +601,7 @@ const SUBCOMMAND_NAMES = [
   'doctor',
   'local',
   'usage-reports',
+  'cost-audit',
 ] as const;
 type SubcommandName = (typeof SUBCOMMAND_NAMES)[number];
 
@@ -609,7 +610,11 @@ type SubcommandName = (typeof SUBCOMMAND_NAMES)[number];
 // and server commands are excluded and handled by the commander path in dispatchSubcommand.
 const INSTALL_CLI_SUBCOMMANDS = SUBCOMMAND_NAMES.filter(
   (s) =>
-    s !== 'deploy-dashboards' && s !== 'deploy-alerts' && s !== 'server' && s !== 'usage-reports',
+    s !== 'deploy-dashboards' &&
+    s !== 'deploy-alerts' &&
+    s !== 'server' &&
+    s !== 'usage-reports' &&
+    s !== 'cost-audit',
 ) as readonly string[];
 
 function isSubcommand(value: string | undefined): value is SubcommandName {
@@ -627,6 +632,11 @@ export async function dispatchSubcommand(argv: string[]): Promise<number | null>
   if (sub === 'usage-reports') {
     const { runUsageReportsCli } = await import('./usage-reports/cli.js');
     return runUsageReportsCli(argv.slice(3));
+  }
+
+  if (sub === 'cost-audit') {
+    const { runCostAuditCli } = await import('./metrics/cost-audit-cli.js');
+    return runCostAuditCli(argv.slice(3));
   }
 
   // CLI subcommands (install/setup/etc.) delegate entirely to the install CLI.
