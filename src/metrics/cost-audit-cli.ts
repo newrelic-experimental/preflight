@@ -5,9 +5,10 @@
  * it reads are options with defaults.
  */
 
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 
 import { auditTranscripts, type TranscriptSource } from './transcript-cost-audit.js';
 
@@ -64,17 +65,22 @@ function jsonlFilesUnder(dir: string): string[] {
   return found.sort();
 }
 
+function linesOf(path: string): () => AsyncIterable<string> {
+  return () =>
+    createInterface({ input: createReadStream(path, { encoding: 'utf-8' }), crlfDelay: Infinity });
+}
+
 function transcriptsOf(projectsDir: string, sessionId: string): TranscriptSource[] {
   const sources: TranscriptSource[] = [];
   const subagents: TranscriptSource[] = [];
   if (!existsSync(projectsDir)) return sources;
   for (const project of readdirSync(projectsDir)) {
     const parent = join(projectsDir, project, `${sessionId}.jsonl`);
-    if (existsSync(parent)) sources.push({ text: readFileSync(parent, 'utf-8'), subagent: false });
+    if (existsSync(parent)) sources.push({ lines: linesOf(parent), subagent: false });
     const subDir = join(projectsDir, project, sessionId, 'subagents');
     if (existsSync(subDir) && statSync(subDir).isDirectory()) {
       for (const file of jsonlFilesUnder(subDir)) {
-        subagents.push({ text: readFileSync(file, 'utf-8'), subagent: true });
+        subagents.push({ lines: linesOf(file), subagent: true });
       }
     }
   }
@@ -84,7 +90,7 @@ function transcriptsOf(projectsDir: string, sessionId: string): TranscriptSource
 interface SavedSession {
   readonly file: string;
   readonly totalUsd: number | null;
-  readonly daySumUsd: number | null;
+  readonly byDayUsd: Readonly<Record<string, number>> | null;
 }
 
 function savedSessionsOf(storagePath: string, sessionId: string): SavedSession[] {
@@ -103,16 +109,17 @@ function savedSessionsOf(storagePath: string, sessionId: string): SavedSession[]
         return {
           file,
           totalUsd: typeof saved.estimatedCostUsd === 'number' ? saved.estimatedCostUsd : null,
-          daySumUsd:
+          byDayUsd:
             days && typeof days === 'object'
-              ? Object.values(days).reduce<number>(
-                  (sum, v) => sum + (typeof v === 'number' ? v : 0),
-                  0,
+              ? Object.fromEntries(
+                  Object.entries(days).filter(
+                    (entry): entry is [string, number] => typeof entry[1] === 'number',
+                  ),
                 )
               : null,
         };
       } catch {
-        return { file, totalUsd: null, daySumUsd: null };
+        return { file, totalUsd: null, byDayUsd: null };
       }
     });
 }
@@ -126,7 +133,7 @@ function out(line = ''): void {
   process.stdout.write(line + '\n');
 }
 
-export function runCostAuditCli(args: readonly string[]): number {
+export async function runCostAuditCli(args: readonly string[]): Promise<number> {
   const options = parseOptions(args);
   if (typeof options === 'string') {
     process.stderr.write(`${options}\n\n${USAGE}`);
@@ -137,7 +144,7 @@ export function runCostAuditCli(args: readonly string[]): number {
     process.stderr.write(`No transcript for ${options.sessionId} under ${options.projectsDir}\n`);
     return 1;
   }
-  const audit = auditTranscripts(sources);
+  const audit = await auditTranscripts(sources);
   const total = audit.mainUsd + audit.subagentUsd;
 
   out(`Session ${options.sessionId}`);
@@ -152,17 +159,30 @@ export function runCostAuditCli(args: readonly string[]): number {
   );
   out();
   const saved = savedSessionsOf(options.storagePath, options.sessionId);
-  if (saved.length === 0)
+  if (saved.length === 0) {
     out(`No saved session file for this id under ${options.storagePath}/sessions`);
+    out();
+    out('Repriced by day:');
+    for (const [day, dayUsd] of Object.entries(audit.byDayUsd)) out(`  ${day}  ${usd(dayUsd)}`);
+  }
   for (const s of saved) {
     const ratio =
       s.totalUsd !== null && total > 0
         ? ` (${(s.totalUsd / total).toFixed(2)}x the repriced total)`
         : '';
-    out(`Saved ${s.file}: total ${usd(s.totalUsd)}${ratio}, day buckets sum ${usd(s.daySumUsd)}`);
+    const daySum = s.byDayUsd ? Object.values(s.byDayUsd).reduce((sum, v) => sum + v, 0) : null;
+    out(`Saved ${s.file}: total ${usd(s.totalUsd)}${ratio}, day buckets sum ${usd(daySum)}`);
+    out();
+    out('  day         repriced        saved');
+    const days = new Set([...Object.keys(audit.byDayUsd), ...Object.keys(s.byDayUsd ?? {})]);
+    for (const day of [...days].sort()) {
+      const repriced = audit.byDayUsd[day];
+      const savedDay = s.byDayUsd?.[day];
+      out(
+        `  ${day.padEnd(10)}  ${(repriced === undefined ? '-' : usd(repriced)).padStart(12)}  ${(savedDay === undefined ? '-' : usd(savedDay)).padStart(12)}`,
+      );
+    }
+    out();
   }
-  out();
-  out('Repriced by day:');
-  for (const [day, dayUsd] of Object.entries(audit.byDayUsd)) out(`  ${day}  ${usd(dayUsd)}`);
   return 0;
 }

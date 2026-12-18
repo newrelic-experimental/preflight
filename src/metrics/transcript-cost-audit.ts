@@ -4,9 +4,12 @@
  * writes a session file or a cursor.
  *
  * One API call is one message id, counted once whichever transcript line or
- * file repeats it, the first occurrence winning (the rule the usage ledger
- * applies to a live session). A parent transcript's sidechain lines are the
- * subagent turns inlined into it, so only the subagent files supply those.
+ * file repeats it, the first occurrence winning. That is the billed-turn
+ * ledger's rule, the one that decides what a live session is billed. The usage
+ * ledger instead keeps the copy with more tokens, so the two differ if a
+ * message's usage ever grows between its lines. A parent transcript's sidechain
+ * lines are the subagent turns inlined into it, so only the subagent files
+ * supply those.
  */
 
 import type { TokenUsage } from '../core/index.js';
@@ -16,9 +19,10 @@ import { localDateKey } from '../lib/date.js';
 import { priceModelUsage } from './pricing-overlay.js';
 
 export interface TranscriptSource {
-  readonly text: string;
   /** True for a subagent transcript, whose every line is a sidechain turn. */
   readonly subagent: boolean;
+  /** The transcript's lines, opened only when the audit reaches it, so one file is open at a time. */
+  readonly lines: () => Iterable<string> | AsyncIterable<string>;
 }
 
 export interface TranscriptAudit {
@@ -53,7 +57,9 @@ function usageOf(f: {
 }
 
 /** Parent sources first, so a turn in both a parent and a subagent file counts as the parent's. */
-export function auditTranscripts(sources: readonly TranscriptSource[]): TranscriptAudit {
+export async function auditTranscripts(
+  sources: readonly TranscriptSource[],
+): Promise<TranscriptAudit> {
   const seen = new Set<string>();
   const byDay = new Map<string, number>();
   let turns = 0;
@@ -63,7 +69,7 @@ export function auditTranscripts(sources: readonly TranscriptSource[]): Transcri
   let subagentUsd = 0;
 
   for (const source of sources) {
-    for (const line of source.text.split('\n')) {
+    for await (const line of source.lines()) {
       if (!line) continue;
       const { fields } = parseAssistantTurnLine(line);
       if (!fields || !fields.messageId || !fields.model || fields.model === '<synthetic>') continue;
