@@ -51,12 +51,12 @@ function replay(fixture: PlatformFixture, platformStamp: string): BufferLine[] {
 const toolLines = (lines: BufferLine[], mode: 'pre' | 'post'): BufferLine[] =>
   lines.filter((l) => l.mode === mode);
 
-// Kiro CLI engine v3 numbers its calls from 3.12.1 on; the 3.10.2 recording and
-// engine v2 carry no id, so the collector mints one.
+// Kiro CLI engine v3 numbers its calls from 3.12.1 on; engine v2 carries no id,
+// so the collector mints one.
 describe.each([
   ['kiro-cli', 'read-shell-failed-read', true],
   ['kiro-cli', 'write-edit-list', true],
-  ['kiro-cli', 'mcp-tool', false],
+  ['kiro-cli', 'mcp-tool', true],
   ['kiro-cli', 'subagent', true],
   ['kiro-cli', 'parallel-subagents', true],
   ['kiro-cli-v2', 'read-shell', false],
