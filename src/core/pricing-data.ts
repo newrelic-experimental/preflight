@@ -220,13 +220,13 @@ export const MODEL_ALIASES: Record<string, string> = {
 // Built-in pricing table — USD per million tokens
 //
 // Rates last verified against vendor public pricing pages on 2026-12-18:
-// Anthropic, OpenAI, Gemini, Mistral, xAI and Moonshot, except entries the
-// pages no longer list or hide (retired models, xAI's grok-4.20 long-context
-// tier and grok-build-0.1, Mistral Medium and Codestral); Bedrock Claude,
-// Llama and Nova by spot check only; Cohere's command-r-08-2024,
-// command-r7b-12-2024 and command-a-plus-05-2026 not re-read (their rate table
-// is client-rendered); Copilot's MAI-Code and Raptor mini entries from the
-// Copilot page only. Previous full pass 2026-10-26 (every vendor group, incl.
+// Anthropic, OpenAI, Gemini, Mistral, xAI, Moonshot and Bedrock (Claude 4.x/5.x,
+// Llama, Mistral, Nova), except entries the pages no longer list or never
+// publish: retired models, Bedrock Claude 3.x and Sonnet/Opus 4, Mythos
+// Preview and Nova 2 Lite cache reads, xAI's grok-4.20 long-context tier and
+// grok-build-0.1, Mistral Medium and Codestral, and Cohere's Command A+,
+// Command R7B and command-r-08-2024. MAI-Code entries are from the Copilot
+// page only. Previous full pass 2026-10-26 (every vendor group, incl.
 // xAI, Moonshot and MAI-Code; Copilot read by search only), and 2026-08-27
 // before that. Partial passes before the 2026-10-26 one: Anthropic 5.5, GPT-6, Bedrock, xAI,
 // Moonshot, Mistral Large 4 and the Copilot stale-entry notes on 2026-10-07;
@@ -1811,31 +1811,31 @@ export const DEFAULT_PRICING_TABLE: Record<string, ModelPricing> = {
 
   // ---- Mistral ----
   // "-latest" is a real Mistral API alias (currently routes to Mistral
-  // Medium 3.5 / Large 3 / Small 4 respectively) — not our own shorthand.
+  // Medium 3.5 / Large 4 / Small 4 respectively) — not our own shorthand.
   //
-  // Mistral now publishes a cached-input rate (90% off list price) for all
-  // of the current-gen entries below, INCLUDING Ministral 3 — but it's not
-  // modeled here: extractMistralTokens() in tokens.ts hardcodes
-  // cacheReadTokens to 0 (Mistral's Chat Completions usage shape has no
-  // cache-hit count today), so a cacheReadPerMTok here would be dead data
-  // until that extractor gains a field for it. Same reasoning as the
-  // OpenAI GPT-5.6 cache-write omission above.
+  // Mistral Large 4 publishes a cached-input rate ($0.07, 10% of list); Small 4
+  // and Ministral 3 list none (checked 2026-12-18). It's not modeled here:
+  // extractMistralTokens() in tokens.ts hardcodes cacheReadTokens to 0
+  // (Mistral's Chat Completions usage shape has no cache-hit count today), so
+  // a cacheReadPerMTok here would be dead data until that extractor gains a
+  // field for it. Same reasoning as the OpenAI GPT-5.6 cache-write omission
+  // above.
   'mistral-medium-latest': {
     inputPerMTok: 1.5,
     outputPerMTok: 7.5,
     contextWindow: 256_000,
   },
+  // Large 4's docs card lists mistral-large-latest among its API IDs, so this
+  // bills at Large 4's rates (see below).
   'mistral-large-latest': {
-    inputPerMTok: 0.5,
-    outputPerMTok: 1.5,
-    contextWindow: 256_000,
+    inputPerMTok: 0.7,
+    outputPerMTok: 2.1,
+    contextWindow: 1_000_000,
   },
-  // Mistral Large 4 (docs.mistral.ai/models/mistral-large-4-0, v26.10, public
-  // preview since 2026-10-06; API names mistral-large-4 / mistral-large-4-0).
+  // Mistral Large 4 (docs.mistral.ai/models/mistral-large-4-0, v26.10, GA;
+  // API names mistral-large-4 / mistral-large-4-0 / mistral-large-latest).
   // The docs list $0.70 / $2.10 (2026-12-18), down from the $1.36 / $4.18 shown
-  // on 2026-10-26. Cached input ($0.07) is not modeled. 'mistral-large-latest'
-  // above is left at its earlier rates, although Large 4's docs card now lists
-  // that ID among its API names.
+  // on 2026-10-26. Cached input ($0.07) is not modeled.
   'mistral-large-4': {
     inputPerMTok: 0.7,
     outputPerMTok: 2.1,
@@ -1935,9 +1935,12 @@ export const DEFAULT_PRICING_TABLE: Record<string, ModelPricing> = {
     outputPerMTok: 0.6,
     contextWindow: 128_000,
   },
-  // Command A+ is the only Command A model with a published API rate
+  // Command A+ is the only Command A model whose API rate was published
   // (cohere.com/pricing, 128K context and 64K max output per
-  // docs.cohere.com/docs/models, verified 2026-10-26). command-a-03-2025,
+  // docs.cohere.com/docs/models, verified 2026-10-26). On 2026-12-18 neither
+  // cohere.com/pricing (rendered) nor Cohere's pricing docs listed a per-token
+  // rate for Command A+, Command R7B or command-r-08-2024, so those three rates
+  // are unconfirmed rather than known to have changed. command-a-03-2025,
   // -reasoning, -vision and -translate have no published rates and are
   // deliberately absent.
   'command-a-plus-05-2026': {
@@ -2027,6 +2030,8 @@ export const DEFAULT_PRICING_TABLE: Record<string, ModelPricing> = {
     tierInputPerMTok: 4,
     tierOutputPerMTok: 12,
   },
+  // xAI's pricing page lists no API rate for grok-build-0.1 (Grok Build bills
+  // through its own plan), so these rates were unconfirmed on 2026-12-18.
   'grok-build-0.1': {
     inputPerMTok: 1,
     outputPerMTok: 2,
@@ -2158,6 +2163,23 @@ export const DEFAULT_PRICING_TABLE: Record<string, ModelPricing> = {
     inputPerMTok: 0.2,
     outputPerMTok: 1.2,
     cacheReadPerMTok: 0.02,
+    contextWindow: 128_000,
+  },
+  // MAI Code 2 and MAI Code 2 Flash are billed at promotional rates until
+  // 2027-05-17 per Copilot's pricing page (2026-12-18). From that date MAI Code 2
+  // is $1.00 / $0.05 / $5.00 and MAI Code 2 Flash is $0.10 / $0.01 / $0.50
+  // (input / cached input / output). Update both entries then. contextWindow is
+  // an unverified best-effort default, as on mai-code-1.1-flash above.
+  'mai-code-2': {
+    inputPerMTok: 0.5,
+    outputPerMTok: 2.5,
+    cacheReadPerMTok: 0.025,
+    contextWindow: 128_000,
+  },
+  'mai-code-2-flash': {
+    inputPerMTok: 0.05,
+    outputPerMTok: 0.25,
+    cacheReadPerMTok: 0.005,
     contextWindow: 128_000,
   },
 

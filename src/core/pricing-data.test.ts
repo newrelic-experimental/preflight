@@ -397,6 +397,32 @@ describe('DEFAULT_PRICING_TABLE', () => {
     });
   });
 
+  describe('Mistral and MAI-Code models', () => {
+    it('prices mistral-large-latest at the Mistral Large 4 rates it routes to', () => {
+      expect(DEFAULT_PRICING_TABLE['mistral-large-latest']).toEqual(
+        DEFAULT_PRICING_TABLE['mistral-large-4'],
+      );
+      expect(DEFAULT_PRICING_TABLE['mistral-large-4']).toMatchObject({
+        inputPerMTok: 0.7,
+        outputPerMTok: 2.1,
+        contextWindow: 1_000_000,
+      });
+    });
+
+    it('prices mai-code-2 and mai-code-2-flash at their promotional rates', () => {
+      expect(DEFAULT_PRICING_TABLE['mai-code-2']).toMatchObject({
+        inputPerMTok: 0.5,
+        cacheReadPerMTok: 0.025,
+        outputPerMTok: 2.5,
+      });
+      expect(DEFAULT_PRICING_TABLE['mai-code-2-flash']).toMatchObject({
+        inputPerMTok: 0.05,
+        cacheReadPerMTok: 0.005,
+        outputPerMTok: 0.25,
+      });
+    });
+  });
+
   describe('Cohere models', () => {
     it('has command-a-plus-05-2026 with published rates', () => {
       expect(DEFAULT_PRICING_TABLE['command-a-plus-05-2026']).toEqual({
