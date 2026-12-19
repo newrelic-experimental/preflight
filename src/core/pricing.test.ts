@@ -508,7 +508,9 @@ describe('resolveModelPricing', () => {
   it.each([
     ['claude-haiku-5', 0.1, 0.5],
     ['gpt-4', 30, 60],
-    ['mistral-large', 1.36, 4.18],
+    ['mistral-large', 0.7, 2.1],
+    ['open-mistral-nemo', 0.15, 0.15],
+    ['open-mistral-nemo-2407', 0.15, 0.15],
   ])('resolves bare %s through an explicit alias', (name, input, output) => {
     const pricing = resolveModelPricing(name);
     expect(pricing).not.toBeNull();
@@ -566,6 +568,8 @@ describe('resolveModelPricing', () => {
 
   it.each([
     'anthropic.claude-mythos-5',
+    'anthropic.claude-fable-5-2',
+    'anthropic.claude-mythos-5-2',
     'anthropic.claude-opus-4-6-v1',
     'anthropic.claude-sonnet-4-5-20250929-v1:0',
     'anthropic.claude-3-haiku-20240307-v1:0',
