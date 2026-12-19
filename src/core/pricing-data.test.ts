@@ -91,20 +91,50 @@ describe('DEFAULT_PRICING_TABLE', () => {
       expect(p.outputPerMTok).toBe(75);
     });
 
+    it('prices claude-fable-5-2 and claude-mythos-5-2 at $8/$40 with the standard cache multipliers', () => {
+      for (const model of ['claude-fable-5-2', 'claude-mythos-5-2']) {
+        expect(DEFAULT_PRICING_TABLE[model]).toEqual({
+          inputPerMTok: 8,
+          outputPerMTok: 40,
+          thinkingPerMTok: 40,
+          cacheReadPerMTok: 0.2,
+          cacheCreationPerMTok: 10,
+          cacheCreation1hPerMTok: 16,
+          contextWindow: 1_000_000,
+        });
+      }
+    });
+
     it('has claude-haiku-3-5-20241022', () => {
       expect(DEFAULT_PRICING_TABLE['claude-haiku-3-5-20241022']).toBeDefined();
     });
   });
 
   describe('Google Gemini models', () => {
-    it('has gemini-4-argon with introductory rates', () => {
-      expect(DEFAULT_PRICING_TABLE['gemini-4-argon']).toEqual({
-        inputPerMTok: 2,
-        cacheReadPerMTok: 0.1,
-        outputPerMTok: 10,
-        thinkingPerMTok: 10,
+    it('prices the Gemini 4 generation, with argon billing at the Carbon rate it routes to', () => {
+      const carbon = DEFAULT_PRICING_TABLE['gemini-4-carbon'];
+      expect(carbon).toEqual({
+        inputPerMTok: 4,
+        cacheReadPerMTok: 0.2,
+        outputPerMTok: 20,
+        thinkingPerMTok: 20,
         contextWindow: 1_000_000,
       });
+      expect(DEFAULT_PRICING_TABLE['gemini-4-argon']).toEqual(carbon);
+      expect(DEFAULT_PRICING_TABLE['gemini-4-neon']).toMatchObject({
+        inputPerMTok: 3,
+        cacheReadPerMTok: 0.15,
+        outputPerMTok: 15,
+        thinkingPerMTok: 15,
+      });
+      for (const model of ['gemini-helium', 'gemini-4-hydrogen']) {
+        expect(DEFAULT_PRICING_TABLE[model]).toMatchObject({
+          inputPerMTok: 1.5,
+          cacheReadPerMTok: 0.075,
+          outputPerMTok: 7.5,
+          thinkingPerMTok: 7.5,
+        });
+      }
     });
 
     it('has gemini-robotics-er-2-preview with introductory rates', () => {
@@ -213,15 +243,39 @@ describe('DEFAULT_PRICING_TABLE', () => {
     it('has the gpt-5.6 family (Sol/Terra/Luna) with correct rates and flat long-context tier', () => {
       const sol = DEFAULT_PRICING_TABLE['gpt-5.6-sol'];
       expect(sol).toBeDefined();
-      expect(sol.inputPerMTok).toBe(4);
-      expect(sol.outputPerMTok).toBe(20);
+      expect(sol.inputPerMTok).toBe(5);
+      expect(sol.outputPerMTok).toBe(30);
       expect(sol.contextWindow).toBe(1_050_000);
       expect(sol.tierThreshold).toBe(272_000);
-      expect(sol.tierInputPerMTok).toBe(8);
-      expect(sol.tierOutputPerMTok).toBe(30);
+      expect(sol.cacheReadPerMTok).toBe(0.5);
+      expect(sol.tierInputPerMTok).toBe(10);
+      expect(sol.tierOutputPerMTok).toBe(45);
+      expect(sol.tierCacheReadPerMTok).toBe(1);
 
       expect(DEFAULT_PRICING_TABLE['gpt-5.6-terra']).toBeDefined();
       expect(DEFAULT_PRICING_TABLE['gpt-5.6-luna']).toBeDefined();
+    });
+
+    it('prices GPT-6.3/6.2 Astra, GPT-6.2 Sol and GPT-6.1 Terra with the flat >272k tier', () => {
+      const rates: Record<string, [number, number, number]> = {
+        'gpt-6.3-astra': [8, 40, 0.4],
+        'gpt-6.2-astra': [8, 40, 0.4],
+        'gpt-6.2-sol': [2, 10, 0.1],
+        'gpt-6.1-terra': [1, 5, 0.05],
+      };
+      for (const [model, [input, output, cacheRead]] of Object.entries(rates)) {
+        const p = DEFAULT_PRICING_TABLE[model];
+        expect(p).toMatchObject({
+          inputPerMTok: input,
+          outputPerMTok: output,
+          cacheReadPerMTok: cacheRead,
+          contextWindow: 1_050_000,
+          tierThreshold: 272_000,
+          tierInputPerMTok: input * 2,
+          tierOutputPerMTok: output * 1.5,
+          tierCacheReadPerMTok: cacheRead * 2,
+        });
+      }
     });
 
     it('bills long-context cached input at 2x the base cached rate on gpt-5.4/5.5/5.6', () => {
@@ -345,6 +399,32 @@ describe('DEFAULT_PRICING_TABLE', () => {
     });
   });
 
+  describe('Mistral and MAI-Code models', () => {
+    it('prices mistral-large-latest at the Mistral Large 4 rates it routes to', () => {
+      expect(DEFAULT_PRICING_TABLE['mistral-large-latest']).toEqual(
+        DEFAULT_PRICING_TABLE['mistral-large-4'],
+      );
+      expect(DEFAULT_PRICING_TABLE['mistral-large-4']).toMatchObject({
+        inputPerMTok: 0.7,
+        outputPerMTok: 2.1,
+        contextWindow: 1_000_000,
+      });
+    });
+
+    it('prices mai-code-2 and mai-code-2-flash at their promotional rates', () => {
+      expect(DEFAULT_PRICING_TABLE['mai-code-2']).toMatchObject({
+        inputPerMTok: 0.5,
+        cacheReadPerMTok: 0.025,
+        outputPerMTok: 2.5,
+      });
+      expect(DEFAULT_PRICING_TABLE['mai-code-2-flash']).toMatchObject({
+        inputPerMTok: 0.05,
+        cacheReadPerMTok: 0.005,
+        outputPerMTok: 0.25,
+      });
+    });
+  });
+
   describe('Cohere models', () => {
     it('has command-a-plus-05-2026 with published rates', () => {
       expect(DEFAULT_PRICING_TABLE['command-a-plus-05-2026']).toEqual({
@@ -376,6 +456,8 @@ describe('DEFAULT_PRICING_TABLE', () => {
         'anthropic.claude-haiku-5-5',
         'anthropic.claude-fable-5-1',
         'anthropic.claude-mythos-5-1',
+        'anthropic.claude-fable-5-2',
+        'anthropic.claude-mythos-5-2',
       ];
       for (const model of currentGenModels) {
         const geo = DEFAULT_PRICING_TABLE[model];
