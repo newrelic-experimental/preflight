@@ -1825,7 +1825,8 @@ export const DEFAULT_PRICING_TABLE: Record<string, ModelPricing> = {
     outputPerMTok: 7.5,
     contextWindow: 256_000,
   },
-  // Large 4's docs card lists mistral-large-latest among its API IDs, so this
+  // Mistral's function-calling page lists mistral-large-latest under Mistral
+  // Large 4, and Large 4's llms.txt card lists it among its API IDs, so this
   // bills at Large 4's rates (see below).
   'mistral-large-latest': {
     inputPerMTok: 0.7,

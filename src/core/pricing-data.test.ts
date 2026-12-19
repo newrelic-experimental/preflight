@@ -247,8 +247,10 @@ describe('DEFAULT_PRICING_TABLE', () => {
       expect(sol.outputPerMTok).toBe(30);
       expect(sol.contextWindow).toBe(1_050_000);
       expect(sol.tierThreshold).toBe(272_000);
+      expect(sol.cacheReadPerMTok).toBe(0.5);
       expect(sol.tierInputPerMTok).toBe(10);
       expect(sol.tierOutputPerMTok).toBe(45);
+      expect(sol.tierCacheReadPerMTok).toBe(1);
 
       expect(DEFAULT_PRICING_TABLE['gpt-5.6-terra']).toBeDefined();
       expect(DEFAULT_PRICING_TABLE['gpt-5.6-luna']).toBeDefined();
