@@ -8,24 +8,25 @@ Kiro CLI runs one of two agent engines, and their hook payloads differ, so they 
 
 Copilot CLI sends one of two payload shapes depending on where its hooks file lives, so those are filed apart too: `copilot-cli-pascal` is a user-level hooks file (`$COPILOT_HOME/hooks/`) with `PascalCase` event names, which is what `preflight install --copilot` writes by default, and `copilot-cli` is a repository-level file (`.github/hooks/`).
 
-| Scenario                                                                       | `kiro-cli` (v3) | `kiro-cli-v2` | `copilot-cli-pascal` | `copilot-cli` | `kiro-ide` |
-| ------------------------------------------------------------------------------ | --------------- | ------------- | -------------------- | ------------- | ---------- |
-| `read-shell-failed-read` (read, shell, missing)                                | 3.12.1          |               | 1.0.124              | 1.0.118       | 1.7.43     |
-| `read-shell` (read, shell)                                                     |                 | 3.10.2        |                      |               |            |
-| `write-edit-list` (create, edit, list)                                         | 3.12.1          | 3.12.1        | 1.0.124              | 1.0.124       | 1.7.43     |
-| `mcp-tool` (local stdio MCP server)                                            | 3.12.1          | 3.10.2        | 1.0.124              | 1.0.124       |            |
-| `subagent` (delegated directory listing)                                       | 3.12.1          | 3.10.2        | 1.0.124              | 1.0.124       |            |
-| `parallel-subagents` (two subagents started in one step)                       | 3.12.1          |               |                      |               |            |
-| `subagent-nested-session` (3.10.2 subagent with a nested `SessionStart`)       | 3.10.2          |               |                      |               |            |
-| `parallel-subagents-nested-session` (3.10.2, two subagents in one step)        | 3.10.2          |               |                      |               |            |
-| `denied` (shell command refused by a deny rule)                                |                 |               | 1.0.124              | 1.0.124       |            |
-| `installed-project-file` (file `preflight install --copilot --project` writes) |                 |               | 1.0.124              |               |            |
-| `shell-nonzero-exit` (shell command exiting 3, then 0)                         |                 |               | 1.0.125              | 1.0.125       |            |
-| `shell-grep-no-match` (write, then grep that matches nothing)                  |                 |               | 1.0.127              | 1.0.127       |            |
-| `shell-unfinished-killed-background` (still running, killed, background)       |                 |               | 1.0.125              |               |            |
-| `shell-pr-create` (`gh pr create`, then the same command failing)              |                 |               | 1.0.127              | 1.0.128       |            |
-| `skill-and-steering-load` (steering, then skill)                               | 3.12.1          |               |                      |               |            |
-| `skill-slash-command` (skill run with `/<name>`)                               | 3.12.1          |               |                      |               |            |
+| Scenario                                                                          | `kiro-cli` (v3) | `kiro-cli-v2` | `copilot-cli-pascal` | `copilot-cli` | `kiro-ide` |
+| --------------------------------------------------------------------------------- | --------------- | ------------- | -------------------- | ------------- | ---------- |
+| `read-shell-failed-read` (read, shell, missing)                                   | 3.12.1          |               | 1.0.124              | 1.0.118       | 1.7.43     |
+| `read-shell` (read, shell)                                                        |                 | 3.10.2        |                      |               |            |
+| `write-edit-list` (create, edit, list)                                            | 3.12.1          | 3.12.1        | 1.0.124              | 1.0.124       | 1.7.43     |
+| `mcp-tool` (local stdio MCP server)                                               | 3.12.1          | 3.10.2        | 1.0.124              | 1.0.124       |            |
+| `subagent` (delegated directory listing)                                          | 3.12.1          | 3.10.2        | 1.0.124              | 1.0.124       |            |
+| `parallel-subagents` (two subagents started in one step)                          | 3.12.1          |               |                      |               |            |
+| `subagent-nested-session` (3.10.2 subagent with a nested `SessionStart`)          | 3.10.2          |               |                      |               |            |
+| `parallel-subagents-nested-session` (3.10.2, two subagents in one step)           | 3.10.2          |               |                      |               |            |
+| `denied` (shell command refused by a deny rule)                                   |                 |               | 1.0.124              | 1.0.124       |            |
+| `installed-project-file` (file `preflight install --copilot --project` writes)    |                 |               | 1.0.124              |               |            |
+| `shell-nonzero-exit` (shell command exiting 3, then 0)                            |                 |               | 1.0.125              | 1.0.125       |            |
+| `shell-grep-no-match` (write, then grep that matches nothing)                     |                 |               | 1.0.127              | 1.0.127       |            |
+| `shell-unfinished-killed-background` (still running, killed, background)          |                 |               | 1.0.125              |               |            |
+| `shell-pr-create` (`gh pr create`, then the same command failing)                 |                 |               | 1.0.127              | 1.0.128       |            |
+| `skill-and-steering-load` (steering, then skill)                                  | 3.12.1          |               |                      |               |            |
+| `skill-and-steering-load-pres-first` (3.10.2, both loads open before either post) | 3.10.2          |               |                      |               |            |
+| `skill-slash-command` (skill run with `/<name>`)                                  | 3.12.1          |               |                      |               |            |
 
 Kiro IDE (`kiro-ide`) is filed apart too, because its payloads differ from Kiro CLI's. Both IDE scenarios were recorded in one chat session on 2026-12-17, from workspace `.kiro/hooks/*.json` files for `PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `Stop` and `SessionStart`, and split at the `Stop` event between the two prompts. Every capture is dated 2026-12-10 except the two skill scenarios, which are dated 2026-12-11, `installed-project-file`, which is dated 2026-12-13, `parallel-subagents` and the two shell exit scenarios, which are dated 2026-12-15, and `shell-pr-create`, which is dated 2026-12-17. In `shell-pr-create` the repository name is replaced with a placeholder, and the second `gh pr create` exits 1 with the existing PR's URL in its text. The tools update themselves, so each capture run checked the tool version before and after and the file records the version it ran on. Kiro v2 would not attempt the missing-file read, so it has no failed-read fixture. Kiro ran an untrusted shell command without refusing it in headless mode, so Kiro has no denied fixture. The two skill scenarios were recorded on engine v3 only, from a workspace `.kiro/hooks/*.json` file; engine v2 was not recorded loading a skill.
 

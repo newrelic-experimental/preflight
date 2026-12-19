@@ -59,6 +59,7 @@ describe.each([
   ['kiro-cli', 'mcp-tool', true],
   ['kiro-cli', 'subagent', true],
   ['kiro-cli', 'parallel-subagents', true],
+  ['kiro-cli', 'skill-and-steering-load-pres-first', false],
   ['kiro-cli', 'subagent-nested-session', false],
   ['kiro-cli', 'parallel-subagents-nested-session', false],
   ['kiro-cli-v2', 'read-shell', false],

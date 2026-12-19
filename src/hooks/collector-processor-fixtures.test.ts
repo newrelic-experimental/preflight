@@ -83,7 +83,7 @@ describe('collector and event processor replaying a recording in the order it wa
   });
 
   it('pairs the two context loads Kiro opens before either post', () => {
-    const fixture = loadPlatformFixture('kiro-cli', 'skill-and-steering-load');
+    const fixture = loadPlatformFixture('kiro-cli', 'skill-and-steering-load-pres-first');
     const records = countCalls(fixture.events, 'kiro');
     expect(records).toHaveLength(2);
     expect(records.every((r) => r.durationMs !== null)).toBe(true);
