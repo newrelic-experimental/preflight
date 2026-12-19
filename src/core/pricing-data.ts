@@ -54,6 +54,11 @@ export const MODEL_ALIASES: Record<string, string> = {
   // Mistral: bare family name routes to the current generation, not to
   // whichever 'mistral-large-*' key forward-prefix matching happens to pick.
   'mistral-large': 'mistral-large-4',
+  // Mistral NeMo's real API IDs (per its docs card). The table key
+  // 'mistral-nemo' is not a prefix of either, so without these a retired-model
+  // backfill prices them at $0.
+  'open-mistral-nemo': 'mistral-nemo',
+  'open-mistral-nemo-2407': 'mistral-nemo',
 
   // AWS Bedrock geo cross-region inference profile IDs. These are a
   // different kind of alias than the family-name shortcuts above — each is
@@ -113,6 +118,14 @@ export const MODEL_ALIASES: Record<string, string> = {
   'eu.anthropic.claude-mythos-5-1': 'anthropic.claude-mythos-5-1',
   'au.anthropic.claude-mythos-5-1': 'anthropic.claude-mythos-5-1',
   'jp.anthropic.claude-mythos-5-1': 'anthropic.claude-mythos-5-1',
+  'us.anthropic.claude-fable-5-2': 'anthropic.claude-fable-5-2',
+  'eu.anthropic.claude-fable-5-2': 'anthropic.claude-fable-5-2',
+  'au.anthropic.claude-fable-5-2': 'anthropic.claude-fable-5-2',
+  'jp.anthropic.claude-fable-5-2': 'anthropic.claude-fable-5-2',
+  'us.anthropic.claude-mythos-5-2': 'anthropic.claude-mythos-5-2',
+  'eu.anthropic.claude-mythos-5-2': 'anthropic.claude-mythos-5-2',
+  'au.anthropic.claude-mythos-5-2': 'anthropic.claude-mythos-5-2',
+  'jp.anthropic.claude-mythos-5-2': 'anthropic.claude-mythos-5-2',
   'us.anthropic.claude-mythos-preview': 'anthropic.claude-mythos-preview',
   'eu.anthropic.claude-mythos-preview': 'anthropic.claude-mythos-preview',
   'au.anthropic.claude-mythos-preview': 'anthropic.claude-mythos-preview',
@@ -206,10 +219,16 @@ export const MODEL_ALIASES: Record<string, string> = {
 // ---------------------------------------------------------------------------
 // Built-in pricing table — USD per million tokens
 //
-// Rates last fully verified against vendor public pricing pages on
-// 2026-10-26 (every vendor group, incl. xAI, Moonshot and MAI-Code; Copilot
-// read by search only). Earlier full
-// pass 2026-08-27. Partial passes since then: Anthropic 5.5, GPT-6, Bedrock, xAI,
+// Rates last verified against vendor public pricing pages on 2026-12-18:
+// Anthropic, OpenAI, Gemini, Mistral, xAI and Moonshot, except entries the
+// pages no longer list or hide (retired models, xAI's grok-4.20 long-context
+// tier and grok-build-0.1, Mistral Medium and Codestral); Bedrock Claude,
+// Llama and Nova by spot check only; Cohere's command-r-08-2024,
+// command-r7b-12-2024 and command-a-plus-05-2026 not re-read (their rate table
+// is client-rendered); Copilot's MAI-Code and Raptor mini entries from the
+// Copilot page only. Previous full pass 2026-10-26 (every vendor group, incl.
+// xAI, Moonshot and MAI-Code; Copilot read by search only), and 2026-08-27
+// before that. Partial passes before the 2026-10-26 one: Anthropic 5.5, GPT-6, Bedrock, xAI,
 // Moonshot, Mistral Large 4 and the Copilot stale-entry notes on 2026-10-07;
 // OpenAI long-context cache tiers, xAI cache tiers and Moonshot cache writes
 // on 2026-10-08:
@@ -269,8 +288,7 @@ export const DEFAULT_PRICING_TABLE: Record<string, ModelPricing> = {
   },
   // Extends Fable 5 at the same input/output prices, with cache reads at a
   // quarter of the usual 0.1x-input multiplier (0.025x here) — cache
-  // writes are unaffected, still the standard 1.25x-input rate. GA, labeled
-  // "Latest" on docs.claude.com.
+  // writes are unaffected, still the standard 1.25x-input rate. GA.
   'claude-fable-5-1': {
     inputPerMTok: 10,
     outputPerMTok: 50,
@@ -290,6 +308,30 @@ export const DEFAULT_PRICING_TABLE: Record<string, ModelPricing> = {
     cacheReadPerMTok: 0.25,
     cacheCreationPerMTok: 12.5,
     cacheCreation1hPerMTok: 20,
+    contextWindow: 1_000_000,
+  },
+  // Fable 5.2 is priced below Fable 5.1: $8/$40, cache reads at 0.025x input
+  // ($0.20), 5m cache write at the standard 1.25x ($10) and 1h write at 2x
+  // ($16). Listed as the current "Latest" model on platform.claude.com.
+  'claude-fable-5-2': {
+    inputPerMTok: 8,
+    outputPerMTok: 40,
+    thinkingPerMTok: 40,
+    cacheReadPerMTok: 0.2,
+    cacheCreationPerMTok: 10,
+    cacheCreation1hPerMTok: 16,
+    contextWindow: 1_000_000,
+  },
+  // Same rates as Fable 5.2, read from AWS's Bedrock pricing page where
+  // Mythos 5.2 is priced identically. Invite-only, same limited availability
+  // as claude-mythos-5-1.
+  'claude-mythos-5-2': {
+    inputPerMTok: 8,
+    outputPerMTok: 40,
+    thinkingPerMTok: 40,
+    cacheReadPerMTok: 0.2,
+    cacheCreationPerMTok: 10,
+    cacheCreation1hPerMTok: 16,
     contextWindow: 1_000_000,
   },
   // Opus 5.5 is the newest Opus: $4/$20 (below Opus 5's $5/$25), with cache
@@ -520,17 +562,46 @@ export const DEFAULT_PRICING_TABLE: Record<string, ModelPricing> = {
     thinkingPerMTok: 3.75,
     contextWindow: 1_000_000,
   },
-  // Gemini 4 Argon: flagship reasoning model. Introductory $2/$10 (cache read
-  // $0.10) through 2026-11-30; Google lists $4/$20 (cache $0.20) from
-  // 2026-12-01, so bump these rates once that date passes. Output price includes
-  // thinking tokens. Explicit caching is unsupported (implicit only), and Google
-  // publishes no context window (1M is its stated long-decode ceiling), so
-  // contextWindow is best-effort. Verified 2026-10-26.
+  // Gemini 4 generation. Output price includes thinking tokens, and explicit
+  // caching is unsupported (implicit only). Rates and the 1,048,576-token
+  // context window (rounded to 1M, like the other Gemini entries) are from
+  // Google's pricing and model pages, 2026-12-18.
+  'gemini-4-carbon': {
+    inputPerMTok: 4,
+    cacheReadPerMTok: 0.2,
+    outputPerMTok: 20,
+    thinkingPerMTok: 20,
+    contextWindow: 1_000_000,
+  },
+  'gemini-4-neon': {
+    inputPerMTok: 3,
+    cacheReadPerMTok: 0.15,
+    outputPerMTok: 15,
+    thinkingPerMTok: 15,
+    contextWindow: 1_000_000,
+  },
+  'gemini-helium': {
+    inputPerMTok: 1.5,
+    cacheReadPerMTok: 0.075,
+    outputPerMTok: 7.5,
+    thinkingPerMTok: 7.5,
+    contextWindow: 1_000_000,
+  },
+  'gemini-4-hydrogen': {
+    inputPerMTok: 1.5,
+    cacheReadPerMTok: 0.075,
+    outputPerMTok: 7.5,
+    thinkingPerMTok: 7.5,
+    contextWindow: 1_000_000,
+  },
+  // Deprecated: since 2026-12-15 Google routes requests for gemini-4-argon to
+  // gemini-4-carbon "at Gemini 4 Carbon rates", so this entry bills Carbon's.
+  // Its introductory $2/$10 (cache $0.10) ended 2026-11-30.
   'gemini-4-argon': {
-    inputPerMTok: 2,
-    cacheReadPerMTok: 0.1,
-    outputPerMTok: 10,
-    thinkingPerMTok: 10,
+    inputPerMTok: 4,
+    cacheReadPerMTok: 0.2,
+    outputPerMTok: 20,
+    thinkingPerMTok: 20,
     contextWindow: 1_000_000,
   },
   'gemini-3.6-flash': {
@@ -750,6 +821,50 @@ export const DEFAULT_PRICING_TABLE: Record<string, ModelPricing> = {
   // tierCacheReadPerMTok). Same 1.25x cache-write multiplier as GPT-5.6 (not
   // modeled — see the GPT-5.6 note below).
   // gpt-6-sol is superseded by gpt-6.1-sol but remains billable.
+  // GPT-6.3/6.2 Astra, GPT-6.2 Sol and GPT-6.1 Terra: standard short-context
+  // rates and the >272k tier from OpenAI's pricing page (2026-12-18); each
+  // model page states a 1,050,000 context window. The Sol and Terra tiers
+  // double input and cache reads and bill output at 1.5x, as the Astra tier does.
+  'gpt-6.3-astra': {
+    inputPerMTok: 8,
+    outputPerMTok: 40,
+    cacheReadPerMTok: 0.4,
+    contextWindow: 1_050_000,
+    tierThreshold: 272_000,
+    tierCacheReadPerMTok: 0.8,
+    tierInputPerMTok: 16,
+    tierOutputPerMTok: 60,
+  },
+  'gpt-6.2-astra': {
+    inputPerMTok: 8,
+    outputPerMTok: 40,
+    cacheReadPerMTok: 0.4,
+    contextWindow: 1_050_000,
+    tierThreshold: 272_000,
+    tierCacheReadPerMTok: 0.8,
+    tierInputPerMTok: 16,
+    tierOutputPerMTok: 60,
+  },
+  'gpt-6.2-sol': {
+    inputPerMTok: 2,
+    outputPerMTok: 10,
+    cacheReadPerMTok: 0.1,
+    contextWindow: 1_050_000,
+    tierThreshold: 272_000,
+    tierCacheReadPerMTok: 0.2,
+    tierInputPerMTok: 4,
+    tierOutputPerMTok: 15,
+  },
+  'gpt-6.1-terra': {
+    inputPerMTok: 1,
+    outputPerMTok: 5,
+    cacheReadPerMTok: 0.05,
+    contextWindow: 1_050_000,
+    tierThreshold: 272_000,
+    tierCacheReadPerMTok: 0.1,
+    tierInputPerMTok: 2,
+    tierOutputPerMTok: 7.5,
+  },
   'gpt-6-astra': {
     inputPerMTok: 10,
     outputPerMTok: 50,
@@ -801,21 +916,18 @@ export const DEFAULT_PRICING_TABLE: Record<string, ModelPricing> = {
   // output" and are silent on cached input, but the pricing page's "Long
   // context cached input" column (verified 2026-10-26) lists 2x the base
   // cached rate for GPT-5.4/5.5/5.6, so tierCacheReadPerMTok is set to match.
-  // $4/$20 is promotional pricing per OpenAI's own model page: "a 20%
-  // reduction in input pricing and a 33% reduction in output pricing"
-  // versus GPT-5.5 ($5/$30), "available at least through November 21,
-  // 2026." OpenAI does not state what the reverted/list rate would be
-  // after that date, or a "% off" figure for Sol itself — re-check
-  // against the live model page once that date passes.
+  // List rates ($5/$30, long context $10/$45) per OpenAI's pricing page
+  // (2026-12-18). An earlier $4/$20 promotional rate ran "at least through
+  // November 21, 2026" and is no longer shown.
   'gpt-5.6-sol': {
-    inputPerMTok: 4,
-    outputPerMTok: 20,
-    cacheReadPerMTok: 0.4,
+    inputPerMTok: 5,
+    outputPerMTok: 30,
+    cacheReadPerMTok: 0.5,
     contextWindow: 1_050_000,
     tierThreshold: 272_000,
-    tierCacheReadPerMTok: 0.8,
-    tierInputPerMTok: 8,
-    tierOutputPerMTok: 30,
+    tierCacheReadPerMTok: 1,
+    tierInputPerMTok: 10,
+    tierOutputPerMTok: 45,
   },
   'gpt-5.6-terra': {
     inputPerMTok: 2,
@@ -1183,6 +1295,23 @@ export const DEFAULT_PRICING_TABLE: Record<string, ModelPricing> = {
     cacheCreation1hPerMTok: 22.0,
     contextWindow: 1_000_000,
   },
+  // Fable 5.2 and Mythos 5.2 geo rates read from AWS's pricing page (2026-12-18).
+  'anthropic.claude-fable-5-2': {
+    inputPerMTok: 8.8,
+    outputPerMTok: 44,
+    cacheReadPerMTok: 0.22,
+    cacheCreationPerMTok: 11,
+    cacheCreation1hPerMTok: 17.6,
+    contextWindow: 1_000_000,
+  },
+  'anthropic.claude-mythos-5-2': {
+    inputPerMTok: 8.8,
+    outputPerMTok: 44,
+    cacheReadPerMTok: 0.22,
+    cacheCreationPerMTok: 11,
+    cacheCreation1hPerMTok: 17.6,
+    contextWindow: 1_000_000,
+  },
   'anthropic.claude-opus-5': {
     inputPerMTok: 5.5,
     outputPerMTok: 27.5,
@@ -1469,6 +1598,24 @@ export const DEFAULT_PRICING_TABLE: Record<string, ModelPricing> = {
     cacheCreation1hPerMTok: 20.0,
     contextWindow: 1_000_000,
   },
+  // Fable 5.2 and Mythos 5.2 global rates read from AWS's pricing page
+  // (2026-12-18); the geo rows above are 1.1x these.
+  'global.anthropic.claude-fable-5-2': {
+    inputPerMTok: 8,
+    outputPerMTok: 40,
+    cacheReadPerMTok: 0.2,
+    cacheCreationPerMTok: 10,
+    cacheCreation1hPerMTok: 16.0,
+    contextWindow: 1_000_000,
+  },
+  'global.anthropic.claude-mythos-5-2': {
+    inputPerMTok: 8,
+    outputPerMTok: 40,
+    cacheReadPerMTok: 0.2,
+    cacheCreationPerMTok: 10,
+    cacheCreation1hPerMTok: 16.0,
+    contextWindow: 1_000_000,
+  },
   // Sonnet 4 is priced identically in the Geo and Global tiers on the AWS page.
   'global.anthropic.claude-sonnet-4-20250514-v1:0': {
     inputPerMTok: 3,
@@ -1685,18 +1832,18 @@ export const DEFAULT_PRICING_TABLE: Record<string, ModelPricing> = {
   },
   // Mistral Large 4 (docs.mistral.ai/models/mistral-large-4-0, v26.10, public
   // preview since 2026-10-06; API names mistral-large-4 / mistral-large-4-0).
-  // The preview sale ($0.68 / $2.09) is no longer shown on the docs page as of
-  // 2026-10-26, which lists only the $1.36 / $4.18 list price. Cached input
-  // ($0.14) is not modeled. 'mistral-large-latest' above is deliberately
-  // unchanged: the docs don't say it now routes here.
+  // The docs list $0.70 / $2.10 (2026-12-18), down from the $1.36 / $4.18 shown
+  // on 2026-10-26. Cached input ($0.07) is not modeled. 'mistral-large-latest'
+  // above is left at its earlier rates, although Large 4's docs card now lists
+  // that ID among its API names.
   'mistral-large-4': {
-    inputPerMTok: 1.36,
-    outputPerMTok: 4.18,
+    inputPerMTok: 0.7,
+    outputPerMTok: 2.1,
     contextWindow: 1_000_000,
   },
   'mistral-large-4-0': {
-    inputPerMTok: 1.36,
-    outputPerMTok: 4.18,
+    inputPerMTok: 0.7,
+    outputPerMTok: 2.1,
     contextWindow: 1_000_000,
   },
   'mistral-small-latest': {
