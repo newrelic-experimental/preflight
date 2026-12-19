@@ -2,13 +2,14 @@
   "meta": {
     "platform": "kiro-cli",
     "surface": "cli",
-    "toolVersion": "3.10.2",
-    "capturedOn": "2026-12-10",
+    "toolVersion": "3.12.1",
+    "capturedOn": "2026-12-18",
     "scenario": "subagent",
     "description": "Delegate a directory listing to a subagent (Kiro agent engine v3)",
     "hookLabelSource": "payload"
   },
   "hookEnvNames": [
+    "COPILOT_DEBUG_NONCE",
     "KIRO_CHAT_LOG_FILE",
     "KIRO_CONTENT_COLLECTION_ENABLED",
     "KIRO_CUSTOM_USER_AGENT",
@@ -24,7 +25,7 @@
         "session_id": "sess_00000000-0000-4000-8000-000000000001",
         "hook_event_name": "UserPromptSubmit",
         "cwd": "/work/project",
-        "prompt": "Use a subagent to list the files in this directory, then report what it found in one sentence."
+        "prompt": "Use a subagent to list the files in the current directory and report the names."
       }
     },
     {
@@ -41,23 +42,16 @@
         "session_id": "sess_00000000-0000-4000-8000-000000000001",
         "hook_event_name": "PreToolUse",
         "cwd": "/work/project",
+        "tool_use_id": "call_fixture-call-0001",
         "tool_name": "invoke_sub_agent",
         "tool_input": {
           "name": "semantic_reviewer",
-          "prompt": "List the files in the directory /work/project and return the result.",
-          "explanation": "Using a sub-agent to list the files in the workspace directory as requested.",
+          "prompt": "List the files in the workspace root directory \"/work/project\" (the current directory). Use a shell command such as `ls -A` there. Report the exact names of the files and subdirectories you find, excluding nothing. Do not write a review document; just return the listing as your result.",
+          "explanation": "The user explicitly requested that a sub-agent perform the directory listing, so I am delegating the file listing task to it.",
           "preset": null,
           "contextFiles": [],
           "specTask": null
         }
-      }
-    },
-    {
-      "hook": "SessionStart",
-      "payload": {
-        "session_id": "sess_00000000-0000-4000-8000-000000000001",
-        "hook_event_name": "SessionStart",
-        "cwd": "/work/project"
       }
     },
     {
@@ -66,7 +60,7 @@
         "session_id": "sess_00000000-0000-4000-8000-000000000001",
         "hook_event_name": "UserPromptSubmit",
         "cwd": "/work/project",
-        "prompt": "List the files in the directory /work/project and return the result."
+        "prompt": "List the files in the workspace root directory \"/work/project\" (the current directory). Use a shell command such as `ls -A` there. Report the exact names of the files and subdirectories you find, excluding nothing. Do not write a review document; just return the listing as your result."
       }
     },
     {
@@ -75,11 +69,12 @@
         "session_id": "sess_00000000-0000-4000-8000-000000000001",
         "hook_event_name": "PreToolUse",
         "cwd": "/work/project",
+        "tool_use_id": "call_fixture-call-0002",
         "tool_name": "execute_bash",
         "tool_input": {
-          "command": "ls /work/project",
-          "description": "List files in the project directory",
-          "cwd": null,
+          "command": "ls -A /work/project",
+          "description": "List workspace root directory contents",
+          "cwd": "/work/project",
           "run_in_background": false,
           "timeout": null
         }
@@ -93,13 +88,26 @@
         "cwd": "/work/project",
         "tool_name": "execute_bash",
         "tool_input": {
-          "command": "ls /work/project",
-          "description": "List files in the project directory",
-          "cwd": null,
+          "command": "ls -A /work/project",
+          "description": "List workspace root directory contents",
+          "cwd": "/work/project",
           "run_in_background": false,
           "timeout": null
         },
-        "tool_response": "Output:\nnotes.txt\n\n\nExit Code: 0"
+        "tool_response": "Output:\n.kiro\ndata.txt\n\n\nExit Code: 0",
+        "tool_use_id": "call_fixture-call-0002",
+        "tool_response_details": {
+          "success": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "Output:\n.kiro\ndata.txt\n\n\nExit Code: 0"
+            }
+          ],
+          "result": {
+            "exit_code": 0
+          }
+        }
       }
     },
     {
@@ -111,13 +119,24 @@
         "tool_name": "invoke_sub_agent",
         "tool_input": {
           "name": "semantic_reviewer",
-          "prompt": "List the files in the directory /work/project and return the result.",
-          "explanation": "Using a sub-agent to list the files in the workspace directory as requested.",
+          "prompt": "List the files in the workspace root directory \"/work/project\" (the current directory). Use a shell command such as `ls -A` there. Report the exact names of the files and subdirectories you find, excluding nothing. Do not write a review document; just return the listing as your result.",
+          "explanation": "The user explicitly requested that a sub-agent perform the directory listing, so I am delegating the file listing task to it.",
           "preset": null,
           "contextFiles": [],
           "specTask": null
         },
-        "tool_response": "The directory contains one file: `notes.txt`."
+        "tool_response": "The workspace root `/work/project` contains exactly two entries:\n\n- `.kiro` (directory)\n- `data.txt` (file)",
+        "tool_use_id": "call_fixture-call-0001",
+        "tool_response_details": {
+          "success": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "The workspace root `/work/project` contains exactly two entries:\n\n- `.kiro` (directory)\n- `data.txt` (file)"
+            }
+          ],
+          "result": {}
+        }
       }
     },
     {

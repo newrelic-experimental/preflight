@@ -2,13 +2,14 @@
   "meta": {
     "platform": "kiro-cli",
     "surface": "cli",
-    "toolVersion": "3.10.2",
-    "capturedOn": "2026-12-10",
+    "toolVersion": "3.12.1",
+    "capturedOn": "2026-12-19",
     "scenario": "mcp-tool",
     "description": "Call the echo tool of a local stdio MCP server (Kiro agent engine v3)",
     "hookLabelSource": "payload"
   },
   "hookEnvNames": [
+    "COPILOT_DEBUG_NONCE",
     "KIRO_CHAT_LOG_FILE",
     "KIRO_CONTENT_COLLECTION_ENABLED",
     "KIRO_CUSTOM_USER_AGENT",
@@ -41,6 +42,7 @@
         "session_id": "sess_00000000-0000-4000-8000-000000000001",
         "hook_event_name": "PreToolUse",
         "cwd": "/work/project",
+        "tool_use_id": "call_fixture-call-0001",
         "tool_name": "tool_load",
         "tool_input": {
           "tool_ids": ["echo::echo"]
@@ -57,7 +59,18 @@
         "tool_input": {
           "tool_ids": ["echo::echo"]
         },
-        "tool_response": "{\n  \"loaded\": [\n    {\n      \"tool_id\": \"tool::echo::echo\",\n      \"resource_identity\": {\n        \"kind\": \"mcp\",\n        \"serverName\": \"echo\",\n        \"toolName\": \"echo\"\n      },\n      \"description\": \"Echo the text back\",\n      \"input_schema\": {\n        \"type\": \"object\",\n        \"properties\": {\n          \"text\": {\n            \"type\": \"string\"\n          }\n        },\n        \"required\": [\n          \"text\"\n        ]\n      }\n    }\n  ],\n  \"not_found\": [],\n  \"tool_id_format\": \"resource-v2\",\n  \"note\": \"Call tool_call with the same tool_id and arguments matching its input_schema. Load it again only if the schema is no longer in context.\"\n}"
+        "tool_response": "{\n  \"loaded\": [\n    {\n      \"tool_id\": \"tool::echo::echo\",\n      \"resource_identity\": {\n        \"kind\": \"mcp\",\n        \"serverName\": \"echo\",\n        \"toolName\": \"echo\"\n      },\n      \"description\": \"Echo the text back\",\n      \"input_schema\": {\n        \"type\": \"object\",\n        \"properties\": {\n          \"text\": {\n            \"type\": \"string\"\n          }\n        },\n        \"required\": [\n          \"text\"\n        ]\n      }\n    }\n  ],\n  \"not_found\": [],\n  \"tool_id_format\": \"resource-v2\",\n  \"note\": \"Call tool_call with the same tool_id and arguments matching its input_schema. Load it again only if the schema is no longer in context.\"\n}",
+        "tool_use_id": "call_fixture-call-0001",
+        "tool_response_details": {
+          "success": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "{\n  \"loaded\": [\n    {\n      \"tool_id\": \"tool::echo::echo\",\n      \"resource_identity\": {\n        \"kind\": \"mcp\",\n        \"serverName\": \"echo\",\n        \"toolName\": \"echo\"\n      },\n      \"description\": \"Echo the text back\",\n      \"input_schema\": {\n        \"type\": \"object\",\n        \"properties\": {\n          \"text\": {\n            \"type\": \"string\"\n          }\n        },\n        \"required\": [\n          \"text\"\n        ]\n      }\n    }\n  ],\n  \"not_found\": [],\n  \"tool_id_format\": \"resource-v2\",\n  \"note\": \"Call tool_call with the same tool_id and arguments matching its input_schema. Load it again only if the schema is no longer in context.\"\n}"
+            }
+          ],
+          "result": {}
+        }
       }
     },
     {
@@ -66,6 +79,7 @@
         "session_id": "sess_00000000-0000-4000-8000-000000000001",
         "hook_event_name": "PreToolUse",
         "cwd": "/work/project",
+        "tool_use_id": "call_fixture-call-0002",
         "tool_name": "mcp_echo_echo",
         "tool_input": {
           "text": "hello mcp"
@@ -82,7 +96,18 @@
         "tool_input": {
           "text": "hello mcp"
         },
-        "tool_response": "echo: hello mcp"
+        "tool_response": "echo: hello mcp",
+        "tool_use_id": "call_fixture-call-0002",
+        "tool_response_details": {
+          "success": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "echo: hello mcp"
+            }
+          ],
+          "result": {}
+        }
       }
     },
     {

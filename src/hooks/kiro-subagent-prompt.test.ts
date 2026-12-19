@@ -83,10 +83,16 @@ function replay(events: readonly FixtureEvent[]): Outcome {
   return { records, prompts, starts, stamps };
 }
 
-const subagent = (): FixtureEvent[] => loadPlatformFixture('kiro-cli', 'subagent').events;
 const isSubagentCall = (e: FixtureEvent): boolean => e.payload.tool_name === 'invoke_sub_agent';
 
-describe('Kiro CLI subagent (recorded payloads)', () => {
+// 3.10.2 nests a SessionStart and a UserPromptSubmit under the parent for each
+// subagent; 3.12.1 nests only the UserPromptSubmit. Both shapes are still replayed.
+describe.each([
+  ['3.12.1', 'subagent', 'parallel-subagents'],
+  ['3.10.2', 'subagent-nested-session', 'parallel-subagents-nested-session'],
+])('Kiro CLI %s subagent (recorded payloads)', (_version, single, double) => {
+  const subagent = (): FixtureEvent[] => loadPlatformFixture('kiro-cli', single).events;
+
   it('counts one user prompt and one session start for the user turn', () => {
     const { prompts, starts } = replay(subagent());
 
@@ -150,8 +156,7 @@ describe('Kiro CLI subagent (recorded payloads)', () => {
   });
 
   describe('two subagents started in one step (recorded payloads)', () => {
-    const parallel = (): FixtureEvent[] =>
-      loadPlatformFixture('kiro-cli', 'parallel-subagents').events;
+    const parallel = (): FixtureEvent[] => loadPlatformFixture('kiro-cli', double).events;
 
     it('opens both calls before either returns, and the second to start returns first', () => {
       const calls = parallel().filter(isSubagentCall);

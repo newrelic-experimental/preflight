@@ -2,13 +2,14 @@
   "meta": {
     "platform": "kiro-cli",
     "surface": "cli",
-    "toolVersion": "3.10.2",
-    "capturedOn": "2026-12-11",
+    "toolVersion": "3.12.1",
+    "capturedOn": "2026-12-19",
     "scenario": "skill-slash-command",
     "description": "Run a skill with its slash command",
     "hookLabelSource": "payload"
   },
   "hookEnvNames": [
+    "COPILOT_DEBUG_NONCE",
     "KIRO_CHAT_LOG_FILE",
     "KIRO_CONTENT_COLLECTION_ENABLED",
     "KIRO_CUSTOM_USER_AGENT",
@@ -41,6 +42,7 @@
         "session_id": "sess_00000000-0000-4000-8000-000000000001",
         "hook_event_name": "PreToolUse",
         "cwd": "/work/project",
+        "tool_use_id": "call_fixture-call-0001",
         "tool_name": "disclose_context",
         "tool_input": {
           "name": "capture-probe"
@@ -57,7 +59,18 @@
         "tool_input": {
           "name": "capture-probe"
         },
-        "tool_response": "Skill directory: /work/project/.kiro/skills/capture-probe\nRelative paths in this skill (e.g. references/, scripts/) resolve against that directory; read them with absolute paths.\n\n\nWhen this skill is active, reply with exactly: CAPTURE-PROBE-SKILL-ACTIVE\n"
+        "tool_response": "Skill directory: /work/project/.kiro/skills/capture-probe\nRelative paths in this skill (e.g. references/, scripts/) resolve against that directory; read them with absolute paths.\n\n\nReply with the single word: probed.\n",
+        "tool_use_id": "call_fixture-call-0001",
+        "tool_response_details": {
+          "success": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "Skill directory: /work/project/.kiro/skills/capture-probe\nRelative paths in this skill (e.g. references/, scripts/) resolve against that directory; read them with absolute paths.\n\n\nReply with the single word: probed.\n"
+            }
+          ],
+          "result": {}
+        }
       }
     },
     {

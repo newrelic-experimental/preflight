@@ -930,8 +930,8 @@ export class HookEventProcessor {
 
     if (preEvent) {
       // Matched pair
-      // Kiro's loader fires both pre-hooks before either post-hook and sends no
-      // call id, so pairing is by order. The post carries the same input as the
+      // Kiro's loader fires both pre-hooks before either post-hook, and the
+      // engines that send no call id pair by order. The post carries the same input as the
       // response it is paired with, so its name is the one that stays right
       // when the posts arrive in the other order.
       const input =

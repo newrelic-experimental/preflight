@@ -2,13 +2,14 @@
   "meta": {
     "platform": "kiro-cli",
     "surface": "cli",
-    "toolVersion": "3.8.1",
-    "capturedOn": "2026-12-10",
+    "toolVersion": "3.12.1",
+    "capturedOn": "2026-12-18",
     "scenario": "read-shell-failed-read",
     "description": "Read a file, append a line with a shell command, then read a file that does not exist",
     "hookLabelSource": "payload"
   },
   "hookEnvNames": [
+    "COPILOT_DEBUG_NONCE",
     "KIRO_CHAT_LOG_FILE",
     "KIRO_CONTENT_COLLECTION_ENABLED",
     "KIRO_CUSTOM_USER_AGENT",
@@ -24,7 +25,7 @@
         "session_id": "sess_00000000-0000-4000-8000-000000000001",
         "hook_event_name": "UserPromptSubmit",
         "cwd": "/work/project",
-        "prompt": "Read notes.txt, append the line 'second line' to it with a shell command, then try to read a file named does-not-exist.txt. One sentence report."
+        "prompt": "Read data.txt, append the line 'two' to it with a shell command, then read missing.txt (which does not exist)."
       }
     },
     {
@@ -41,9 +42,10 @@
         "session_id": "sess_00000000-0000-4000-8000-000000000001",
         "hook_event_name": "PreToolUse",
         "cwd": "/work/project",
+        "tool_use_id": "call_fixture-call-0001",
         "tool_name": "read_file",
         "tool_input": {
-          "path": "/work/project/notes.txt",
+          "path": "/work/project/data.txt",
           "offset": null,
           "limit": null
         }
@@ -57,11 +59,22 @@
         "cwd": "/work/project",
         "tool_name": "read_file",
         "tool_input": {
-          "path": "/work/project/notes.txt",
+          "path": "/work/project/data.txt",
           "offset": null,
           "limit": null
         },
-        "tool_response": "<file name=\"/work/project/notes.txt\" language=\"plaintext\" >\n<content>\nhello kiro\n\n</content>\n</file>"
+        "tool_response": "<file name=\"/work/project/data.txt\" language=\"plaintext\" >\n<content>\na file\n\n</content>\n</file>",
+        "tool_use_id": "call_fixture-call-0001",
+        "tool_response_details": {
+          "success": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "<file name=\"/work/project/data.txt\" language=\"plaintext\" >\n<content>\na file\n\n</content>\n</file>"
+            }
+          ],
+          "result": {}
+        }
       }
     },
     {
@@ -70,12 +83,13 @@
         "session_id": "sess_00000000-0000-4000-8000-000000000001",
         "hook_event_name": "PreToolUse",
         "cwd": "/work/project",
+        "tool_use_id": "call_fixture-call-0002",
         "tool_name": "execute_bash",
         "tool_input": {
-          "command": "echo 'second line' >> notes.txt",
-          "description": "Append line to notes.txt",
+          "command": "printf '%s\\n' two >> data.txt",
+          "description": "Append line \"two\" to data.txt",
           "cwd": "/work/project",
-          "run_in_background": false,
+          "start_in_background": null,
           "timeout": null
         }
       }
@@ -88,13 +102,26 @@
         "cwd": "/work/project",
         "tool_name": "execute_bash",
         "tool_input": {
-          "command": "echo 'second line' >> notes.txt",
-          "description": "Append line to notes.txt",
+          "command": "printf '%s\\n' two >> data.txt",
+          "description": "Append line \"two\" to data.txt",
           "cwd": "/work/project",
-          "run_in_background": false,
+          "start_in_background": null,
           "timeout": null
         },
-        "tool_response": "Output:\n\n\nExit Code: 0"
+        "tool_response": "Output:\n\n\nExit Code: 0",
+        "tool_use_id": "call_fixture-call-0002",
+        "tool_response_details": {
+          "success": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "Output:\n\n\nExit Code: 0"
+            }
+          ],
+          "result": {
+            "exit_code": 0
+          }
+        }
       }
     },
     {
@@ -103,9 +130,10 @@
         "session_id": "sess_00000000-0000-4000-8000-000000000001",
         "hook_event_name": "PreToolUse",
         "cwd": "/work/project",
+        "tool_use_id": "call_fixture-call-0003",
         "tool_name": "read_file",
         "tool_input": {
-          "path": "/work/project/does-not-exist.txt",
+          "path": "/work/project/missing.txt",
           "offset": null,
           "limit": null
         }
@@ -119,11 +147,22 @@
         "cwd": "/work/project",
         "tool_name": "read_file",
         "tool_input": {
-          "path": "/work/project/does-not-exist.txt",
+          "path": "/work/project/missing.txt",
           "offset": null,
           "limit": null
         },
-        "tool_response": "Caught error reading: ENOENT: no such file or directory, stat '/work/project/does-not-exist.txt'"
+        "tool_response": "Caught error reading: ENOENT: no such file or directory, stat '/work/project/missing.txt'",
+        "tool_use_id": "call_fixture-call-0003",
+        "tool_response_details": {
+          "success": false,
+          "content": [
+            {
+              "type": "text",
+              "text": "Caught error reading: ENOENT: no such file or directory, stat '/work/project/missing.txt'"
+            }
+          ],
+          "result": {}
+        }
       }
     },
     {
@@ -131,7 +170,8 @@
       "payload": {
         "session_id": "sess_00000000-0000-4000-8000-000000000001",
         "hook_event_name": "Stop",
-        "cwd": "/work/project"
+        "cwd": "/work/project",
+        "running_jobs": []
       }
     }
   ]
