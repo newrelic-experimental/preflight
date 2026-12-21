@@ -103,6 +103,7 @@ function isKiroToolCallEvent(x: unknown): x is KiroToolCallEvent {
 export class KiroAdapter implements PlatformAdapter {
   readonly platformName = 'kiro';
   readonly visibilityLevel = 'full-hooks' as const;
+  readonly supportTier = 'supported' as const;
   readonly capabilities = {
     instructionFilePaths: [] as const,
     // Hook commands documented before 2026-09-10 lack the MCP_CLIENT=kiro stamp.

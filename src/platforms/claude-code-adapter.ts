@@ -25,6 +25,7 @@ export const CLAUDE_CODE_ENV_SIGNALS = [
 export class ClaudeCodeAdapter implements PlatformAdapter {
   readonly platformName = CLAUDE_CODE_PLATFORM_NAME;
   readonly visibilityLevel = 'full-hooks' as const;
+  readonly supportTier = 'supported' as const;
   readonly capabilities = {
     instructionFilePaths: ['CLAUDE.md', '.claude/'] as const,
     // Claude Code's hooks send session_id and the collector stamps its own env signals.
