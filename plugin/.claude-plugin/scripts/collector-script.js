@@ -2215,6 +2215,7 @@ function extractInputMeta(toolName, input) {
   return Object.keys(meta).length > 0 ? meta : void 0;
 }
 var PR_URL_RE = /https?:\/\/([^\s"'/]+)\/([^\s"'/]+)\/([^\s"'/]+)\/pull\/(\d{1,9})\b/g;
+var GH_PR_EXISTS_RE = /already exists:[ \t]*\r?\n[ \t]*(https?:\/\/\S+)/g;
 var GH_PR_CREATE_RE = /(?:^|[\s;&|(])gh\s+pr\s+create\b/;
 function findCreatedPr(output, readCopilotText = false) {
   const texts = [];
@@ -2228,11 +2229,22 @@ function findCreatedPr(output, readCopilotText = false) {
     for (const block of blocks) if (hasStringText(block)) texts.push(block.text);
   }
   const prs = /* @__PURE__ */ new Map();
+  const prKey = (hostPort, owner, repo, number) => `${hostPort.replace(/:\d+$/, "")}/${owner}/${repo}#${number}`.toLowerCase();
   for (const text of texts) {
-    for (const [, hostPort, owner, repo, createdPrNumber] of text.matchAll(PR_URL_RE)) {
+    const failedAt = /* @__PURE__ */ new Map();
+    for (const exists of text.matchAll(GH_PR_EXISTS_RE)) {
+      for (const [, hostPort, owner, repo, number] of exists[1].matchAll(PR_URL_RE)) {
+        const key = prKey(hostPort, owner, repo, number);
+        if (!failedAt.has(key)) failedAt.set(key, exists.index);
+      }
+    }
+    for (const match of text.matchAll(PR_URL_RE)) {
+      const [, hostPort, owner, repo, createdPrNumber] = match;
+      const key = prKey(hostPort, owner, repo, createdPrNumber);
+      if (match.index >= (failedAt.get(key) ?? Infinity)) continue;
       const host = hostPort.replace(/:\d+$/, "");
       const createdPrRepo = parsePrRepo(`${host}/${owner}/${repo}`);
-      prs.set(`${host}/${owner}/${repo}#${createdPrNumber}`.toLowerCase(), {
+      prs.set(key, {
         createdPrNumber,
         ...createdPrRepo !== void 0 && { createdPrRepo }
       });
