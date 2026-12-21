@@ -794,15 +794,18 @@ function extractInputMeta(toolName: string, input: unknown): Record<string, unkn
       if (typeof obj.offset === 'number') meta.offset = obj.offset;
       if (typeof obj.limit === 'number') meta.limit = obj.limit;
       break;
-    // `fs_write` sends {path, text}. Only the length of `text` is kept, under the
-    // names Write uses, so a file Kiro creates counts as modified.
-    case 'fs_write':
+    // Kiro's `fs_write` sends {path, text}; Amazon Q Developer CLI's create sends
+    // {command, path, file_text}. Only the length is kept, under the names Write
+    // uses, so a file either creates counts as modified.
+    case 'fs_write': {
       if (typeof obj.path === 'string') meta.file_path = obj.path;
-      if (typeof obj.text === 'string') {
-        meta.contentLength = obj.text.length;
-        meta.lineCount = obj.text.length > 0 ? countLines(obj.text) : 0;
+      const created = typeof obj.text === 'string' ? obj.text : obj.file_text;
+      if (typeof created === 'string') {
+        meta.contentLength = created.length;
+        meta.lineCount = created.length > 0 ? countLines(created) : 0;
       }
       break;
+    }
     case 'str_replace': {
       if (typeof obj.path === 'string') meta.file_path = obj.path;
       const kiroOld = obj.oldStr;
