@@ -48,6 +48,7 @@ function isAmazonQToolCallEvent(x: unknown): x is AmazonQToolCallEvent {
 export class AmazonQAdapter implements PlatformAdapter {
   readonly platformName = 'amazon-q';
   readonly visibilityLevel = 'full-hooks' as const;
+  readonly supportTier = 'community' as const;
   readonly capabilities = {
     instructionFilePaths: [] as const,
     // Amazon Q hook events carry no session identifier (docs/ADAPTERS.md), so they write no breadcrumb.

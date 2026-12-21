@@ -46,6 +46,18 @@ export interface PlatformSessionMetadata {
 export type PlatformVisibilityLevel = 'full-hooks' | 'self-reported' | 'mcp-tools-only';
 
 /**
+ * Who fixes bugs for a platform's adapter, independent of how much it can
+ * observe (`PlatformVisibilityLevel`):
+ * - `supported` — the maintainers fix bugs for this platform.
+ * - `community` — updated when the maintainers can, with a request for open
+ *   source help.
+ * - `deprecated` — the platform is winding down upstream; the adapter stays
+ *   for existing users but gets no new work.
+ * See docs/ADAPTERS.md's "Support tiers" table for the per-platform list.
+ */
+export type PlatformSupportTier = 'supported' | 'community' | 'deprecated';
+
+/**
  * Per-platform feature capabilities that go beyond the coarse
  * `visibilityLevel` — features that assume a specific platform construct
  * (rather than "hooks vs. no hooks") check these instead of hardcoding
@@ -107,6 +119,7 @@ export function sessionBreadcrumbWriters(
 export interface PlatformAdapter {
   readonly platformName: string;
   readonly visibilityLevel: PlatformVisibilityLevel;
+  readonly supportTier: PlatformSupportTier;
   readonly capabilities: PlatformCapabilities;
   initialize(config: PlatformConfig): Promise<void>;
   normalizeToolCall(raw: unknown): NormalizedToolCall;

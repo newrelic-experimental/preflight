@@ -61,6 +61,7 @@ function isCodexToolCallEvent(x: unknown): x is CodexToolCallEvent {
 export class CodexAdapter implements PlatformAdapter {
   readonly platformName = 'codex';
   readonly visibilityLevel = 'full-hooks' as const;
+  readonly supportTier = 'community' as const;
   // developers.openai.com/codex/config-file/config-reference's
   // model_instructions_file field: "Replacement for built-in instructions
   // instead of AGENTS.md." Same convention Droid, Cursor, and Gemini CLI

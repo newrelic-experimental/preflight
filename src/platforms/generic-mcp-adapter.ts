@@ -160,6 +160,7 @@ export const GENERIC_MCP_PLATFORM_NAME = 'generic-mcp';
 export class GenericMcpAdapter implements PlatformAdapter {
   readonly platformName = GENERIC_MCP_PLATFORM_NAME;
   readonly visibilityLevel = 'self-reported' as const;
+  readonly supportTier = 'community' as const;
   readonly capabilities = {
     instructionFilePaths: [] as const,
     // No hook setup is documented for this adapter, so no breadcrumb is ever

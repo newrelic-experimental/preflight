@@ -123,6 +123,7 @@ export class CopilotSdkAdapter implements PlatformAdapter {
   // at all) that the collector's uniform branch can't parse. See
   // docs/ADAPTERS.md's Copilot SDK section.
   readonly visibilityLevel = 'full-hooks' as const;
+  readonly supportTier = 'supported' as const;
   // Repo-relative instruction files the host itself reads (Git root and cwd),
   // per GitHub's own "Add custom instructions" guide for Copilot CLI
   // (docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-custom-instructions#custom-instructions-locations),

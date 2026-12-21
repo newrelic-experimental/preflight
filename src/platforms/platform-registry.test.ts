@@ -22,13 +22,18 @@ import { KiloCodeAdapter } from './kilo-code-adapter.js';
 import { KiroAdapter } from './kiro-adapter.js';
 import { OpencodeAdapter } from './opencode-adapter.js';
 import { PiAdapter } from './pi-adapter.js';
-import { PlatformRegistry, createDefaultRegistry } from './platform-registry.js';
+import {
+  PlatformRegistry,
+  createDefaultRegistry,
+  getPlatformSupportTierMap,
+} from './platform-registry.js';
 import {
   UNATTRIBUTED_BREADCRUMB_WRITER,
   sessionBreadcrumbWriters,
   type NormalizedToolCall,
   type PlatformAdapter,
   type PlatformSessionMetadata,
+  type PlatformSupportTier,
 } from './types.js';
 import { WindsurfAdapter } from './windsurf-adapter.js';
 import { ZedAdapter } from './zed-adapter.js';
@@ -100,6 +105,7 @@ afterEach(() => {
 class FakeAdapter implements PlatformAdapter {
   readonly platformName: string;
   readonly visibilityLevel = 'full-hooks' as const;
+  readonly supportTier = 'community' as const;
   readonly capabilities = { instructionFilePaths: [] };
   private readonly supported: boolean;
 
@@ -180,6 +186,7 @@ describe('PlatformRegistry', () => {
       const mutableAdapter: PlatformAdapter = {
         platformName: 'mutable',
         visibilityLevel: 'full-hooks',
+        supportTier: 'community',
         capabilities: { instructionFilePaths: [] },
         async initialize() {},
         normalizeToolCall() {
@@ -644,6 +651,44 @@ describe('visibility level', () => {
   });
 });
 
+const EXPECTED_SUPPORT_TIERS: Readonly<Record<string, PlatformSupportTier>> = {
+  'claude-code': 'supported',
+  copilot: 'supported',
+  'copilot-sdk': 'supported',
+  'copilot-app': 'supported',
+  kiro: 'supported',
+  cursor: 'community',
+  windsurf: 'community',
+  zed: 'community',
+  continue: 'community',
+  cline: 'community',
+  droid: 'community',
+  'gemini-cli': 'community',
+  codex: 'community',
+  opencode: 'community',
+  kilocode: 'community',
+  pi: 'community',
+  antigravity: 'community',
+  'amazon-q': 'community',
+  'generic-mcp': 'community',
+};
+
+describe('support tier', () => {
+  it('every registered adapter declares its expected supportTier', () => {
+    const actual = Object.fromEntries(
+      createDefaultRegistry()
+        .getRegistered()
+        .map((adapter) => [adapter.platformName, adapter.supportTier]),
+    );
+    expect(actual).toEqual(EXPECTED_SUPPORT_TIERS);
+  });
+
+  it('getPlatformSupportTierMap maps every registered platform to its tier', () => {
+    const map = getPlatformSupportTierMap();
+    expect(Object.fromEntries(map)).toEqual(EXPECTED_SUPPORT_TIERS);
+  });
+});
+
 describe('capabilities', () => {
   it('every registered adapter declares a capabilities object with an array of instructionFilePaths', () => {
     const registry = createDefaultRegistry();
@@ -714,6 +759,7 @@ describe('capabilities', () => {
     const custom: PlatformAdapter = {
       platformName: 'my-engine',
       visibilityLevel: 'full-hooks',
+      supportTier: 'community',
       capabilities: { instructionFilePaths: [] },
       async initialize() {},
       normalizeToolCall() {

@@ -64,6 +64,7 @@ function isCursorToolCallEvent(x: unknown): x is CursorToolCallEvent {
 export class CursorAdapter implements PlatformAdapter {
   readonly platformName = 'cursor';
   readonly visibilityLevel = 'full-hooks' as const;
+  readonly supportTier = 'community' as const;
   // https://docs.cursor.com/context/rules — project rules live in `.cursorrules`
   // (legacy, still supported) or `.cursor/rules/*.mdc`.
   readonly capabilities = {

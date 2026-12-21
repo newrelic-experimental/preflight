@@ -52,6 +52,7 @@ function isPiToolCallEvent(x: unknown): x is PiToolCallEvent {
 export class PiAdapter implements PlatformAdapter {
   readonly platformName = 'pi';
   readonly visibilityLevel = 'full-hooks' as const;
+  readonly supportTier = 'community' as const;
   // Confirmed via the README's Context Files section: "Pi loads AGENTS.md
   // (or CLAUDE.md) at startup" from global, parent-directory-walk, and cwd
   // locations. Same convention opencode, Codex, Droid, Cursor, and Gemini

@@ -75,6 +75,7 @@ export class CopilotAppAdapter implements PlatformAdapter {
   // CopilotSdkAdapter depends on, already canonicalized to Claude-shaped tool
   // names — empirically verified as above.
   readonly visibilityLevel = 'full-hooks' as const;
+  readonly supportTier = 'supported' as const;
   // Same list as CopilotSdkAdapter: the app spawns its pooled CLI with
   // enable_config_discovery=true (observed in the app's own lifecycle logs),
   // so the CLI's documented custom-instructions locations

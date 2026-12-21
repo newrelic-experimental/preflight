@@ -17,7 +17,7 @@ import { KiroAdapter } from './kiro-adapter.js';
 import { OpencodeAdapter } from './opencode-adapter.js';
 import { PiAdapter } from './pi-adapter.js';
 import { canonicalPlatformName, ENGINE_ENV_KEYS } from './platform-names.js';
-import type { PlatformAdapter, PlatformVisibilityLevel } from './types.js';
+import type { PlatformAdapter, PlatformSupportTier, PlatformVisibilityLevel } from './types.js';
 import { WindsurfAdapter } from './windsurf-adapter.js';
 import { ZedAdapter } from './zed-adapter.js';
 
@@ -126,5 +126,16 @@ export function getPlatformVisibilityMap(): ReadonlyMap<string, PlatformVisibili
   const registry = createDefaultRegistry();
   return new Map(
     registry.getRegistered().map((adapter) => [adapter.platformName, adapter.visibilityLevel]),
+  );
+}
+
+/**
+ * Maps every known platform's `platformName` to its `supportTier`, without
+ * the caller instantiating a full registry.
+ */
+export function getPlatformSupportTierMap(): ReadonlyMap<string, PlatformSupportTier> {
+  const registry = createDefaultRegistry();
+  return new Map(
+    registry.getRegistered().map((adapter) => [adapter.platformName, adapter.supportTier]),
   );
 }

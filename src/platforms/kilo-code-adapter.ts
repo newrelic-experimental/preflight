@@ -74,6 +74,7 @@ function isKiloCodeToolCallEvent(x: unknown): x is KiloCodeToolCallEvent {
 export class KiloCodeAdapter implements PlatformAdapter {
   readonly platformName = 'kilocode';
   readonly visibilityLevel = 'full-hooks' as const;
+  readonly supportTier = 'community' as const;
   // kilocode.ai/docs/code-with-ai/platforms/cli's Built-in Commands table:
   // `/init` — "Create/update AGENTS.md file for the project." Same
   // convention opencode, Codex, Droid, Cursor, and Gemini CLI already read.

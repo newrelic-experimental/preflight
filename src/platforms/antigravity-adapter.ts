@@ -55,6 +55,7 @@ function isAntigravityToolCallEvent(x: unknown): x is AntigravityToolCallEvent {
 export class AntigravityAdapter implements PlatformAdapter {
   readonly platformName = 'antigravity';
   readonly visibilityLevel = 'full-hooks' as const;
+  readonly supportTier = 'community' as const;
   // Confirmed via antigravity.google/docs/ide/rules and /docs/rules-workflows:
   // global rules live in ~/.gemini/GEMINI.md; workspace rules live in
   // .agents/rules/ (with backward-compat support for the older .agent/rules/).

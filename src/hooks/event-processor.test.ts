@@ -3547,6 +3547,7 @@ describe('HookEventProcessor', () => {
       const fakeAdapter = {
         platformName: 'fake',
         visibilityLevel: 'full-hooks' as const,
+        supportTier: 'community' as const,
         capabilities: { instructionFilePaths: [] },
         initialize: async () => {},
         normalizeToolCall: () => {
@@ -3585,6 +3586,7 @@ describe('HookEventProcessor', () => {
       const fakeAdapter = {
         platformName: 'fake',
         visibilityLevel: 'full-hooks' as const,
+        supportTier: 'community' as const,
         capabilities: { instructionFilePaths: [] },
         initialize: async () => {},
         normalizeToolCall: () => {
@@ -3692,6 +3694,7 @@ describe('HookEventProcessor', () => {
       const fakeAdapter = {
         platformName: 'fake',
         visibilityLevel: 'full-hooks' as const,
+        supportTier: 'community' as const,
         capabilities: { instructionFilePaths: [] },
         initialize: async () => {},
         normalizeToolCall: () => {
@@ -3725,6 +3728,7 @@ describe('HookEventProcessor', () => {
       const fakeAdapter = {
         platformName: 'fake',
         visibilityLevel: 'full-hooks' as const,
+        supportTier: 'community' as const,
         capabilities: { instructionFilePaths: [] },
         initialize: async () => {},
         normalizeToolCall: () => {
@@ -3750,6 +3754,7 @@ describe('HookEventProcessor', () => {
       const fakeAdapter = {
         platformName: 'fake',
         visibilityLevel: 'full-hooks' as const,
+        supportTier: 'community' as const,
         capabilities: { instructionFilePaths: [] },
         initialize: async () => {},
         normalizeToolCall: () => {
