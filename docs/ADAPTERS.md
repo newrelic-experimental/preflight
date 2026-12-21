@@ -235,6 +235,8 @@ Each `MCP_CLIENT === '<name>'` or `NEW_RELIC_AI_PLATFORM === '<name>'` check bel
 
 **Tool-map:** Amazon Q CLI has exactly 9 built-in tools; only 4 have a genuine Claude Code equivalent (`fs_read`→Read, `fs_write`→Write, `execute_bash`→Bash, `todo_list`→TaskCreate). `introspect`, `report_issue`, `knowledge`, `thinking`, and `use_aws` are deliberately left unmapped and fall through to `'Unknown'` with the original name preserved.
 
+**File sizes:** a file Amazon Q creates with `fs_write` records its content length and line count, read from `file_text`. That field name comes from the open-source Amazon Q Developer CLI (`crates/chat-cli/src/cli/chat/tools/fs_write.rs`), not from a recorded payload. `str_replace`, `insert` and `append` record the file but no sizes.
+
 **Known gap:** Amazon Q hook events carry no session identifier at all (unlike Claude Code, Kiro, Cursor, or Windsurf) — concurrent Amazon Q sessions on the same machine share a single unscoped buffer.
 
 **Setup:**
