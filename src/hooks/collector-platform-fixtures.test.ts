@@ -671,6 +671,53 @@ describe.each([
   });
 });
 
+describe('collector replaying an Amazon Q fs_write create', () => {
+  // Hand-written payload, not a recording: the shape is read from the open-source
+  // Amazon Q Developer CLI, crates/chat-cli/src/cli/chat/tools/fs_write.rs.
+  const amazonQCreate = (toolInput: Record<string, unknown>): BufferLine => {
+    process.env.NEW_RELIC_AI_PLATFORM = 'amazon-q';
+    processHook(
+      JSON.stringify({
+        session_id: 'sess_00000000-0000-4000-8000-000000000001',
+        hook_event_name: 'PreToolUse',
+        cwd: '/work/project',
+        tool_name: 'fs_write',
+        tool_input: toolInput,
+      }),
+    );
+    const lines = readFileSync(bufferPath, 'utf8').split('\n').filter(Boolean);
+    return toolLines(
+      lines.map((l) => JSON.parse(l) as BufferLine),
+      'pre',
+    )[0]!;
+  };
+
+  it('records the length of file_text, and no text', () => {
+    const pre = amazonQCreate({
+      command: 'create',
+      path: '/work/project/greeting.txt',
+      file_text: 'hello world\n',
+    });
+    expect(pre.toolInput).toEqual({
+      file_path: '/work/project/greeting.txt',
+      contentLength: 12,
+      lineCount: 2,
+    });
+    expect(JSON.stringify(pre)).not.toContain('hello world');
+  });
+
+  it('records no length for a command that sends no file_text', () => {
+    const pre = amazonQCreate({
+      command: 'str_replace',
+      path: '/work/project/greeting.txt',
+      old_str: 'a',
+      new_str: 'b',
+    });
+    expect(pre.toolInput).toMatchObject({ file_path: '/work/project/greeting.txt' });
+    expect(pre.toolInput).not.toHaveProperty('contentLength');
+  });
+});
+
 describe('collector replaying a failed Kiro read', () => {
   it('records the IDE read of a missing file as a failure, and the others as successes', () => {
     const posts = toolLines(
