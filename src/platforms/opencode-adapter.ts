@@ -59,6 +59,7 @@ function isOpencodeToolCallEvent(x: unknown): x is OpencodeToolCallEvent {
 export class OpencodeAdapter implements PlatformAdapter {
   readonly platformName = 'opencode';
   readonly visibilityLevel = 'full-hooks' as const;
+  readonly supportTier = 'community' as const;
   // opencode.ai/docs/rules/: project-level AGENTS.md, with CLAUDE.md as a
   // documented fallback (opencode's own "Claude Code Compatibility" mode).
   readonly capabilities = {

@@ -55,6 +55,7 @@ function isClineToolCallEvent(x: unknown): x is ClineToolCallEvent {
 export class ClineAdapter implements PlatformAdapter {
   readonly platformName = 'cline';
   readonly visibilityLevel = 'mcp-tools-only' as const;
+  readonly supportTier = 'community' as const;
   readonly capabilities = {
     instructionFilePaths: ['.clinerules/'] as const,
     // Cline's extension has no hooks (docs.cline.bot/customization/plugins), so it writes no breadcrumb.

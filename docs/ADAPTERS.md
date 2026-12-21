@@ -31,6 +31,38 @@ This doc is the canonical reference for what each adapter can and can't observe,
 
 [^agy-event-arg]: Antigravity's hook payloads have no field whose _value_ names the event (unlike every other row in this table), and `PreToolUse` and `PostToolUse` share the same shape — the setup passes the event name as `preflight-collector`'s argument instead. See the Antigravity section below.
 
+## Support tiers
+
+Every `PlatformAdapter` also declares a required `supportTier` (`src/platforms/types.ts`), which says who fixes bugs for that platform. It is independent of `visibilityLevel`: a platform can capture everything and still be community-maintained.
+
+| Tier         | Meaning                                                                                                            |
+| ------------ | ------------------------------------------------------------------------------------------------------------------ |
+| `supported`  | The maintainers fix bugs for this platform.                                                                        |
+| `community`  | Updated when the maintainers can, with a request for open source help. Pull requests are the fastest way to a fix. |
+| `deprecated` | The platform is winding down upstream. The adapter stays for existing users but gets no new work.                  |
+
+| Platform             | Adapter name  | Support tier | `visibilityLevel` |
+| -------------------- | ------------- | ------------ | ----------------- |
+| Claude Code          | `claude-code` | `supported`  | `full-hooks`      |
+| GitHub Copilot       | `copilot`     | `supported`  | `full-hooks`      |
+| GitHub Copilot SDK   | `copilot-sdk` | `supported`  | `full-hooks`      |
+| GitHub Copilot app   | `copilot-app` | `supported`  | `full-hooks`      |
+| Kiro                 | `kiro`        | `supported`  | `full-hooks`      |
+| Cursor               | `cursor`      | `community`  | `full-hooks`      |
+| Windsurf             | `windsurf`    | `community`  | `full-hooks`      |
+| Zed                  | `zed`         | `community`  | `mcp-tools-only`  |
+| Continue.dev         | `continue`    | `community`  | `mcp-tools-only`  |
+| Cline                | `cline`       | `community`  | `mcp-tools-only`  |
+| Amazon Q             | `amazon-q`    | `community`  | `full-hooks`      |
+| Droid                | `droid`       | `community`  | `full-hooks`      |
+| Gemini CLI           | `gemini-cli`  | `community`  | `full-hooks`      |
+| Codex                | `codex`       | `community`  | `full-hooks`      |
+| opencode             | `opencode`    | `community`  | `full-hooks`      |
+| Kilo Code            | `kilocode`    | `community`  | `full-hooks`      |
+| Pi                   | `pi`          | `community`  | `full-hooks`      |
+| Antigravity          | `antigravity` | `community`  | `full-hooks`      |
+| Generic MCP fallback | `generic-mcp` | `community`  | `self-reported`   |
+
 Every `PlatformAdapter` (`src/platforms/types.ts`) declares a `visibilityLevel` field encoding this table in code, not just prose — `full-hooks` (automatic, deterministic capture), `self-reported` (built-in-tool-shaped events are observable, but only if an external party — a third-party extension, or the calling MCP client itself — actually reports them), or `mcp-tools-only` (structurally cannot see built-in tool calls at all). Consumers that blend metrics across platforms (`nr_observe_get_platform_comparison`, the weekly digest's per-platform breakdown) use `getPlatformVisibilityMap()` (`src/platforms/platform-registry.ts`) to tag results and caveat comparisons that span more than one level.
 
 Detection order matters: `createDefaultRegistry()` (`src/platforms/platform-registry.ts`) registers adapters in a fixed order — Claude Code, Cursor, Windsurf, Copilot, Copilot App, Copilot SDK, Zed, Continue, Amazon Q, Kiro, Droid, Gemini CLI, Cline, Codex, opencode, Kilo Code, Pi, Antigravity, then the generic MCP fallback (always last, `isSupported()` always `true`). `PlatformRegistry.detect()` returns the **first** adapter whose `isSupported()` returns `true`; there is no `NEW_RELIC_AI_PLATFORM`-driven override for most platforms (see per-platform detection below).
@@ -878,7 +910,7 @@ then **reload the window** (`Developer: Reload Window`). Until then the debug-lo
 
 ## Adding a new adapter
 
-1. Implement `PlatformAdapter` (`src/platforms/types.ts`) in a new `src/platforms/<name>-adapter.ts`, including a `visibilityLevel` (`full-hooks`, `self-reported`, or `mcp-tools-only` — see the table above) — `platform-registry.test.ts` enforces every registered adapter declares one.
+1. Implement `PlatformAdapter` (`src/platforms/types.ts`) in a new `src/platforms/<name>-adapter.ts`, including a `visibilityLevel` (`full-hooks`, `self-reported`, or `mcp-tools-only` — see the table above) and a `supportTier` (`supported`, `community`, or `deprecated` — see Support tiers). The compiler rejects an adapter with no `supportTier`, and `platform-registry.test.ts` pins every registered adapter's tier, so add the new adapter to its expected list (a new adapter starts as `community`).
 2. Source the tool-name map from the platform's own documentation — never invent entries. Every existing adapter's tool-map comment cites its source; do the same.
 3. If the platform has a real hook/callback mechanism, add its event vocabulary as new branches in `src/hooks/collector-script.ts` (see Cursor's or Windsurf's branches for the pattern) — don't assume the platform matches Claude Code's `tool_name`/`tool_input` shape.
 4. Register the adapter in `createDefaultRegistry()` (`src/platforms/platform-registry.ts`), before the generic MCP fallback.

@@ -50,6 +50,7 @@ function isDroidToolCallEvent(x: unknown): x is DroidToolCallEvent {
 export class DroidAdapter implements PlatformAdapter {
   readonly platformName = 'droid';
   readonly visibilityLevel = 'full-hooks' as const;
+  readonly supportTier = 'community' as const;
   readonly capabilities = {
     instructionFilePaths: ['AGENTS.md'] as const,
     // docs.factory.ai/reference/hooks-reference sends session_id; the documented command stamps MCP_CLIENT=droid.

@@ -50,6 +50,7 @@ function isGeminiCliToolCallEvent(x: unknown): x is GeminiCliToolCallEvent {
 export class GeminiCliAdapter implements PlatformAdapter {
   readonly platformName = 'gemini-cli';
   readonly visibilityLevel = 'full-hooks' as const;
+  readonly supportTier = 'community' as const;
   readonly capabilities = {
     instructionFilePaths: ['GEMINI.md'] as const,
     // Gemini CLI's hooks reference sends session_id; the documented command stamps MCP_CLIENT=gemini-cli.

@@ -47,6 +47,7 @@ function isContinueToolCallEvent(x: unknown): x is ContinueToolCallEvent {
 export class ContinueAdapter implements PlatformAdapter {
   readonly platformName = 'continue';
   readonly visibilityLevel = 'mcp-tools-only' as const;
+  readonly supportTier = 'community' as const;
   readonly capabilities = {
     instructionFilePaths: [] as const,
     // Continue has no hook mechanism, so it writes no breadcrumb.

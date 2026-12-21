@@ -129,6 +129,7 @@ export class CopilotAdapter implements PlatformAdapter {
   // every built-in tool call and are parsed by collector-script.ts's uniform
   // branch. The HTTP-push extension path below remains as a legacy fallback.
   readonly visibilityLevel = 'full-hooks' as const;
+  readonly supportTier = 'supported' as const;
   readonly capabilities = {
     instructionFilePaths: [] as const,
     // Hook commands documented before 2026-09-04 lack the

@@ -42,6 +42,7 @@ function isWindsurfToolCallEvent(x: unknown): x is WindsurfToolCallEvent {
 export class WindsurfAdapter implements PlatformAdapter {
   readonly platformName = 'windsurf';
   readonly visibilityLevel = 'full-hooks' as const;
+  readonly supportTier = 'community' as const;
   // https://docs.devin.ai/desktop/devin-local/customizations: legacy
   // `.windsurfrules` project rules are still imported by default.
   readonly capabilities = {
