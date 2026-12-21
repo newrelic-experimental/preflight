@@ -669,7 +669,7 @@ const EXPECTED_SUPPORT_TIERS: Readonly<Record<string, PlatformSupportTier>> = {
   kilocode: 'community',
   pi: 'community',
   antigravity: 'community',
-  'amazon-q': 'community',
+  'amazon-q': 'deprecated',
   'generic-mcp': 'community',
 };
 

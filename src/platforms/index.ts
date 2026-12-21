@@ -39,4 +39,8 @@ export {
   REPORT_SESSION_START_TOOL,
   REPORT_SESSION_END_TOOL,
 } from './generic-mcp-adapter.js';
-export { PlatformRegistry, createDefaultRegistry } from './platform-registry.js';
+export {
+  PlatformRegistry,
+  createDefaultRegistry,
+  getDeprecationNotice,
+} from './platform-registry.js';

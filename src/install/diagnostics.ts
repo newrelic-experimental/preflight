@@ -34,7 +34,7 @@ import { isWsl, resolveWindowsHome } from './platform.js';
 import { checkMcpRegistration } from './claude-mcp-check.js';
 import { LocalStore, SessionStore } from '../storage/index.js';
 import { lastActivityMs } from '../storage/session-window.js';
-import { createDefaultRegistry } from '../platforms/index.js';
+import { createDefaultRegistry, getDeprecationNotice } from '../platforms/index.js';
 import { resolvePricing } from '../metrics/pricing-overlay.js';
 import {
   describeReason,
@@ -446,6 +446,27 @@ type ClaudeSettingsHooks = Partial<Record<HookEventType, unknown>>;
 // `/Users/x/.nvm/.../bin/preflight-collector`. Handles both quoted and
 // unquoted forms (see generateHookEntries() in install-helper.ts).
 const HOOK_COMMAND_PATH_RE = new RegExp(`^"?(.+?)"?\\s+(?:${HOOK_SUBCOMMAND_PATTERN})$`);
+
+/**
+ * A warning when the platform being checked is deprecated. The platform is the
+ * one named with `--platform`, else the one the environment detects. Returns
+ * `null` for any other tier, so the check only appears when it has something to say.
+ */
+function checkPlatformSupport(platform: string | undefined): DiagnosticCheck | null {
+  const registry = createDefaultRegistry();
+  const adapter =
+    platform === undefined
+      ? registry.peek()
+      : registry.getRegistered().find((a) => a.platformName === platform);
+  const notice = adapter ? getDeprecationNotice(adapter) : undefined;
+  if (!adapter || notice === undefined) return null;
+  return {
+    check: 'Platform support',
+    status: 'warn',
+    detail: `${adapter.platformName} is deprecated`,
+    fix: notice,
+  };
+}
 
 function checkHooksWired(settingsPaths: string[], platform: string | undefined): DiagnosticCheck {
   if (platform !== undefined && platform !== 'claude-code') {
@@ -974,9 +995,12 @@ export async function runDiagnostics(opts?: {
     if (winHome) settingsPaths.push(detectSettingsPath('user', winHome));
   }
 
+  const platformSupportCheck = checkPlatformSupport(opts?.platform);
+
   return [
     configCheck,
     modeCheck,
+    ...(platformSupportCheck ? [platformSupportCheck] : []),
     checkSecretSources(loaded),
     companionModeCheck,
     checkUnpricedModels(context.storagePath),

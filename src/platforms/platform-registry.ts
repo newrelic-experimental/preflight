@@ -71,6 +71,15 @@ export class PlatformRegistry {
     return null;
   }
 
+  /**
+   * The first adapter whose `isSupported()` is true, as `detect()` finds it,
+   * without logging or caching it as the active adapter. For CLI commands that
+   * only want to know which platform they run under.
+   */
+  peek(): PlatformAdapter | null {
+    return this.adapters.find((adapter) => adapter.isSupported()) ?? null;
+  }
+
   getActive(): PlatformAdapter {
     if (this.active) return this.active;
 
@@ -138,4 +147,13 @@ export function getPlatformSupportTierMap(): ReadonlyMap<string, PlatformSupport
   return new Map(
     registry.getRegistered().map((adapter) => [adapter.platformName, adapter.supportTier]),
   );
+}
+
+/**
+ * The notice for a `deprecated` adapter, or `undefined` for any other tier.
+ * An adapter with no `deprecationNotice` of its own still gets a generic line.
+ */
+export function getDeprecationNotice(adapter: PlatformAdapter): string | undefined {
+  if (adapter.supportTier !== 'deprecated') return undefined;
+  return adapter.deprecationNotice ?? `${adapter.platformName} is deprecated and gets no new work.`;
 }

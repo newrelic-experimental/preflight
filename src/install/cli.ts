@@ -35,6 +35,7 @@ import {
   applyHookCollisionFix,
   installCopilotSdkExtension,
 } from './copilot-install-helper.js';
+import { createDefaultRegistry, getDeprecationNotice } from '../platforms/index.js';
 import {
   MANUAL_REMOVE_COMMAND,
   manualRegisterCommand,
@@ -194,6 +195,13 @@ function resolveInstallPaths(
 
 function print(msg = ''): void {
   process.stdout.write(msg + '\n');
+}
+
+/** Tells a user the detected platform is deprecated, naming its replacement. */
+function printDeprecationNotice(): void {
+  const adapter = createDefaultRegistry().peek();
+  const notice = adapter ? getDeprecationNotice(adapter) : undefined;
+  if (notice !== undefined) print(`\n  ⚠ ${notice}`);
 }
 
 function eprint(msg = ''): void {
@@ -1896,6 +1904,7 @@ export function createInstallProgram(): Command {
             process.exit(1);
           }
         }
+        if (!cliOptions.kiro) printDeprecationNotice();
         if (cliOptions.kiro) {
           if (cliOptions.targetUser) {
             eprint('\n✗ --kiro cannot be combined with --target-user.');
