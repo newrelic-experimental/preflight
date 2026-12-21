@@ -2215,6 +2215,7 @@ function extractInputMeta(toolName, input) {
   return Object.keys(meta).length > 0 ? meta : void 0;
 }
 var PR_URL_RE = /https?:\/\/([^\s"'/]+)\/([^\s"'/]+)\/([^\s"'/]+)\/pull\/(\d{1,9})\b/g;
+var GH_PR_EXISTS_RE = /already exists:[ \t]*\r?\n[ \t]*https?:\/\/\S+/g;
 var GH_PR_CREATE_RE = /(?:^|[\s;&|(])gh\s+pr\s+create\b/;
 function findCreatedPr(output, readCopilotText = false) {
   const texts = [];
@@ -2229,7 +2230,7 @@ function findCreatedPr(output, readCopilotText = false) {
   }
   const prs = /* @__PURE__ */ new Map();
   for (const text of texts) {
-    for (const [, hostPort, owner, repo, createdPrNumber] of text.matchAll(PR_URL_RE)) {
+    for (const [, hostPort, owner, repo, createdPrNumber] of text.replace(GH_PR_EXISTS_RE, "").matchAll(PR_URL_RE)) {
       const host = hostPort.replace(/:\d+$/, "");
       const createdPrRepo = parsePrRepo(`${host}/${owner}/${repo}`);
       prs.set(`${host}/${owner}/${repo}#${createdPrNumber}`.toLowerCase(), {

@@ -408,6 +408,20 @@ describe('collector reading a created PR from Copilot result text', () => {
     expect(line.toolOutput).toBeUndefined();
   });
 
+  it.each([
+    ['a pipe', 'gh pr create --fill | tail -3'],
+    ['a trailing echo', 'gh pr create --fill; echo done'],
+    ['|| true', 'gh pr create --fill || true'],
+  ])('records no PR when the create failed because the PR exists, behind %s', (_label, command) => {
+    // Models gh's failure text as recorded in the shell-pr-create fixture; the
+    // pipe or chain makes the shell report exit code 0.
+    const line = post(
+      command,
+      `a pull request for branch "x" into branch "main" already exists:\n${url}\n<shellId: 0 completed with exit code 0>`,
+    );
+    expect(line.toolOutput).toEqual({ exitCode: 0 });
+  });
+
   it('records nothing for a command that is not gh pr create', () => {
     const line = post('gh pr view 9', `${url}\n<shellId: 0 completed with exit code 0>`);
     expect(line.toolOutput).toEqual({ exitCode: 0 });

@@ -650,6 +650,47 @@ describe('collector-script', () => {
       },
     );
 
+    // Models gh's own failure text for a branch that already has an open PR
+    // (the format string is compiled into gh, and the Copilot CLI fixture
+    // shell-pr-create holds a real recording of it); the pipe or chain hides
+    // gh's exit code 1, so the command line exits 0.
+    const alreadyExists =
+      'a pull request for branch "x" into branch "main" already exists:\nhttps://github.com/acme/app/pull/5\n';
+
+    it.each([
+      ['piped through tail', 'gh pr create --title t --body b | tail -3'],
+      ['followed by echo', 'gh pr create --title t --body b; echo done'],
+      ['followed by || true', 'gh pr create --title t --body b || true'],
+    ])(
+      'keeps no PR number when the create failed because the PR exists (%s)',
+      (_label, command) => {
+        processHook(
+          makePostToolUse({
+            tool_name: 'Bash',
+            tool_input: { command },
+            tool_response: { stdout: alreadyExists },
+          }),
+        );
+
+        expect(readBufferEvents()[0]!.toolOutput).toBeUndefined();
+      },
+    );
+
+    it('keeps the PR a later create opened when an earlier create in the chain failed', () => {
+      processHook(
+        makePostToolUse({
+          tool_name: 'Bash',
+          tool_input: { command: 'gh pr create --fill || true; gh pr create -R acme/other --fill' },
+          tool_response: { stdout: `${alreadyExists}https://github.com/acme/other/pull/8\n` },
+        }),
+      );
+
+      expect(readBufferEvents()[0]!.toolOutput).toEqual({
+        createdPrNumber: '8',
+        createdPrRepo: 'acme/other',
+      });
+    });
+
     it('keeps the PR number when every PR URL in the output names the same PR', () => {
       processHook(
         makePostToolUse({
