@@ -914,18 +914,20 @@ const PR_URL_RE = /https?:\/\/([^\s"'/]+)\/([^\s"'/]+)\/([^\s"'/]+)\/pull\/(\d{1
 // gh answers a create on a branch that already has an open PR with
 // `a pull request for branch "x" into branch "y" already exists:` and that PR's
 // URL on the next line, then exits 1. A pipe or `;`/`||` chain can turn the
-// command line's exit into 0, so the URL is dropped here instead. The wording
+// command line's exit into 0, so that PR is skipped here instead. The wording
 // is a format string compiled into gh, not a translated message.
-const GH_PR_EXISTS_RE = /already exists:[ \t]*\r?\n[ \t]*https?:\/\/\S+/g;
+const GH_PR_EXISTS_RE = /already exists:[ \t]*\r?\n[ \t]*(https?:\/\/\S+)/g;
 const GH_PR_CREATE_RE = /(?:^|[\s;&|(])gh\s+pr\s+create\b/;
 
 /** The PR named by the PR URLs in a tool's output text, as its number and
  *  (when the host, owner and repo are plain names) its lowercased `owner/repo`
  *  (`host/owner/repo` off github.com), or undefined when they name none or
  *  several, since then the created one is unknown (a second create, or a `gh
- *  pr comment` URL on another PR). A URL that follows gh's `already exists:`
- *  line is the PR a failed create found, not one it made, and is skipped. The same owner, repo and number on two
- *  hosts are two PRs. Only these leave this function; the output itself is
+ *  pr comment` URL on another PR). The PR gh's `already exists:` line
+ *  names is the one a failed create found, not one it made, so that URL and
+ *  every later mention of the same PR (a following `gh pr view`) are skipped;
+ *  a mention before the line stays, since an earlier create may have made it.
+ *  The same owner, repo and number on two hosts are two PRs. Only these leave this function; the output itself is
  *  never kept. */
 function findCreatedPr(
   output: Record<string, unknown> | unknown[],
@@ -942,15 +944,25 @@ function findCreatedPr(
     for (const block of blocks) if (hasStringText(block)) texts.push(block.text);
   }
   const prs = new Map<string, { createdPrNumber: string; createdPrRepo?: string }>();
+  const prKey = (hostPort: string, owner: string, repo: string, number: string): string =>
+    `${hostPort.replace(/:\d+$/, '')}/${owner}/${repo}#${number}`.toLowerCase();
   for (const text of texts) {
-    for (const [, hostPort, owner, repo, createdPrNumber] of text
-      .replace(GH_PR_EXISTS_RE, '')
-      .matchAll(PR_URL_RE)) {
+    const failedAt = new Map<string, number>();
+    for (const exists of text.matchAll(GH_PR_EXISTS_RE)) {
+      for (const [, hostPort, owner, repo, number] of exists[1]!.matchAll(PR_URL_RE)) {
+        const key = prKey(hostPort!, owner!, repo!, number!);
+        if (!failedAt.has(key)) failedAt.set(key, exists.index);
+      }
+    }
+    for (const match of text.matchAll(PR_URL_RE)) {
+      const [, hostPort, owner, repo, createdPrNumber] = match;
+      const key = prKey(hostPort!, owner!, repo!, createdPrNumber!);
+      if (match.index >= (failedAt.get(key) ?? Infinity)) continue;
       // gh names a host without its port.
-      const host = hostPort.replace(/:\d+$/, '');
+      const host = hostPort!.replace(/:\d+$/, '');
       const createdPrRepo = parsePrRepo(`${host}/${owner}/${repo}`);
-      prs.set(`${host}/${owner}/${repo}#${createdPrNumber}`.toLowerCase(), {
-        createdPrNumber,
+      prs.set(key, {
+        createdPrNumber: createdPrNumber!,
         ...(createdPrRepo !== undefined && { createdPrRepo }),
       });
     }

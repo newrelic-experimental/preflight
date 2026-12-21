@@ -676,6 +676,37 @@ describe('collector-script', () => {
       },
     );
 
+    it('keeps no PR number when a command after the failed create prints the same PR URL', () => {
+      processHook(
+        makePostToolUse({
+          tool_name: 'Bash',
+          tool_input: { command: 'gh pr create --fill || gh pr view --json url -q .url' },
+          tool_response: {
+            stdout: `${alreadyExists}https://github.com/acme/app/pull/5\n`,
+          },
+        }),
+      );
+
+      expect(readBufferEvents()[0]!.toolOutput).toBeUndefined();
+    });
+
+    it('keeps the PR a create made before a second create failed on it', () => {
+      processHook(
+        makePostToolUse({
+          tool_name: 'Bash',
+          tool_input: { command: 'gh pr create --fill; gh pr create --fill' },
+          tool_response: {
+            stdout: `https://github.com/acme/app/pull/5\n${alreadyExists}`,
+          },
+        }),
+      );
+
+      expect(readBufferEvents()[0]!.toolOutput).toEqual({
+        createdPrNumber: '5',
+        createdPrRepo: 'acme/app',
+      });
+    });
+
     it('keeps the PR a later create opened when an earlier create in the chain failed', () => {
       processHook(
         makePostToolUse({
