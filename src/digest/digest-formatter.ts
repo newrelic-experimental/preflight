@@ -1,3 +1,4 @@
+import { getPlatformSupportTierMap, lookupSupportTier } from '../platforms/platform-registry.js';
 import type { WeeklySummary } from '../storage/weekly-summary.js';
 
 interface SlackHeaderBlock {
@@ -55,6 +56,8 @@ export function formatSlackDigest(summary: WeeklySummary): SlackBlockKitPayload 
   // won't have it, same as this file's existing antiPatternCounts fallback.
   const platforms = Object.entries(summary.perPlatform ?? {});
   if (platforms.length > 1) {
+    // Read at format time so a week saved before a tier changed shows today's tier.
+    const tierMap = getPlatformSupportTierMap();
     blocks.push({
       type: 'section',
       fields: platforms.map(([platform, stats]) => {
@@ -62,7 +65,7 @@ export function formatSlackDigest(summary: WeeklySummary): SlackBlockKitPayload 
           stats.avgEfficiencyScore != null ? (stats.avgEfficiencyScore * 100).toFixed(1) : '—';
         return {
           type: 'mrkdwn' as const,
-          text: `*${platform}:*\n${stats.sessionCount} sessions, ${eff}/100 efficiency`,
+          text: `*${platform} (${lookupSupportTier(tierMap, platform)}):*\n${stats.sessionCount} sessions, ${eff}/100 efficiency`,
         };
       }),
     });
@@ -75,6 +78,21 @@ export function formatSlackDigest(summary: WeeklySummary): SlackBlockKitPayload 
           {
             type: 'mrkdwn',
             text: '_These platforms have different instrumentation coverage — differences above may reflect what each platform lets Preflight observe, not actual developer behavior._',
+          },
+        ],
+      });
+    }
+
+    const supportTiers = new Set(
+      platforms.map(([platform]) => lookupSupportTier(tierMap, platform)),
+    );
+    if (supportTiers.size > 1) {
+      blocks.push({
+        type: 'context',
+        elements: [
+          {
+            type: 'mrkdwn',
+            text: '_These platforms have different support tiers (shown beside each name) — a community, deprecated or unknown platform may be fixed more slowly, or not at all._',
           },
         ],
       });

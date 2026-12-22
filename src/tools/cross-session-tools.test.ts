@@ -14,7 +14,7 @@ import { SessionStore } from '../storage/session-store.js';
 import type { FullSessionSummary } from '../storage/session-store.js';
 import { saveAsWriter } from '../__test-utils__/save-as-writer.js';
 import { localDateKey } from '../lib/date.js';
-import { WeeklySummaryGenerator } from '../storage/weekly-summary.js';
+import { WeeklySummaryGenerator, getIsoWeekId } from '../storage/weekly-summary.js';
 import { TrendAnalyzer } from '../metrics/trend-analyzer.js';
 import { CollaborationProfiler } from '../metrics/collaboration-profile.js';
 import { ClaudeMdTracker } from '../metrics/claudemd-tracker.js';
@@ -301,6 +301,74 @@ describe('Cross-session tool handlers', () => {
     expect(parsed).toHaveProperty('sessionCount');
     expect(parsed).toHaveProperty('totalCostUsd');
     expect(parsed).toHaveProperty('perDeveloper');
+  });
+
+  describe('handleGetWeeklySummary support tiers', () => {
+    function seedPlatformSessions(): WeeklySummaryGenerator {
+      for (const [sessionId, platform] of [
+        ['wk-cc', 'claude-code'],
+        ['wk-q', 'amazon-q'],
+        ['wk-future', 'some-future-harness'],
+      ] as const) {
+        saveAsWriter(
+          store,
+          makeSummary({
+            sessionId,
+            platform,
+            startTime: Date.now() - 60_000,
+          } as Partial<FullSessionSummary>),
+        );
+      }
+      return new WeeklySummaryGenerator({ storagePath: tmpDir, sessionStore: store });
+    }
+
+    function expectTiers(text: string): void {
+      const parsed = JSON.parse(text);
+      expect(parsed.perPlatform['claude-code'].supportTier).toBe('supported');
+      expect(parsed.perPlatform['amazon-q'].supportTier).toBe('deprecated');
+      expect(parsed.perPlatform['some-future-harness'].supportTier).toBe('unknown');
+    }
+
+    it('tags a freshly generated latest week', () => {
+      const generator = seedPlatformSessions();
+      expect(generator.getLatest()).toBeNull();
+
+      expectTiers(handleGetWeeklySummary(generator, { week: 'latest' }).content[0]!.text);
+    });
+
+    it('tags the latest saved week', () => {
+      const generator = seedPlatformSessions();
+      generator.generate(getIsoWeekId(new Date()));
+      expect(generator.getLatest()).not.toBeNull();
+
+      expectTiers(handleGetWeeklySummary(generator, { week: 'latest' }).content[0]!.text);
+    });
+
+    it('tags a named week', () => {
+      const generator = seedPlatformSessions();
+
+      expectTiers(
+        handleGetWeeklySummary(generator, { week: getIsoWeekId(new Date()) }).content[0]!.text,
+      );
+    });
+
+    it('returns a saved week that has no perPlatform as it was', () => {
+      const generator = seedPlatformSessions();
+      const weekId = getIsoWeekId(new Date());
+      const saved = generator.generate(weekId);
+      const { perPlatform: _omitted, ...withoutPerPlatform } = saved;
+      writeFileSync(
+        resolve(tmpDir, 'weekly_summaries', `${weekId}.json`),
+        JSON.stringify(withoutPerPlatform),
+      );
+
+      const parsed = JSON.parse(
+        handleGetWeeklySummary(generator, { week: 'latest' }).content[0]!.text,
+      );
+
+      expect(parsed.week).toBe(weekId);
+      expect(parsed).not.toHaveProperty('perPlatform');
+    });
   });
 
   // -------------------------------------------------------------------------
@@ -868,6 +936,70 @@ describe('Cross-session tool handlers', () => {
     expect(parsed.platforms['cursor'].average).toBe(0.6);
   });
 
+  it('handleGetPlatformComparison tags each platform with its support tier', () => {
+    saveAsWriter(
+      store,
+      makeSummary({ sessionId: 'tier-cc', platform: 'claude-code' } as Partial<FullSessionSummary>),
+    );
+    saveAsWriter(
+      store,
+      makeSummary({ sessionId: 'tier-q', platform: 'amazon-q' } as Partial<FullSessionSummary>),
+    );
+    saveAsWriter(
+      store,
+      makeSummary({ sessionId: 'tier-cur', platform: 'cursor' } as Partial<FullSessionSummary>),
+    );
+
+    const parsed = JSON.parse(handleGetPlatformComparison(store, {}).content[0]!.text);
+
+    expect(parsed.platforms['claude-code'].support_tier).toBe('supported');
+    expect(parsed.platforms['amazon-q'].support_tier).toBe('deprecated');
+    expect(parsed.platforms['cursor'].support_tier).toBe('community');
+  });
+
+  it('handleGetPlatformComparison shows an unrecognized platform name as unknown without throwing', () => {
+    saveAsWriter(
+      store,
+      makeSummary({
+        sessionId: 'tier-cc2',
+        platform: 'claude-code',
+      } as Partial<FullSessionSummary>),
+    );
+    saveAsWriter(
+      store,
+      makeSummary({
+        sessionId: 'tier-future',
+        platform: 'some-future-harness',
+      } as Partial<FullSessionSummary>),
+    );
+
+    const parsed = JSON.parse(handleGetPlatformComparison(store, {}).content[0]!.text);
+
+    expect(parsed.platforms['some-future-harness'].support_tier).toBe('unknown');
+    expect(parsed.caveat).toContain('support_tier');
+  });
+
+  it('handleGetPlatformComparison adds a support tier caveat only when the tiers differ', () => {
+    saveAsWriter(
+      store,
+      makeSummary({ sessionId: 'same-1', platform: 'claude-code' } as Partial<FullSessionSummary>),
+    );
+    saveAsWriter(
+      store,
+      makeSummary({ sessionId: 'same-2', platform: 'kiro' } as Partial<FullSessionSummary>),
+    );
+    const same = JSON.parse(handleGetPlatformComparison(store, {}).content[0]!.text);
+    expect(same.caveat).toBeUndefined();
+
+    saveAsWriter(
+      store,
+      makeSummary({ sessionId: 'diff-1', platform: 'amazon-q' } as Partial<FullSessionSummary>),
+    );
+    const mixed = JSON.parse(handleGetPlatformComparison(store, {}).content[0]!.text);
+    expect(mixed.caveat).toContain('support tiers');
+    expect(mixed.caveat).not.toContain('instrumentation coverage');
+  });
+
   // -------------------------------------------------------------------------
   // 9. get_platform_comparison — cost
   // -------------------------------------------------------------------------
@@ -1015,7 +1147,7 @@ describe('Cross-session tool handlers', () => {
     );
     saveAsWriter(
       store,
-      makeSummary({ sessionId: 'same-2', platform: 'cursor' } as Partial<FullSessionSummary>),
+      makeSummary({ sessionId: 'same-2', platform: 'kiro' } as Partial<FullSessionSummary>),
     );
 
     const result = handleGetPlatformComparison(store, {});
@@ -1037,8 +1169,7 @@ describe('Cross-session tool handlers', () => {
     const result = handleGetPlatformComparison(store, {});
     const parsed = JSON.parse(result.content[0]!.text);
 
-    expect(typeof parsed.caveat).toBe('string');
-    expect(parsed.caveat.length).toBeGreaterThan(0);
+    expect(parsed.caveat).toContain('instrumentation coverage');
   });
 
   // unbounded developer / notes inputs

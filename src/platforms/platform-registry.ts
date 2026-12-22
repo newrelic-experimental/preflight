@@ -148,6 +148,21 @@ export function getPlatformSupportTierMap(): ReadonlyMap<string, PlatformSupport
   );
 }
 
+/** A platform's tier, or `unknown` for a name no registered adapter claims. */
+export type PlatformSupportTierLabel = PlatformSupportTier | 'unknown';
+
+/**
+ * Looks a platform up in a `getPlatformSupportTierMap()` result. A name the map
+ * lacks (history from an older or newer Preflight) is `unknown` rather than a
+ * guessed tier, since any tier would be a claim about who maintains it.
+ */
+export function lookupSupportTier(
+  tiers: ReadonlyMap<string, PlatformSupportTier>,
+  platform: string,
+): PlatformSupportTierLabel {
+  return tiers.get(platform) ?? 'unknown';
+}
+
 /**
  * The notice for a `deprecated` adapter, or `undefined` for any other tier.
  * An adapter with no `deprecationNotice` of its own still gets a generic line.
