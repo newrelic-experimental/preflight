@@ -53,7 +53,7 @@ Every `PlatformAdapter` also declares a required `supportTier` (`src/platforms/t
 | Zed                  | `zed`         | `community`  | `mcp-tools-only`  |
 | Continue.dev         | `continue`    | `community`  | `mcp-tools-only`  |
 | Cline                | `cline`       | `community`  | `mcp-tools-only`  |
-| Amazon Q             | `amazon-q`    | `community`  | `full-hooks`      |
+| Amazon Q             | `amazon-q`    | `deprecated` | `full-hooks`      |
 | Droid                | `droid`       | `community`  | `full-hooks`      |
 | Gemini CLI           | `gemini-cli`  | `community`  | `full-hooks`      |
 | Codex                | `codex`       | `community`  | `full-hooks`      |
@@ -260,6 +260,8 @@ Each `MCP_CLIENT === '<name>'` or `NEW_RELIC_AI_PLATFORM === '<name>'` check bel
 ---
 
 ## Amazon Q Developer CLI (`amazon-q`)
+
+> **Deprecated.** The [upstream README](https://github.com/aws/amazon-q-developer-cli#readme) says the open source project is no longer actively maintained and takes critical security fixes only, and that Amazon Q Developer CLI is now Kiro CLI, which Preflight supports (see [Amazon Kiro](#amazon-kiro-kiro)). This adapter keeps working, with its detection, tool map and hook handling unchanged, but gets no new work. `preflight doctor` and `preflight install` tell a detected Amazon Q user to move to Kiro CLI, using the adapter's `deprecationNotice`.
 
 **Mechanism:** A genuine hook mechanism — `agentSpawn`/`userPromptSubmit`/`preToolUse`/`postToolUse`/`stop`, configured per-agent. Once wired, Amazon Q's `preToolUse`/`postToolUse` events are handled by the same generic branches in `collector-script.ts` that Claude Code and Kiro use (identical `hook_event_name`/`tool_name`/`tool_input` field names). Also supports MCP as a client.
 

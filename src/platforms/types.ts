@@ -120,6 +120,11 @@ export interface PlatformAdapter {
   readonly platformName: string;
   readonly visibilityLevel: PlatformVisibilityLevel;
   readonly supportTier: PlatformSupportTier;
+  /**
+   * What a user of a `deprecated` platform is told, naming the replacement.
+   * `getDeprecationNotice()` reads it; it is ignored for other tiers.
+   */
+  readonly deprecationNotice?: string;
   readonly capabilities: PlatformCapabilities;
   initialize(config: PlatformConfig): Promise<void>;
   normalizeToolCall(raw: unknown): NormalizedToolCall;

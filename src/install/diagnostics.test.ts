@@ -2,6 +2,7 @@ import * as nodeFs from 'node:fs';
 import * as nodeOs from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { jest, describe, it, expect, beforeEach, afterEach } from '@jest/globals';
+import { AmazonQAdapter, PlatformRegistry } from '../platforms/index.js';
 
 // Suppress logger output.
 jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
@@ -951,6 +952,35 @@ describe('runDiagnostics', () => {
       expect(hooksCheck?.status).toBe('warn');
       expect(hooksCheck?.detail).toContain('kiro');
       expect(hooksCheck?.fix).toContain('buffer-*.jsonl');
+    });
+
+    it('warns that Amazon Q is deprecated and names Kiro CLI as the replacement', async () => {
+      mockedExistSync.mockReturnValue(false);
+      const checks = await runDiagnostics({ ...makeOpts(), platform: 'amazon-q' });
+      const c = checks.find((x: DiagnosticCheck) => x.check === 'Platform support');
+      expect(c?.status).toBe('warn');
+      expect(c?.detail).toContain('amazon-q is deprecated');
+      expect(c?.fix).toContain('Kiro CLI');
+    });
+
+    it('warns about a deprecated platform detected from the environment when none is named', async () => {
+      mockedExistSync.mockReturnValue(false);
+      const detectSpy = jest
+        .spyOn(PlatformRegistry.prototype, 'peek')
+        .mockReturnValue(new AmazonQAdapter());
+      try {
+        const checks = await runDiagnostics(makeOpts());
+        const c = checks.find((x: DiagnosticCheck) => x.check === 'Platform support');
+        expect(c?.fix).toContain('Kiro CLI');
+      } finally {
+        detectSpy.mockRestore();
+      }
+    });
+
+    it('adds no platform support check for a platform that is not deprecated', async () => {
+      mockedExistSync.mockReturnValue(false);
+      const checks = await runDiagnostics({ ...makeOpts(), platform: 'kiro' });
+      expect(checks.some((x: DiagnosticCheck) => x.check === 'Platform support')).toBe(false);
     });
 
     it('fails with the list of known platforms when given an unrecognized platform name', async () => {
