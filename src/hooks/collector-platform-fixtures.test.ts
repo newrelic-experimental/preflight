@@ -147,6 +147,15 @@ describe('collector replaying kiro-ide/shell-exit-codes', () => {
     ]);
   });
 
+  it('records the exit code Kiro sent on each shell post', () => {
+    const posts = toolLines(replay(fixture, 'kiro'), 'post');
+    expect(posts.map((l) => l.toolOutput)).toEqual([
+      { exitCode: 1 },
+      { exitCode: 0 },
+      { exitCode: 127 },
+    ]);
+  });
+
   it('is recorded with the IDE sending success false for the grep with no match', () => {
     const sent = fixture.events
       .filter((e) => /^posttooluse$/i.test(e.hook))

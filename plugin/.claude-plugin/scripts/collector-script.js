@@ -2464,10 +2464,11 @@ function processHook(raw, cliEvent) {
     const postInputMeta = extractInputMeta(toolName, data.tool_input);
     if (postInputMeta !== void 0) event.toolInput = postInputMeta;
     const outputMeta = extractOutputMeta(toolName, toolResponse, data.tool_input);
-    if (outputMeta !== void 0 || copilotExitCode !== void 0) {
+    if (outputMeta !== void 0 || copilotExitCode !== void 0 || kiroExitCode !== void 0) {
       event.toolOutput = {
         ...outputMeta,
-        ...copilotExitCode !== void 0 && { exitCode: copilotExitCode }
+        ...copilotExitCode !== void 0 && { exitCode: copilotExitCode },
+        ...kiroExitCode !== void 0 && { exitCode: kiroExitCode }
       };
     }
     if (recordContent && toolResponse !== void 0) {

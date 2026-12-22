@@ -1391,10 +1391,11 @@ function processHook(raw: string, cliEvent?: string): void {
 
     // Store only the metadata fields needed for tool-specific parsing
     const outputMeta = extractOutputMeta(toolName, toolResponse, data.tool_input);
-    if (outputMeta !== undefined || copilotExitCode !== undefined) {
+    if (outputMeta !== undefined || copilotExitCode !== undefined || kiroExitCode !== undefined) {
       event.toolOutput = {
         ...outputMeta,
         ...(copilotExitCode !== undefined && { exitCode: copilotExitCode }),
+        ...(kiroExitCode !== undefined && { exitCode: kiroExitCode }),
       };
     }
 
