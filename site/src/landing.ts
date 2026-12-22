@@ -72,7 +72,7 @@ export const PLATFORMS: readonly Platform[] = [
   },
   { name: 'Kiro', coverage: 'full-hooks', anchor: 'amazon-kiro-kiro', logo: 'kiro' },
   {
-    name: 'Amazon Q',
+    name: 'Amazon Q (deprecated)',
     coverage: 'full-hooks',
     anchor: 'amazon-q-developer-cli-amazon-q',
     logo: 'amazon-q',
@@ -116,7 +116,7 @@ export const PLATFORMS: readonly Platform[] = [
   },
   { name: 'Zed', coverage: 'mcp-tools-only', anchor: 'zed-zed', logo: 'zed' },
   {
-    name: 'Continue.dev',
+    name: 'Continue.dev (deprecated)',
     coverage: 'mcp-tools-only',
     anchor: 'continuedev-continue',
     logo: 'continue',
