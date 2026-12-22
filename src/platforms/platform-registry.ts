@@ -45,30 +45,38 @@ export class PlatformRegistry {
    * detection never rewrites process.env, which spawned children inherit.
    */
   detect(): PlatformAdapter | null {
+    const selected = this.select();
+    if (!selected) {
+      logger.debug('No platform detected');
+      return null;
+    }
+    this.active = selected.adapter;
+    logger.info(selected.explicit ? 'Detected platform (explicit config)' : 'Detected platform', {
+      platform: selected.adapter.platformName,
+    });
+    return selected.adapter;
+  }
+
+  /**
+   * The adapter `detect()` would return, chosen by the same rules, without
+   * logging or caching it as the active adapter. For CLI commands that only
+   * want to know which platform they run under.
+   */
+  peek(): PlatformAdapter | null {
+    return this.select()?.adapter ?? null;
+  }
+
+  private select(): { adapter: PlatformAdapter; explicit: boolean } | null {
     const explicitPlatform = ENGINE_ENV_KEYS.map((key) =>
       canonicalPlatformName(process.env[key]),
     ).find((name) => name !== undefined);
     if (explicitPlatform) {
       const explicitMatch = this.adapters.find((a) => a.platformName === explicitPlatform);
-      if (explicitMatch?.isSupported()) {
-        this.active = explicitMatch;
-        logger.info('Detected platform (explicit config)', {
-          platform: explicitMatch.platformName,
-        });
-        return explicitMatch;
-      }
+      if (explicitMatch?.isSupported()) return { adapter: explicitMatch, explicit: true };
     }
 
-    for (const adapter of this.adapters) {
-      if (adapter.isSupported()) {
-        this.active = adapter;
-        logger.info('Detected platform', { platform: adapter.platformName });
-        return adapter;
-      }
-    }
-
-    logger.debug('No platform detected');
-    return null;
+    const adapter = this.adapters.find((a) => a.isSupported());
+    return adapter ? { adapter, explicit: false } : null;
   }
 
   getActive(): PlatformAdapter {
@@ -138,4 +146,13 @@ export function getPlatformSupportTierMap(): ReadonlyMap<string, PlatformSupport
   return new Map(
     registry.getRegistered().map((adapter) => [adapter.platformName, adapter.supportTier]),
   );
+}
+
+/**
+ * The notice for a `deprecated` adapter, or `undefined` for any other tier.
+ * An adapter with no `deprecationNotice` of its own still gets a generic line.
+ */
+export function getDeprecationNotice(adapter: PlatformAdapter): string | undefined {
+  if (adapter.supportTier !== 'deprecated') return undefined;
+  return adapter.deprecationNotice ?? `${adapter.platformName} is deprecated and gets no new work.`;
 }

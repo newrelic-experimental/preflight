@@ -109,6 +109,7 @@ import { LocalStore } from '../storage/index.js';
 import * as scheduleMod from './schedule.js';
 import * as platformMod from './platform.js';
 import { runInstallCli } from './cli.js';
+import { AmazonQAdapter, ClaudeCodeAdapter, PlatformRegistry } from '../platforms/index.js';
 import * as installHelperMod from './install-helper.js';
 import * as copilotInstallHelperMod from './copilot-install-helper.js';
 import * as configMod from '../config.js';
@@ -3744,5 +3745,47 @@ describe('copilot install/uninstall', () => {
     await expect(runInstallCli(['uninstall', '--copilot', '--daemon'])).rejects.toThrow(
       'process.exit(1)',
     );
+  });
+});
+
+describe('install notice for a deprecated platform', () => {
+  let output: string[];
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    output = [];
+    jest.spyOn(process.stdout, 'write').mockImplementation((s) => {
+      output.push(String(s));
+      return true;
+    });
+    mockedSchedule.resolveBinaryPath.mockReturnValue('/usr/local/bin/preflight');
+    mockedHelper.detectSettingsPath.mockReturnValue(`${homedir()}/.claude/settings.json`);
+    mockedHelper.detectMcpConfigPath.mockReturnValue(`${homedir()}/.mcp.json`);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('tells a user detected as Amazon Q the platform is deprecated and names Kiro CLI', async () => {
+    jest.spyOn(PlatformRegistry.prototype, 'peek').mockReturnValue(new AmazonQAdapter());
+    await runInstallCli(['install']);
+    const text = output.join('');
+    expect(text).toContain('Amazon Q Developer CLI is deprecated');
+    expect(text).toContain('Kiro CLI');
+    expect(text).toContain('preflight install --kiro');
+  });
+
+  it('prints no notice with --kiro even when the environment detects Amazon Q', async () => {
+    jest.spyOn(PlatformRegistry.prototype, 'peek').mockReturnValue(new AmazonQAdapter());
+    mockedSchedule.resolveNamedBinaryOnPath.mockReturnValue('/usr/local/bin/preflight-collector');
+    await runInstallCli(['install', '--kiro']).catch(() => undefined);
+    expect(output.join('')).not.toContain('deprecated');
+  });
+
+  it('prints no notice for a platform that is not deprecated', async () => {
+    jest.spyOn(PlatformRegistry.prototype, 'peek').mockReturnValue(new ClaudeCodeAdapter());
+    await runInstallCli(['install']);
+    expect(output.join('')).not.toContain('deprecated');
   });
 });
