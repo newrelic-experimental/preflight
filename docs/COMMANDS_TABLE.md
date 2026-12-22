@@ -1044,11 +1044,24 @@ Side-by-side comparison of AI coding platforms on a given metric.
   "metric": "efficiency",
   "weeks": 4,
   "platforms": {
-    "claude-code": { "session_count": 20, "average": 0.78 },
-    "cursor": { "session_count": 5, "average": 0.65 }
-  }
+    "claude-code": {
+      "session_count": 20,
+      "average": 0.78,
+      "visibility_level": "full-hooks",
+      "support_tier": "supported"
+    },
+    "cursor": {
+      "session_count": 5,
+      "average": 0.65,
+      "visibility_level": "full-hooks",
+      "support_tier": "community"
+    }
+  },
+  "caveat": "These platforms have different support tiers (see support_tier per platform) — ..."
 }
 ```
+
+`support_tier` is `supported`, `community` or `deprecated`, or `unknown` for a platform name Preflight does not recognize (for example a session recorded by an older or newer Preflight). `caveat` appears only when the compared platforms span more than one `visibility_level` or more than one `support_tier`; when both differ, it holds both notes.
 
 **Data source:** `SessionStore`
 

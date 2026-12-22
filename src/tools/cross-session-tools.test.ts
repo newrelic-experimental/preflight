@@ -868,6 +868,70 @@ describe('Cross-session tool handlers', () => {
     expect(parsed.platforms['cursor'].average).toBe(0.6);
   });
 
+  it('handleGetPlatformComparison tags each platform with its support tier', () => {
+    saveAsWriter(
+      store,
+      makeSummary({ sessionId: 'tier-cc', platform: 'claude-code' } as Partial<FullSessionSummary>),
+    );
+    saveAsWriter(
+      store,
+      makeSummary({ sessionId: 'tier-q', platform: 'amazon-q' } as Partial<FullSessionSummary>),
+    );
+    saveAsWriter(
+      store,
+      makeSummary({ sessionId: 'tier-cur', platform: 'cursor' } as Partial<FullSessionSummary>),
+    );
+
+    const parsed = JSON.parse(handleGetPlatformComparison(store, {}).content[0]!.text);
+
+    expect(parsed.platforms['claude-code'].support_tier).toBe('supported');
+    expect(parsed.platforms['amazon-q'].support_tier).toBe('deprecated');
+    expect(parsed.platforms['cursor'].support_tier).toBe('community');
+  });
+
+  it('handleGetPlatformComparison shows an unrecognized platform name as unknown without throwing', () => {
+    saveAsWriter(
+      store,
+      makeSummary({
+        sessionId: 'tier-cc2',
+        platform: 'claude-code',
+      } as Partial<FullSessionSummary>),
+    );
+    saveAsWriter(
+      store,
+      makeSummary({
+        sessionId: 'tier-future',
+        platform: 'some-future-harness',
+      } as Partial<FullSessionSummary>),
+    );
+
+    const parsed = JSON.parse(handleGetPlatformComparison(store, {}).content[0]!.text);
+
+    expect(parsed.platforms['some-future-harness'].support_tier).toBe('unknown');
+    expect(parsed.caveat).toContain('support_tier');
+  });
+
+  it('handleGetPlatformComparison adds a support tier caveat only when the tiers differ', () => {
+    saveAsWriter(
+      store,
+      makeSummary({ sessionId: 'same-1', platform: 'claude-code' } as Partial<FullSessionSummary>),
+    );
+    saveAsWriter(
+      store,
+      makeSummary({ sessionId: 'same-2', platform: 'kiro' } as Partial<FullSessionSummary>),
+    );
+    const same = JSON.parse(handleGetPlatformComparison(store, {}).content[0]!.text);
+    expect(same.caveat).toBeUndefined();
+
+    saveAsWriter(
+      store,
+      makeSummary({ sessionId: 'diff-1', platform: 'amazon-q' } as Partial<FullSessionSummary>),
+    );
+    const mixed = JSON.parse(handleGetPlatformComparison(store, {}).content[0]!.text);
+    expect(mixed.caveat).toContain('support tiers');
+    expect(mixed.caveat).not.toContain('instrumentation coverage');
+  });
+
   // -------------------------------------------------------------------------
   // 9. get_platform_comparison — cost
   // -------------------------------------------------------------------------
@@ -1015,7 +1079,7 @@ describe('Cross-session tool handlers', () => {
     );
     saveAsWriter(
       store,
-      makeSummary({ sessionId: 'same-2', platform: 'cursor' } as Partial<FullSessionSummary>),
+      makeSummary({ sessionId: 'same-2', platform: 'kiro' } as Partial<FullSessionSummary>),
     );
 
     const result = handleGetPlatformComparison(store, {});
@@ -1037,8 +1101,7 @@ describe('Cross-session tool handlers', () => {
     const result = handleGetPlatformComparison(store, {});
     const parsed = JSON.parse(result.content[0]!.text);
 
-    expect(typeof parsed.caveat).toBe('string');
-    expect(parsed.caveat.length).toBeGreaterThan(0);
+    expect(parsed.caveat).toContain('instrumentation coverage');
   });
 
   // unbounded developer / notes inputs

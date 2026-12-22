@@ -34,7 +34,11 @@ import type { CostPerOutcomeAnalyzer } from '../metrics/cost-per-outcome.js';
 import type { TaskDetector } from '../metrics/task-detector.js';
 import type { RecommendationEngine } from '../metrics/recommendation-engine.js';
 import { PersonalCoach } from '../metrics/personal-coach.js';
-import { getPlatformVisibilityMap } from '../platforms/platform-registry.js';
+import {
+  getPlatformSupportTierMap,
+  getPlatformVisibilityMap,
+  lookupSupportTier,
+} from '../platforms/platform-registry.js';
 import {
   requireTracker,
   requireAvailable,
@@ -229,7 +233,7 @@ export const PLATFORM_COMPARISON_TOOL = {
   name: 'nr_observe_get_platform_comparison',
   description:
     'Compare AI coding assistant platforms side-by-side on a given metric: efficiency, cost, task_success, tool_calls, or error_rate. ' +
-    'Each platform bucket is tagged with visibility_level (full-hooks, self-reported, or mcp-tools-only) — platforms differ in how much built-in tool activity Preflight can observe, so a caveat is included when compared platforms span more than one level.',
+    'Each platform bucket is tagged with visibility_level (full-hooks, self-reported, or mcp-tools-only) — platforms differ in how much built-in tool activity Preflight can observe — and with support_tier (supported, community, deprecated, or unknown for a platform name Preflight does not recognize). A caveat is included when compared platforms span more than one visibility level or more than one support tier.',
   inputSchema: {
     type: 'object' as const,
     properties: {
@@ -802,9 +806,10 @@ export function handleGetPlatformComparison(
   }
 
   const visibilityMap = getPlatformVisibilityMap();
+  const tierMap = getPlatformSupportTierMap();
   const comparison: Record<
     string,
-    { session_count: number; average: number; visibility_level: string }
+    { session_count: number; average: number; visibility_level: string; support_tier: string }
   > = {};
 
   for (const [platform, platformSessions] of byPlatform) {
@@ -858,16 +863,28 @@ export function handleGetPlatformComparison(
       session_count: count,
       average: value,
       visibility_level: visibilityMap.get(platform) ?? 'mcp-tools-only',
+      support_tier: lookupSupportTier(tierMap, platform),
     };
   }
 
   const distinctVisibilityLevels = new Set(
     Object.values(comparison).map((entry) => entry.visibility_level),
   );
-  const caveat =
-    distinctVisibilityLevels.size > 1
-      ? 'These platforms have different instrumentation coverage (see visibility_level per platform) — differences in the metric above may reflect what each platform lets Preflight observe, not actual developer behavior.'
-      : undefined;
+  const distinctSupportTiers = new Set(
+    Object.values(comparison).map((entry) => entry.support_tier),
+  );
+  const caveats: string[] = [];
+  if (distinctVisibilityLevels.size > 1) {
+    caveats.push(
+      'These platforms have different instrumentation coverage (see visibility_level per platform) — differences in the metric above may reflect what each platform lets Preflight observe, not actual developer behavior.',
+    );
+  }
+  if (distinctSupportTiers.size > 1) {
+    caveats.push(
+      'These platforms have different support tiers (see support_tier per platform) — a community, deprecated or unknown platform may be fixed more slowly, or not at all, so read its numbers with that in mind.',
+    );
+  }
+  const caveat = caveats.length > 0 ? caveats.join(' ') : undefined;
 
   return {
     content: [
