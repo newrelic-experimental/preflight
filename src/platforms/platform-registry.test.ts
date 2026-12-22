@@ -691,7 +691,7 @@ const EXPECTED_SUPPORT_TIERS: Readonly<Record<string, PlatformSupportTier>> = {
   cursor: 'community',
   windsurf: 'community',
   zed: 'community',
-  continue: 'community',
+  continue: 'deprecated',
   cline: 'community',
   droid: 'community',
   'gemini-cli': 'community',

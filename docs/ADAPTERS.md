@@ -51,7 +51,7 @@ Every `PlatformAdapter` also declares a required `supportTier` (`src/platforms/t
 | Cursor               | `cursor`      | `community`  | `full-hooks`      |
 | Windsurf             | `windsurf`    | `community`  | `full-hooks`      |
 | Zed                  | `zed`         | `community`  | `mcp-tools-only`  |
-| Continue.dev         | `continue`    | `community`  | `mcp-tools-only`  |
+| Continue.dev         | `continue`    | `deprecated` | `mcp-tools-only`  |
 | Cline                | `cline`       | `community`  | `mcp-tools-only`  |
 | Amazon Q             | `amazon-q`    | `deprecated` | `full-hooks`      |
 | Droid                | `droid`       | `community`  | `full-hooks`      |
@@ -197,6 +197,8 @@ Each `MCP_CLIENT === '<name>'` or `NEW_RELIC_AI_PLATFORM === '<name>'` check bel
 
 ## Continue.dev (`continue`)
 
+> **Deprecated.** [continue.dev](https://continue.dev) now reads "Continue has joined Cursor" and says Continue was acquired by Cursor, with the open-source codebase left available. The `continuedev/continue` repository is not archived, but its latest releases (2.0.0 and 2.1.0, both 2026-06-19) and newest commits (documentation only, 2026-07-21) show no active development. This adapter keeps working, with its detection, tool map and MCP-only capture unchanged, but gets no new work. `preflight doctor` and `preflight install` tell a detected Continue user so, using the adapter's `deprecationNotice`.
+
 **Mechanism:** None for built-in tools. Continue's native agent (VS Code/JetBrains extension and CLI) has no `PreToolUse`/`PostToolUse`-style hook mechanism. Continue supports MCP only as a client.
 
 **Detection (`isSupported()`):** `CONTINUE_SESSION_ID` set, or `CONTINUE_SERVER_HOST` set, or `MCP_CLIENT === 'continue'`, or `MCP_CLIENT_NAME === 'continue'`.
@@ -222,7 +224,7 @@ Each `MCP_CLIENT === '<name>'` or `NEW_RELIC_AI_PLATFORM === '<name>'` check bel
    ```
 3. Reload Continue.
 
-**Note:** the `continuedev/continue` repository is no longer actively maintained and is read-only as of its final 2.0.0 release, so a deeper hook integration is unlikely to land upstream.
+**Note:** because Continue has been acquired by Cursor and shows no active development, a deeper hook integration is unlikely to land upstream.
 
 ---
 
