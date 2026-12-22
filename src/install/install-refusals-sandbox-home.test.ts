@@ -72,9 +72,8 @@ describePosix('install refusals and file mode against a sandbox HOME', () => {
     if (savedPath === undefined) delete process.env.PATH;
     else process.env.PATH = savedPath;
     rmSync(sandbox, { recursive: true, force: true });
-    for (const name of readdirSync(home)) {
-      if (!baseline.has(name)) rmSync(join(home, name), { recursive: true, force: true });
-    }
+    rmSync(project, { recursive: true, force: true });
+    if (!baseline.has('.copilot')) rmSync(join(home, '.copilot'), { recursive: true, force: true });
   });
 
   it('writes the Kiro hook file with mode 0600', async () => {
