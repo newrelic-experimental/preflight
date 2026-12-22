@@ -3776,6 +3776,13 @@ describe('install notice for a deprecated platform', () => {
     expect(text).toContain('preflight install --kiro');
   });
 
+  it('prints no notice with --kiro even when the environment detects Amazon Q', async () => {
+    jest.spyOn(PlatformRegistry.prototype, 'peek').mockReturnValue(new AmazonQAdapter());
+    mockedSchedule.resolveNamedBinaryOnPath.mockReturnValue('/usr/local/bin/preflight-collector');
+    await runInstallCli(['install', '--kiro']).catch(() => undefined);
+    expect(output.join('')).not.toContain('deprecated');
+  });
+
   it('prints no notice for a platform that is not deprecated', async () => {
     jest.spyOn(PlatformRegistry.prototype, 'peek').mockReturnValue(new ClaudeCodeAdapter());
     await runInstallCli(['install']);

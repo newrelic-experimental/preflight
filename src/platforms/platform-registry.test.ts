@@ -236,6 +236,37 @@ describe('PlatformRegistry', () => {
       expect(detected!.platformName).toBe('claude-code');
     });
 
+    describe('peek', () => {
+      it('returns the explicitly configured platform over an earlier ambient match, as detect() does', () => {
+        process.env.MCP_CLIENT = 'kiro';
+        process.env.Q_DEVELOPER_SESSION = 'q';
+        const registry = createDefaultRegistry();
+
+        expect(registry.peek()?.platformName).toBe('kiro');
+        expect(registry.peek()?.platformName).toBe(registry.detect()?.platformName);
+      });
+
+      it('returns an explicitly configured Amazon Q over an ambient Claude Code', () => {
+        process.env.CLAUDECODE = '1';
+        process.env.MCP_CLIENT = 'amazon-q';
+        const registry = createDefaultRegistry();
+
+        expect(registry.peek()?.platformName).toBe('amazon-q');
+        expect(registry.peek()?.platformName).toBe(registry.detect()?.platformName);
+      });
+
+      it('logs nothing and does not set the active adapter', () => {
+        process.env.AMAZON_Q_SESSION_ID = 'q-1';
+        const registry = createDefaultRegistry();
+
+        expect(registry.peek()?.platformName).toBe('amazon-q');
+
+        expect(stderrSpy).not.toHaveBeenCalled();
+        delete process.env.AMAZON_Q_SESSION_ID;
+        expect(registry.getActive().platformName).toBe('generic-mcp');
+      });
+    });
+
     it('selects Cursor adapter when Cursor env vars are present', () => {
       process.env.CURSOR_SESSION_ID = 'sess-abc';
       const registry = createDefaultRegistry();
