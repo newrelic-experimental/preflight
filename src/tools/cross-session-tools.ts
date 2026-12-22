@@ -433,6 +433,24 @@ export function handleGetAgentTeamCost(
   };
 }
 
+/**
+ * Adds each platform's current support tier to a saved week's per-platform
+ * stats. The tier is read now, not stored, so a week saved before an adapter's
+ * tier changed still shows today's tier.
+ */
+function withSupportTiers(summary: WeeklySummary) {
+  // Weeks saved before perPlatform existed have none.
+  if (summary.perPlatform === undefined) return summary;
+  const tierMap = getPlatformSupportTierMap();
+  const perPlatform = Object.fromEntries(
+    Object.entries(summary.perPlatform).map(([platform, stats]) => [
+      platform,
+      { ...stats, supportTier: lookupSupportTier(tierMap, platform) },
+    ]),
+  );
+  return { ...summary, perPlatform };
+}
+
 export function handleGetWeeklySummary(
   weeklySummaryGenerator: WeeklySummaryGenerator,
   args: { week?: string },
@@ -447,7 +465,7 @@ export function handleGetWeeklySummary(
         content: [
           {
             type: 'text' as const,
-            text: JSON.stringify(generated, null, 2),
+            text: JSON.stringify(withSupportTiers(generated), null, 2),
           },
         ],
       };
@@ -456,7 +474,7 @@ export function handleGetWeeklySummary(
       content: [
         {
           type: 'text' as const,
-          text: JSON.stringify(latest, null, 2),
+          text: JSON.stringify(withSupportTiers(latest), null, 2),
         },
       ],
     };
@@ -497,7 +515,7 @@ export function handleGetWeeklySummary(
     content: [
       {
         type: 'text' as const,
-        text: JSON.stringify(summary, null, 2),
+        text: JSON.stringify(withSupportTiers(summary), null, 2),
       },
     ],
   };

@@ -643,7 +643,7 @@ Weekly aggregate report with per-developer breakdown.
 | --------- | ------ | ------------ | ------------------------------------------- |
 | `week`    | string | current week | ISO week (e.g., `"2026-W16"`) or `"latest"` |
 
-**Returns:** JSON object with weekly aggregates including per-developer metrics, total cost, average efficiency, test pass rates, tool call counts, and anti-pattern tallies by type.
+**Returns:** JSON object with weekly aggregates including per-developer metrics, total cost, average efficiency, test pass rates, tool call counts, and anti-pattern tallies by type. Each entry in `perPlatform` also carries `visibilityLevel` and a `supportTier` (`supported`, `community`, `deprecated`, or `unknown` for a platform name Preflight does not recognize). The tier is read when you call the tool, so a week saved earlier shows the current tier.
 
 **Data source:** `WeeklySummaryGenerator`
 

@@ -303,6 +303,32 @@ describe('Cross-session tool handlers', () => {
     expect(parsed).toHaveProperty('perDeveloper');
   });
 
+  it('handleGetWeeklySummary tags each platform with its support tier', () => {
+    for (const [sessionId, platform] of [
+      ['wk-cc', 'claude-code'],
+      ['wk-q', 'amazon-q'],
+      ['wk-future', 'some-future-harness'],
+    ] as const) {
+      saveAsWriter(
+        store,
+        makeSummary({
+          sessionId,
+          platform,
+          startTime: Date.now() - 60_000,
+        } as Partial<FullSessionSummary>),
+      );
+    }
+    const generator = new WeeklySummaryGenerator({ storagePath: tmpDir, sessionStore: store });
+
+    const parsed = JSON.parse(
+      handleGetWeeklySummary(generator, { week: 'latest' }).content[0]!.text,
+    );
+
+    expect(parsed.perPlatform['claude-code'].supportTier).toBe('supported');
+    expect(parsed.perPlatform['amazon-q'].supportTier).toBe('deprecated');
+    expect(parsed.perPlatform['some-future-harness'].supportTier).toBe('unknown');
+  });
+
   // -------------------------------------------------------------------------
   // handleGetWeeklySummary — weekId validation
   // -------------------------------------------------------------------------
