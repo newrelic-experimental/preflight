@@ -14,7 +14,7 @@ import { SessionStore } from '../storage/session-store.js';
 import type { FullSessionSummary } from '../storage/session-store.js';
 import { saveAsWriter } from '../__test-utils__/save-as-writer.js';
 import { localDateKey } from '../lib/date.js';
-import { WeeklySummaryGenerator } from '../storage/weekly-summary.js';
+import { WeeklySummaryGenerator, getIsoWeekId } from '../storage/weekly-summary.js';
 import { TrendAnalyzer } from '../metrics/trend-analyzer.js';
 import { CollaborationProfiler } from '../metrics/collaboration-profile.js';
 import { ClaudeMdTracker } from '../metrics/claudemd-tracker.js';
@@ -303,30 +303,72 @@ describe('Cross-session tool handlers', () => {
     expect(parsed).toHaveProperty('perDeveloper');
   });
 
-  it('handleGetWeeklySummary tags each platform with its support tier', () => {
-    for (const [sessionId, platform] of [
-      ['wk-cc', 'claude-code'],
-      ['wk-q', 'amazon-q'],
-      ['wk-future', 'some-future-harness'],
-    ] as const) {
-      saveAsWriter(
-        store,
-        makeSummary({
-          sessionId,
-          platform,
-          startTime: Date.now() - 60_000,
-        } as Partial<FullSessionSummary>),
-      );
+  describe('handleGetWeeklySummary support tiers', () => {
+    function seedPlatformSessions(): WeeklySummaryGenerator {
+      for (const [sessionId, platform] of [
+        ['wk-cc', 'claude-code'],
+        ['wk-q', 'amazon-q'],
+        ['wk-future', 'some-future-harness'],
+      ] as const) {
+        saveAsWriter(
+          store,
+          makeSummary({
+            sessionId,
+            platform,
+            startTime: Date.now() - 60_000,
+          } as Partial<FullSessionSummary>),
+        );
+      }
+      return new WeeklySummaryGenerator({ storagePath: tmpDir, sessionStore: store });
     }
-    const generator = new WeeklySummaryGenerator({ storagePath: tmpDir, sessionStore: store });
 
-    const parsed = JSON.parse(
-      handleGetWeeklySummary(generator, { week: 'latest' }).content[0]!.text,
-    );
+    function expectTiers(text: string): void {
+      const parsed = JSON.parse(text);
+      expect(parsed.perPlatform['claude-code'].supportTier).toBe('supported');
+      expect(parsed.perPlatform['amazon-q'].supportTier).toBe('deprecated');
+      expect(parsed.perPlatform['some-future-harness'].supportTier).toBe('unknown');
+    }
 
-    expect(parsed.perPlatform['claude-code'].supportTier).toBe('supported');
-    expect(parsed.perPlatform['amazon-q'].supportTier).toBe('deprecated');
-    expect(parsed.perPlatform['some-future-harness'].supportTier).toBe('unknown');
+    it('tags a freshly generated latest week', () => {
+      const generator = seedPlatformSessions();
+      expect(generator.getLatest()).toBeNull();
+
+      expectTiers(handleGetWeeklySummary(generator, { week: 'latest' }).content[0]!.text);
+    });
+
+    it('tags the latest saved week', () => {
+      const generator = seedPlatformSessions();
+      generator.generate(getIsoWeekId(new Date()));
+      expect(generator.getLatest()).not.toBeNull();
+
+      expectTiers(handleGetWeeklySummary(generator, { week: 'latest' }).content[0]!.text);
+    });
+
+    it('tags a named week', () => {
+      const generator = seedPlatformSessions();
+
+      expectTiers(
+        handleGetWeeklySummary(generator, { week: getIsoWeekId(new Date()) }).content[0]!.text,
+      );
+    });
+
+    it('returns a saved week that has no perPlatform as it was', () => {
+      const generator = seedPlatformSessions();
+      const weekId = getIsoWeekId(new Date());
+      const saved = generator.generate(weekId);
+      const { perPlatform: _omitted, ...withoutPerPlatform } = saved;
+      writeFileSync(
+        resolve(tmpDir, 'weekly_summaries', `${weekId}.json`),
+        JSON.stringify(withoutPerPlatform),
+      );
+
+      const parsed = JSON.parse(
+        handleGetWeeklySummary(generator, { week: 'latest' }).content[0]!.text,
+      );
+
+      expect(parsed.week).toBe(weekId);
+      expect(parsed).not.toHaveProperty('perPlatform');
+    });
   });
 
   // -------------------------------------------------------------------------
