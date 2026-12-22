@@ -2265,6 +2265,14 @@ function isShellFailure(exitCode, command) {
   const program = (words[0] ?? "").split("/").pop() ?? "";
   return !EXIT_ONE_IS_ANSWER.has(program);
 }
+function kiroShellExitCode(toolName, details) {
+  if (toolName !== "execute_bash") return void 0;
+  if (details === null || typeof details !== "object" || Array.isArray(details)) return void 0;
+  const result = details.result;
+  if (result === null || typeof result !== "object" || Array.isArray(result)) return void 0;
+  const code = result.exit_code;
+  return typeof code === "number" && Number.isInteger(code) ? code : void 0;
+}
 function copilotShellExitCode(toolName, response) {
   if (toolName !== "Bash" && toolName !== "bash") return void 0;
   if (response === null || typeof response !== "object" || Array.isArray(response))
@@ -2436,6 +2444,7 @@ function processHook(raw, cliEvent) {
     const details = data.tool_response_details;
     const detailsSuccess = details !== null && typeof details === "object" && !Array.isArray(details) ? details.success : void 0;
     const copilotExitCode = copilotShellExitCode(toolName, toolResponse);
+    const kiroExitCode = kiroShellExitCode(toolName, details);
     event = {
       mode: "post",
       tool: toolName,
@@ -2444,7 +2453,10 @@ function processHook(raw, cliEvent) {
       success: copilotExitCode !== void 0 && isShellFailure(
         copilotExitCode,
         data.tool_input?.command
-      ) ? false : typeof responseSuccess === "boolean" ? responseSuccess : typeof detailsSuccess === "boolean" ? detailsSuccess : true
+      ) ? false : kiroExitCode !== void 0 ? !isShellFailure(
+        kiroExitCode,
+        data.tool_input?.command
+      ) : typeof responseSuccess === "boolean" ? responseSuccess : typeof detailsSuccess === "boolean" ? detailsSuccess : true
     };
     if (typeof data.duration_ms === "number" && Number.isFinite(data.duration_ms) && data.duration_ms >= 0) {
       event.nativeDurationMs = data.duration_ms;
@@ -2452,10 +2464,11 @@ function processHook(raw, cliEvent) {
     const postInputMeta = extractInputMeta(toolName, data.tool_input);
     if (postInputMeta !== void 0) event.toolInput = postInputMeta;
     const outputMeta = extractOutputMeta(toolName, toolResponse, data.tool_input);
-    if (outputMeta !== void 0 || copilotExitCode !== void 0) {
+    if (outputMeta !== void 0 || copilotExitCode !== void 0 || kiroExitCode !== void 0) {
       event.toolOutput = {
         ...outputMeta,
-        ...copilotExitCode !== void 0 && { exitCode: copilotExitCode }
+        ...copilotExitCode !== void 0 && { exitCode: copilotExitCode },
+        ...kiroExitCode !== void 0 && { exitCode: kiroExitCode }
       };
     }
     if (recordContent && toolResponse !== void 0) {
