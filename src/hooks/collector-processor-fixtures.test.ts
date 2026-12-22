@@ -155,6 +155,19 @@ const withoutIds = (events: readonly FixtureEvent[]): FixtureEvent[] =>
     return { ...e, payload };
   });
 
+describe('collector and event processor replaying kiro-ide/shell-exit-codes', () => {
+  it('records each shell call with its exit code and the outcome the shell rule gives', () => {
+    const fixture = loadPlatformFixture('kiro-ide', 'shell-exit-codes');
+    const records = countCalls(fixture.events, 'kiro');
+    expect(records.every((r) => r.toolName === 'Bash')).toBe(true);
+    expect(records.map((r) => [r.exitCode, r.success])).toEqual([
+      [1, true],
+      [0, true],
+      [127, false],
+    ]);
+  });
+});
+
 describe('collector and event processor replaying kiro-cli/read-shell-failed-read with a post sent twice', () => {
   it('counts each call once, by the id Kiro sends, where the same events without it count more', () => {
     const fixture = loadPlatformFixture('kiro-cli', 'read-shell-failed-read');

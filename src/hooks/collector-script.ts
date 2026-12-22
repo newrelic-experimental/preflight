@@ -998,6 +998,16 @@ function isShellFailure(exitCode: number, command: unknown): boolean {
   return !EXIT_ONE_IS_ANSWER.has(program);
 }
 
+/** The exit code a Kiro shell call reports in `tool_response_details.result.exit_code`, or undefined. */
+function kiroShellExitCode(toolName: string, details: unknown): number | undefined {
+  if (toolName !== 'execute_bash') return undefined;
+  if (details === null || typeof details !== 'object' || Array.isArray(details)) return undefined;
+  const result = (details as Record<string, unknown>).result;
+  if (result === null || typeof result !== 'object' || Array.isArray(result)) return undefined;
+  const code = (result as Record<string, unknown>).exit_code;
+  return typeof code === 'number' && Number.isInteger(code) ? code : undefined;
+}
+
 /** The exit code Copilot CLI states in a shell result's text, or undefined. */
 function copilotShellExitCode(toolName: string, response: unknown): number | undefined {
   if (toolName !== 'Bash' && toolName !== 'bash') return undefined;
@@ -1340,6 +1350,9 @@ function processHook(raw: string, cliEvent?: string): void {
     // exit as a failure (`PostToolUseFailure`, `Exit code N`), except exit 1
     // from grep, diff, test and the like, so the same rule applies here.
     const copilotExitCode = copilotShellExitCode(toolName, toolResponse);
+    // Kiro sends `success: false` for every non-zero exit, grep's exit 1
+    // included, so a shell call with an exit code is judged by the same rule.
+    const kiroExitCode = kiroShellExitCode(toolName, details);
     event = {
       mode: 'post' as const,
       tool: toolName,
@@ -1352,11 +1365,16 @@ function processHook(raw: string, cliEvent?: string): void {
           (data.tool_input as { command?: unknown } | undefined)?.command,
         )
           ? false
-          : typeof responseSuccess === 'boolean'
-            ? responseSuccess
-            : typeof detailsSuccess === 'boolean'
-              ? detailsSuccess
-              : true,
+          : kiroExitCode !== undefined
+            ? !isShellFailure(
+                kiroExitCode,
+                (data.tool_input as { command?: unknown } | undefined)?.command,
+              )
+            : typeof responseSuccess === 'boolean'
+              ? responseSuccess
+              : typeof detailsSuccess === 'boolean'
+                ? detailsSuccess
+                : true,
     };
 
     if (
@@ -1373,10 +1391,11 @@ function processHook(raw: string, cliEvent?: string): void {
 
     // Store only the metadata fields needed for tool-specific parsing
     const outputMeta = extractOutputMeta(toolName, toolResponse, data.tool_input);
-    if (outputMeta !== undefined || copilotExitCode !== undefined) {
+    if (outputMeta !== undefined || copilotExitCode !== undefined || kiroExitCode !== undefined) {
       event.toolOutput = {
         ...outputMeta,
         ...(copilotExitCode !== undefined && { exitCode: copilotExitCode }),
+        ...(kiroExitCode !== undefined && { exitCode: kiroExitCode }),
       };
     }
 
