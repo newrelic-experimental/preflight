@@ -192,6 +192,56 @@ describe('formatSlackDigest', () => {
   });
 });
 
+describe('formatSlackDigest support tiers', () => {
+  const stats = {
+    sessionCount: 2,
+    totalCostUsd: 1,
+    avgEfficiencyScore: 0.8,
+    totalToolCalls: 4,
+    toolBreakdown: {},
+    totalTasksCompleted: 1,
+    taskSuccessRate: 1,
+    antiPatternCounts: {},
+    visibilityLevel: 'full-hooks' as const,
+  };
+
+  it('labels each platform with its tier, including a deprecated one', () => {
+    const text = JSON.stringify(
+      formatSlackDigest(
+        makeWeeklySummary({
+          perPlatform: { 'claude-code': stats, 'amazon-q': stats, cursor: stats },
+        }),
+      ),
+    );
+    expect(text).toContain('*claude-code (supported):*');
+    expect(text).toContain('*amazon-q (deprecated):*');
+    expect(text).toContain('*cursor (community):*');
+  });
+
+  it('labels an unrecognized platform name unknown without throwing', () => {
+    const text = JSON.stringify(
+      formatSlackDigest(
+        makeWeeklySummary({ perPlatform: { 'claude-code': stats, 'some-future-harness': stats } }),
+      ),
+    );
+    expect(text).toContain('*some-future-harness (unknown):*');
+  });
+
+  it('adds a support tier caveat only when the tiers differ', () => {
+    const same = JSON.stringify(
+      formatSlackDigest(makeWeeklySummary({ perPlatform: { 'claude-code': stats, kiro: stats } })),
+    ).toLowerCase();
+    expect(same).not.toContain('support tiers');
+
+    const mixed = JSON.stringify(
+      formatSlackDigest(
+        makeWeeklySummary({ perPlatform: { 'claude-code': stats, 'amazon-q': stats } }),
+      ),
+    ).toLowerCase();
+    expect(mixed).toContain('support tiers');
+  });
+});
+
 describe('digestPlainText', () => {
   it('renders each stat as a plain "Label: value" line with no mrkdwn markers', () => {
     const text = digestPlainText(
