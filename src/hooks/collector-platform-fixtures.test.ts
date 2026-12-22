@@ -135,83 +135,47 @@ describe('collector replaying a Kiro read that fails', () => {
   });
 });
 
-describe('collector replaying kiro-ide/shell-exit-codes', () => {
-  const fixture = loadPlatformFixture('kiro-ide', 'shell-exit-codes');
+describe.each([['kiro-ide'], ['kiro-cli']] as const)(
+  'collector replaying %s/shell-exit-codes',
+  (platform) => {
+    const fixture = loadPlatformFixture(platform, 'shell-exit-codes');
 
-  it('counts a grep with no match and an echo as successes and a missing command as a failure', () => {
-    const posts = toolLines(replay(fixture, 'kiro'), 'post');
-    expect(posts.map((l) => [(l.toolInput as { command: string }).command, l.success])).toEqual([
-      ['grep -c nomatchxyz /etc/hosts', true],
-      ['echo ok', true],
-      ['nosuchcmd_xyz', false],
-    ]);
-  });
+    it('counts a grep with no match and an echo as successes and a missing command as a failure', () => {
+      const posts = toolLines(replay(fixture, 'kiro'), 'post');
+      expect(posts.map((l) => [(l.toolInput as { command: string }).command, l.success])).toEqual([
+        ['grep -c nomatchxyz /etc/hosts', true],
+        ['echo ok', true],
+        ['nosuchcmd_xyz', false],
+      ]);
+    });
 
-  it('records the exit code Kiro sent on each shell post', () => {
-    const posts = toolLines(replay(fixture, 'kiro'), 'post');
-    expect(posts.map((l) => l.toolOutput)).toEqual([
-      { exitCode: 1 },
-      { exitCode: 0 },
-      { exitCode: 127 },
-    ]);
-  });
+    it('records the exit code Kiro sent on each shell post', () => {
+      const posts = toolLines(replay(fixture, 'kiro'), 'post');
+      expect(posts.map((l) => l.toolOutput)).toEqual([
+        { exitCode: 1 },
+        { exitCode: 0 },
+        { exitCode: 127 },
+      ]);
+    });
 
-  it('is recorded with the IDE sending success false for the grep with no match', () => {
-    const sent = fixture.events
-      .filter((e) => /^posttooluse$/i.test(e.hook))
-      .map((e) => {
-        const details = e.payload.tool_response_details as {
-          success: boolean;
-          result: { exit_code: number };
-        };
-        return [details.result.exit_code, details.success];
-      });
-    expect(sent).toEqual([
-      [1, false],
-      [0, true],
-      [127, false],
-    ]);
-  });
-});
-
-describe('collector replaying kiro-cli/shell-exit-codes', () => {
-  const fixture = loadPlatformFixture('kiro-cli', 'shell-exit-codes');
-
-  it('counts a grep with no match and an echo as successes and a missing command as a failure', () => {
-    const posts = toolLines(replay(fixture, 'kiro'), 'post');
-    expect(posts.map((l) => [(l.toolInput as { command: string }).command, l.success])).toEqual([
-      ['grep -c nomatchxyz /etc/hosts', true],
-      ['echo ok', true],
-      ['nosuchcmd_xyz', false],
-    ]);
-  });
-
-  it('records the exit code Kiro sent on each shell post', () => {
-    const posts = toolLines(replay(fixture, 'kiro'), 'post');
-    expect(posts.map((l) => l.toolOutput)).toEqual([
-      { exitCode: 1 },
-      { exitCode: 0 },
-      { exitCode: 127 },
-    ]);
-  });
-
-  it('is recorded with the CLI sending success false for the grep with no match', () => {
-    const sent = fixture.events
-      .filter((e) => /^posttooluse$/i.test(e.hook))
-      .map((e) => {
-        const details = e.payload.tool_response_details as {
-          success: boolean;
-          result: { exit_code: number };
-        };
-        return [details.result.exit_code, details.success];
-      });
-    expect(sent).toEqual([
-      [1, false],
-      [0, true],
-      [127, false],
-    ]);
-  });
-});
+    it('is recorded with Kiro sending success false for the grep with no match', () => {
+      const sent = fixture.events
+        .filter((e) => /^posttooluse$/i.test(e.hook))
+        .map((e) => {
+          const details = e.payload.tool_response_details as {
+            success: boolean;
+            result: { exit_code: number };
+          };
+          return [details.result.exit_code, details.success];
+        });
+      expect(sent).toEqual([
+        [1, false],
+        [0, true],
+        [127, false],
+      ]);
+    });
+  },
+);
 
 describe.each([
   ['read-shell-failed-read'],
