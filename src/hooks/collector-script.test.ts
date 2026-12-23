@@ -1049,10 +1049,10 @@ describe('collector-script', () => {
       expect(events[0]!.tool).toBe('create_file');
     });
 
-    // Synthetic edge cases for Kiro's `path` / `oldStr` / `newStr` tool_input keys.
-    // Kiro keys the file on `path` (not `file_path`), so the collector must map it.
-    // Shapes the recordings already show (null and numeric offset/limit, single-line edits) are
-    // asserted in collector-platform-fixtures.test.ts; these payloads are hand-built.
+    // Synthetic: no recording exists of a Kiro IDE search tool, and the IDE reports
+    // having none. Kiro keys a file on `path` (not `file_path`), so a search root
+    // passed as `path` must not be read as a file. The recorded read and edit shapes
+    // are asserted in collector-platform-fixtures.test.ts.
     describe('Kiro tool_input extraction (synthetic payloads)', () => {
       function makeKiroPreToolUse(overrides: Record<string, unknown> = {}): string {
         return JSON.stringify({
@@ -1064,40 +1064,6 @@ describe('collector-script', () => {
           ...overrides,
         });
       }
-
-      it('extracts Edit-style metadata from str_replace’s oldStr/newStr', () => {
-        processHook(
-          makeKiroPreToolUse({
-            tool_name: 'str_replace',
-            tool_input: {
-              path: 'src/example.ts',
-              oldStr: '// header\nconst value = 1;',
-              newStr: '// header\nconst value = 2;',
-              replace_all: false,
-            },
-          }),
-        );
-
-        const toolInput = readBufferEvents()[0]!.toolInput as Record<string, unknown>;
-        expect(toolInput.file_path).toBe('src/example.ts');
-        expect(toolInput.oldLineCount).toBe(2);
-        expect(toolInput.newLineCount).toBe(2);
-        expect(toolInput.isDelete).toBe(false);
-        expect(toolInput.replace_all).toBe(false);
-      });
-
-      it('flags a str_replace that empties the target as a delete', () => {
-        processHook(
-          makeKiroPreToolUse({
-            tool_name: 'str_replace',
-            tool_input: { path: 'a.ts', oldStr: 'gone', newStr: '' },
-          }),
-        );
-
-        const toolInput = readBufferEvents()[0]!.toolInput as Record<string, unknown>;
-        expect(toolInput.newStringLength).toBe(0);
-        expect(toolInput.isDelete).toBe(true);
-      });
 
       // Guards the reason these are explicit cases: Grep/Glob also send `path`,
       // where it is a search root. Promoting that to file_path would misreport

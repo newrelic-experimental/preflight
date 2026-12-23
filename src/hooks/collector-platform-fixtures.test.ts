@@ -648,42 +648,43 @@ describe('collector reading a camelCase payload', () => {
   });
 });
 
-describe.each([['read-shell-failed-read'], ['write-edit-list'], ['read-line-range']])(
-  'collector replaying kiro-ide/%s',
-  (scenario) => {
-    const fixture = loadPlatformFixture('kiro-ide', scenario);
+describe.each([
+  ['read-shell-failed-read'],
+  ['write-edit-list'],
+  ['read-line-range'],
+  ['str-replace-multi-line'],
+  ['str-replace-empty'],
+])('collector replaying kiro-ide/%s', (scenario) => {
+  const fixture = loadPlatformFixture('kiro-ide', scenario);
 
-    it('records every hook event, stamped kiro, under the session the payload names', () => {
-      const lines = replay(fixture, 'kiro');
-      expect(lines).toHaveLength(fixture.events.length);
-      expect(new Set(lines.map((l) => l.platform))).toEqual(new Set(['kiro']));
-      expect(new Set(lines.map((l) => l.sessionId))).toEqual(
-        new Set(fixture.events.map((e) => e.payload.session_id)),
-      );
-    });
+  it('records every hook event, stamped kiro, under the session the payload names', () => {
+    const lines = replay(fixture, 'kiro');
+    expect(lines).toHaveLength(fixture.events.length);
+    expect(new Set(lines.map((l) => l.platform))).toEqual(new Set(['kiro']));
+    expect(new Set(lines.map((l) => l.sessionId))).toEqual(
+      new Set(fixture.events.map((e) => e.payload.session_id)),
+    );
+  });
 
-    it('records each tool call under the name and id the IDE sent, the same on its pre and post', () => {
-      const lines = replay(fixture, 'kiro');
-      const sent = fixture.events.filter((e) => typeof e.payload.tool_name === 'string');
-      expect(
-        lines
-          .filter((l) => l.mode === 'pre' || l.mode === 'post')
-          .map((l) => [l.tool, l.toolUseId]),
-      ).toEqual(sent.map((e) => [e.payload.tool_name, e.payload.tool_use_id]));
-      expect(toolLines(lines, 'pre').map((l) => l.toolUseId)).toEqual(
-        toolLines(lines, 'post').map((l) => l.toolUseId),
-      );
-    });
+  it('records each tool call under the name and id the IDE sent, the same on its pre and post', () => {
+    const lines = replay(fixture, 'kiro');
+    const sent = fixture.events.filter((e) => typeof e.payload.tool_name === 'string');
+    expect(
+      lines.filter((l) => l.mode === 'pre' || l.mode === 'post').map((l) => [l.tool, l.toolUseId]),
+    ).toEqual(sent.map((e) => [e.payload.tool_name, e.payload.tool_use_id]));
+    expect(toolLines(lines, 'pre').map((l) => l.toolUseId)).toEqual(
+      toolLines(lines, 'post').map((l) => l.toolUseId),
+    );
+  });
 
-    it('keeps the prompt text out of the buffer', () => {
-      const prompt = fixture.events.find((e) => e.hook === 'UserPromptSubmit')!.payload.prompt;
-      // The buffer is JSON, so a recorded prompt would hold its quotes escaped.
-      const needle = JSON.stringify(prompt).slice(1, -1);
-      replay(fixture, 'kiro');
-      expect(readFileSync(bufferPath, 'utf8')).not.toContain(needle);
-    });
-  },
-);
+  it('keeps the prompt text out of the buffer', () => {
+    const prompt = fixture.events.find((e) => e.hook === 'UserPromptSubmit')!.payload.prompt;
+    // The buffer is JSON, so a recorded prompt would hold its quotes escaped.
+    const needle = JSON.stringify(prompt).slice(1, -1);
+    replay(fixture, 'kiro');
+    expect(readFileSync(bufferPath, 'utf8')).not.toContain(needle);
+  });
+});
 
 describe('collector replaying Kiro IDE file tools that send the file as path', () => {
   it('records the file a read opened', () => {
@@ -725,6 +726,32 @@ describe('collector replaying Kiro IDE file tools that send the file as path', (
       replace_all: false,
     });
     expect(JSON.stringify(input)).not.toContain('goodbye');
+  });
+
+  it('counts the lines of a replacement spanning two lines', () => {
+    const pre = toolLines(
+      replay(loadPlatformFixture('kiro-ide', 'str-replace-multi-line'), 'kiro'),
+      'pre',
+    );
+    const input = pre.find((l) => l.tool === 'str_replace')!.toolInput;
+    expect(input).toMatchObject({
+      oldLineCount: 2,
+      newLineCount: 2,
+      isDelete: false,
+      replace_all: false,
+    });
+    expect(JSON.stringify(input)).not.toContain('alpha');
+  });
+
+  it('flags a replacement whose new text is empty as a delete', () => {
+    const pre = toolLines(
+      replay(loadPlatformFixture('kiro-ide', 'str-replace-empty'), 'kiro'),
+      'pre',
+    );
+    expect(pre.find((l) => l.tool === 'str_replace')!.toolInput).toMatchObject({
+      newStringLength: 0,
+      isDelete: true,
+    });
   });
 
   it('records the command and its classification of a shell call', () => {
