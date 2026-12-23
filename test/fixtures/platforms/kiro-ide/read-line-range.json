@@ -3,7 +3,7 @@
     "platform": "kiro-ide",
     "surface": "ide",
     "toolVersion": "1.7.76",
-    "capturedOn": "2026-12-23",
+    "capturedOn": "2026-12-22",
     "scenario": "read-line-range",
     "description": "Read a line range of a file with offset and limit, then locate the file with a shell command",
     "hookLabelSource": "payload"

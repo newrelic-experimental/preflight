@@ -13,7 +13,7 @@ Copilot CLI sends one of two payload shapes depending on where its hooks file li
 | `read-shell-failed-read` (read, shell, missing)                                   | 3.12.1          |               | 1.0.124              | 1.0.118       | 1.7.43     |
 | `read-shell` (read, shell)                                                        |                 | 3.10.2        |                      |               |            |
 | `write-edit-list` (create, edit, list)                                            | 3.12.1          | 3.12.1        | 1.0.124              | 1.0.124       | 1.7.43     |
-| `read-line-range` (read with offset and limit, then a shell search)               |                 |               |                      |               | 1.7.76     |
+| `read-line-range` (offset and limit read, shell search, second such read)         |                 |               |                      |               | 1.7.76     |
 | `str-replace-multi-line` (read, then replace two adjacent lines)                  |                 |               |                      |               | 1.7.76     |
 | `str-replace-empty` (delete a line with an empty replacement)                     |                 |               |                      |               | 1.7.76     |
 | `mcp-tool` (local stdio MCP server)                                               | 3.12.1          | 3.10.2        | 1.0.124              | 1.0.124       |            |

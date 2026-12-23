@@ -3,7 +3,7 @@
     "platform": "kiro-ide",
     "surface": "ide",
     "toolVersion": "1.7.76",
-    "capturedOn": "2026-12-23",
+    "capturedOn": "2026-12-22",
     "scenario": "str-replace-multi-line",
     "description": "Read a file, then replace two adjacent lines with one string replacement",
     "hookLabelSource": "payload"
