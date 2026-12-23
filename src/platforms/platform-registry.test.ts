@@ -283,6 +283,13 @@ describe('PlatformRegistry', () => {
       expect(detected!.platformName).toBe('devin');
     });
 
+    it('selects Devin over an ambient Cursor signal when MCP_CLIENT names devin', () => {
+      process.env.CURSOR_TRACE_ID = 'inherited-from-terminal';
+      process.env.MCP_CLIENT = 'devin';
+      const detected = createDefaultRegistry().detect();
+      expect(detected!.platformName).toBe('devin');
+    });
+
     it('prioritizes Claude Code over Cursor when both are present', () => {
       process.env.CLAUDE_CODE = '1';
       process.env.CURSOR_SESSION_ID = 'sess-abc';

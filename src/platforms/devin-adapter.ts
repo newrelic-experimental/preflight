@@ -56,12 +56,12 @@ export class DevinAdapter implements PlatformAdapter {
   readonly platformName = 'devin';
   readonly visibilityLevel = 'full-hooks' as const;
   readonly supportTier = 'community' as const;
-  // https://docs.devin.ai/desktop/devin-local/customizations: legacy
-  // `.windsurfrules` project rules are still imported by default.
   // Devin's hook payloads carry no token counts and never send the legacy
   // `post_mcp_tool_use` event, so there is no `tokenReportHook`: cost is
   // estimated from payload sizes (see ESTIMATED_PLATFORMS in the aggregator).
   readonly capabilities = {
+    // https://docs.devin.ai/desktop/devin-local/customizations: legacy
+    // `.windsurfrules` project rules are still imported by default.
     instructionFilePaths: ['.windsurfrules'] as const,
     // Devin hooks send session_id; the setup stamps MCP_CLIENT=devin, which names the writer.
     sessionBreadcrumbWriters: ['devin'] as const,

@@ -147,7 +147,7 @@ Each `MCP_CLIENT === '<name>'` or `NEW_RELIC_AI_PLATFORM === '<name>'` check bel
 
 **Tool names:** the adapter maps Devin's documented names (`read`, `write`, `edit`, `apply_patch`, `grep`, `glob`, `exec`, `webfetch`, `run_subagent`) to Preflight's. Only `read`, `edit` and `exec` are recorded; the rest come from the vendor page and have not been seen in a payload. The other documented names (`notebook_read`, `notebook_edit`, `get_output`, `write_to_process`, `kill_shell`, `ask_user_question`, `todo_write`, `exit_plan_mode`, `skill`, `read_subagent`) stay unmapped on purpose, and MCP tools arrive as `mcp__<server>__<tool>`.
 
-**Self-reported tokens:** none. Devin's hooks carry no token counts, and the adapter declares no `tokenReportHook`. The legacy `post_mcp_tool_use` event never arrives, and Devin's counterpart, `PostToolUse` for an `mcp__<server>__<tool>` call, is documented but has not been recorded. `nr_observe_report_tokens` therefore records in process, as on Claude Code.
+**Self-reported tokens:** none. Devin's hooks carry no token counts, and the adapter declares no `tokenReportHook`. The legacy `post_mcp_tool_use` event never arrives, and Devin's counterpart, `PostToolUse` for an `mcp__<server>__<tool>` call, is documented but has not been recorded. An agent can still call `nr_observe_report_tokens`, which records in process as on Claude Code and replaces the estimate.
 
 **Cost:** each conversation is estimated from the sizes of its tool calls' input and output until a token report arrives, as for Cursor.
 
@@ -156,7 +156,7 @@ Each `MCP_CLIENT === '<name>'` or `NEW_RELIC_AI_PLATFORM === '<name>'` check bel
 **Setup:**
 
 1. Register the MCP server in Devin with command `npx preflight --stdio` and env `NEW_RELIC_LICENSE_KEY`, `NEW_RELIC_ACCOUNT_ID`, `NR_AI_MODE=cloud`, `MCP_CLIENT=devin`
-2. MCP tool calls are captured through the MCP connection
+2. Calls to Preflight's own MCP tools are captured through the MCP connection
 3. Built-in tool calls (read, edit, shell) require hooks. Create `.devin/hooks.v1.json` (or add a `"hooks"` key to `~/.config/devin/config.json`) and register `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse` and `Stop`, each running `MCP_CLIENT=devin preflight-collector`. The prefix is required; a leading `VAR=value` was verified to take effect on Devin CLI 3000.18.2 only, not on Desktop.
 4. See [docs.devin.ai/cli/extensibility/hooks/overview](https://docs.devin.ai/cli/extensibility/hooks/overview) for the full schema
 
