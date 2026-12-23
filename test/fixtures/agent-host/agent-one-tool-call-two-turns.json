@@ -1,0 +1,445 @@
+{
+  "meta": {
+    "platform": "vscode-agent-host",
+    "vscodeVersion": "1.146.0",
+    "copilotCliVersion": "1.0.128",
+    "capturedOn": "2026-12-23",
+    "scenario": "agent-one-tool-call-two-turns",
+    "description": "VS Code Agent-mode chat on the copilotcli provider: one turn with two tool calls, then a follow-up turn",
+    "omitted": [
+      "agent-host.db sessions_v2.payload and payload_hash: hold the chat itself",
+      "turn_usage._meta.quotaSnapshots: account entitlement and quota reset data",
+      "every other table in both agent-host files: chat, tool output, file contents, working directories",
+      "assistant_usage_events columns other than tokens, cost and timing: endpoint, reasoning effort, created_at"
+    ]
+  },
+  "agentHost": {
+    "sessionsV2Ddl": "CREATE TABLE sessions_v2 (\n\tsession_uri         TEXT PRIMARY KEY NOT NULL,\n\tprovider            TEXT NOT NULL,\n\tstart_time          INTEGER NOT NULL,\n\texternal            INTEGER,\n\tregistration_source TEXT NOT NULL,\n\tsession_generation  TEXT,\n\tsource_revision     INTEGER CHECK (source_revision >= 0),\n\tpayload_version     INTEGER CHECK (payload_version >= 0),\n\tpayload_hash        TEXT,\n\tverified            INTEGER NOT NULL DEFAULT 0 CHECK (verified IN (0, 1)),\n\tpayload             TEXT,\n\tis_chat_backing     INTEGER NOT NULL DEFAULT 0 CHECK (is_chat_backing IN (0, 1)),\n\tmodified_time       INTEGER NOT NULL DEFAULT 0\n)",
+    "session": {
+      "session_uri": "copilotcli:/00000000-0000-4000-8000-000000000002",
+      "provider": "copilotcli",
+      "start_time": 1800000000000,
+      "payload_version": 2,
+      "modified_time": 1800000000100
+    }
+  },
+  "sessionDb": {
+    "turnsDdl": "CREATE TABLE turns (\n\t\t\t\tid TEXT PRIMARY KEY NOT NULL\n\t\t\t, event_id TEXT, checkpoint_ref TEXT)",
+    "turnUsageDdl": "CREATE TABLE turn_usage (\n\t\t\tturn_id TEXT PRIMARY KEY NOT NULL REFERENCES turns(id) ON DELETE CASCADE,\n\t\t\tusage   TEXT NOT NULL\n\t\t)",
+    "turns": [
+      {
+        "id": "request_00000000-0000-4000-8000-000000000101",
+        "event_id": "00000000-0000-4000-8000-000000000205"
+      },
+      {
+        "id": "request_00000000-0000-4000-8000-000000000102",
+        "event_id": "00000000-0000-4000-8000-000000000206"
+      }
+    ],
+    "turnUsage": [
+      {
+        "rowid": 5,
+        "turn_id": "request_00000000-0000-4000-8000-000000000101",
+        "usage": {
+          "inputTokens": 48506,
+          "outputTokens": 50,
+          "cacheReadTokens": 48427,
+          "model": "claude-opus-5.5",
+          "_meta": {
+            "vscode.modelCall": {
+              "schemaVersion": 1,
+              "sdkSessionId": "00000000-0000-4000-8000-000000000001",
+              "eventId": "00000000-0000-4000-8000-000000000201",
+              "apiCallId": "msg_fixture-api-0001",
+              "providerCallId": "fixture-provider-0001",
+              "serviceRequestId": "00000000-0000-4000-8000-000000000301",
+              "model": "claude-opus-5.5",
+              "durationMs": 882,
+              "timeToFirstTokenMs": 850.192041,
+              "outputTtftMs": 850.198625,
+              "inputTokens": 48506,
+              "outputTokens": 50,
+              "cacheReadTokens": 48427
+            },
+            "cost": 15,
+            "copilotUsage": {
+              "totalNanoAiu": 26629300000,
+              "sessionTotalNanoAiu": 25521460000,
+              "sessionAiCreditsStatus": "complete"
+            },
+            "turnTokenTotals": [
+              {
+                "model": "claude-opus-5.5",
+                "inputTokens": 145217,
+                "cachedTokens": 96705,
+                "outputTokens": 220
+              }
+            ],
+            "directTurnTokenTotals": [
+              {
+                "model": "claude-opus-5.5",
+                "inputTokens": 145217,
+                "cachedTokens": 96705,
+                "outputTokens": 220
+              }
+            ],
+            "directCopilotUsage": {
+              "totalNanoAiu": 26629300000
+            }
+          }
+        }
+      },
+      {
+        "rowid": 6,
+        "turn_id": "request_00000000-0000-4000-8000-000000000102",
+        "usage": {
+          "inputTokens": 27641,
+          "outputTokens": 7,
+          "cacheReadTokens": 0,
+          "model": "claude-opus-5.5",
+          "_meta": {
+            "vscode.modelCall": {
+              "schemaVersion": 1,
+              "sdkSessionId": "00000000-0000-4000-8000-000000000001",
+              "eventId": "00000000-0000-4000-8000-000000000202",
+              "apiCallId": "msg_fixture-api-0002",
+              "providerCallId": "fixture-provider-0002",
+              "serviceRequestId": "00000000-0000-4000-8000-000000000302",
+              "model": "claude-opus-5.5",
+              "durationMs": 1013,
+              "timeToFirstTokenMs": 1009.692624,
+              "outputTtftMs": 1009.6996240000001,
+              "inputTokens": 27641,
+              "outputTokens": 7,
+              "cacheReadTokens": 0
+            },
+            "cost": 15,
+            "copilotUsage": {
+              "totalNanoAiu": 13834100000,
+              "sessionTotalNanoAiu": 26629300000,
+              "sessionAiCreditsStatus": "complete"
+            },
+            "turnTokenTotals": [
+              {
+                "model": "claude-opus-5.5",
+                "inputTokens": 27641,
+                "cachedTokens": 0,
+                "outputTokens": 7
+              }
+            ],
+            "directTurnTokenTotals": [
+              {
+                "model": "claude-opus-5.5",
+                "inputTokens": 27641,
+                "cachedTokens": 0,
+                "outputTokens": 7
+              }
+            ],
+            "directCopilotUsage": {
+              "totalNanoAiu": 13834100000
+            }
+          }
+        }
+      }
+    ]
+  },
+  "cliSessionStore": {
+    "assistantUsageEvents": [
+      {
+        "id": 1,
+        "turn_index": 0,
+        "event_id": "00000000-0000-4000-8000-000000000203",
+        "model": "claude-opus-5.5",
+        "input_tokens": 48282,
+        "output_tokens": 105,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 48278,
+        "reasoning_tokens": 0,
+        "total_nano_aiu": 24350600000,
+        "request_multiplier": 15,
+        "duration_ms": 1334,
+        "initiator": "user",
+        "finish_reason": "tool_calls",
+        "token_details": [
+          {
+            "tokenType": "input",
+            "tokenCount": 4,
+            "costPerBatch": 400000000000,
+            "batchSize": 1000000,
+            "model": "claude-opus-5.5"
+          },
+          {
+            "tokenType": "cache_read",
+            "tokenCount": 0,
+            "costPerBatch": 20000000000,
+            "batchSize": 1000000,
+            "model": "claude-opus-5.5"
+          },
+          {
+            "tokenType": "cache_write",
+            "tokenCount": 48278,
+            "costPerBatch": 500000000000,
+            "batchSize": 1000000,
+            "model": "claude-opus-5.5"
+          },
+          {
+            "tokenType": "output",
+            "tokenCount": 105,
+            "costPerBatch": 2000000000000,
+            "batchSize": 1000000,
+            "model": "claude-opus-5.5"
+          }
+        ]
+      },
+      {
+        "id": 2,
+        "turn_index": 0,
+        "event_id": "00000000-0000-4000-8000-000000000204",
+        "model": "claude-opus-5.5",
+        "input_tokens": 48429,
+        "output_tokens": 65,
+        "cache_read_tokens": 48278,
+        "cache_write_tokens": 149,
+        "reasoning_tokens": 0,
+        "total_nano_aiu": 1170860000,
+        "request_multiplier": 15,
+        "duration_ms": 998,
+        "initiator": "agent",
+        "finish_reason": "tool_calls",
+        "token_details": [
+          {
+            "tokenType": "input",
+            "tokenCount": 2,
+            "costPerBatch": 400000000000,
+            "batchSize": 1000000,
+            "model": "claude-opus-5.5"
+          },
+          {
+            "tokenType": "cache_read",
+            "tokenCount": 48278,
+            "costPerBatch": 20000000000,
+            "batchSize": 1000000,
+            "model": "claude-opus-5.5"
+          },
+          {
+            "tokenType": "cache_write",
+            "tokenCount": 149,
+            "costPerBatch": 500000000000,
+            "batchSize": 1000000,
+            "model": "claude-opus-5.5"
+          },
+          {
+            "tokenType": "output",
+            "tokenCount": 65,
+            "costPerBatch": 2000000000000,
+            "batchSize": 1000000,
+            "model": "claude-opus-5.5"
+          }
+        ]
+      },
+      {
+        "id": 3,
+        "turn_index": 0,
+        "event_id": "00000000-0000-4000-8000-000000000201",
+        "model": "claude-opus-5.5",
+        "input_tokens": 48506,
+        "output_tokens": 50,
+        "cache_read_tokens": 48427,
+        "cache_write_tokens": 77,
+        "reasoning_tokens": 0,
+        "total_nano_aiu": 1107840000,
+        "request_multiplier": 15,
+        "duration_ms": 882,
+        "initiator": "agent",
+        "finish_reason": "stop",
+        "token_details": [
+          {
+            "tokenType": "input",
+            "tokenCount": 2,
+            "costPerBatch": 400000000000,
+            "batchSize": 1000000,
+            "model": "claude-opus-5.5"
+          },
+          {
+            "tokenType": "cache_read",
+            "tokenCount": 48427,
+            "costPerBatch": 20000000000,
+            "batchSize": 1000000,
+            "model": "claude-opus-5.5"
+          },
+          {
+            "tokenType": "cache_write",
+            "tokenCount": 77,
+            "costPerBatch": 500000000000,
+            "batchSize": 1000000,
+            "model": "claude-opus-5.5"
+          },
+          {
+            "tokenType": "output",
+            "tokenCount": 50,
+            "costPerBatch": 2000000000000,
+            "batchSize": 1000000,
+            "model": "claude-opus-5.5"
+          }
+        ]
+      },
+      {
+        "id": 4,
+        "turn_index": 1,
+        "event_id": "00000000-0000-4000-8000-000000000202",
+        "model": "claude-opus-5.5",
+        "input_tokens": 27641,
+        "output_tokens": 7,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 27637,
+        "reasoning_tokens": 0,
+        "total_nano_aiu": 13834100000,
+        "request_multiplier": 15,
+        "duration_ms": 1013,
+        "initiator": "user",
+        "finish_reason": "stop",
+        "token_details": [
+          {
+            "tokenType": "input",
+            "tokenCount": 4,
+            "costPerBatch": 400000000000,
+            "batchSize": 1000000,
+            "model": "claude-opus-5.5"
+          },
+          {
+            "tokenType": "cache_read",
+            "tokenCount": 0,
+            "costPerBatch": 20000000000,
+            "batchSize": 1000000,
+            "model": "claude-opus-5.5"
+          },
+          {
+            "tokenType": "cache_write",
+            "tokenCount": 27637,
+            "costPerBatch": 500000000000,
+            "batchSize": 1000000,
+            "model": "claude-opus-5.5"
+          },
+          {
+            "tokenType": "output",
+            "tokenCount": 7,
+            "costPerBatch": 2000000000000,
+            "batchSize": 1000000,
+            "model": "claude-opus-5.5"
+          }
+        ]
+      }
+    ]
+  },
+  "hookEvents": [
+    {
+      "hook": "sessionStart",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000000,
+        "cwd": "/work/project",
+        "source": "new",
+        "initialPrompt": "Read notes.txt and tell me how many lines it has."
+      }
+    },
+    {
+      "hook": "userPromptSubmitted",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000100,
+        "cwd": "/work/project",
+        "prompt": "Read notes.txt and tell me how many lines it has."
+      }
+    },
+    {
+      "hook": "preToolUse",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000200,
+        "cwd": "/work/project",
+        "toolCallId": "toolu_fixture-call-0001",
+        "toolName": "bash",
+        "toolArgs": {
+          "command": "wc -l notes.txt; tail -c 1 notes.txt | xxd | head -1",
+          "description": "Count lines in notes.txt"
+        }
+      }
+    },
+    {
+      "hook": "postToolUse",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000300,
+        "cwd": "/work/project",
+        "toolCallId": "toolu_fixture-call-0001",
+        "toolName": "bash",
+        "toolArgs": {
+          "command": "wc -l notes.txt; tail -c 1 notes.txt | xxd | head -1",
+          "description": "Count lines in notes.txt"
+        },
+        "toolResult": {
+          "resultType": "success",
+          "textResultForLlm": "2 notes.txt\n00000000: 0a                                       .\n<shellId: 0 completed with exit code 0>"
+        }
+      }
+    },
+    {
+      "hook": "preToolUse",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000400,
+        "cwd": "/work/project",
+        "toolCallId": "toolu_fixture-call-0002",
+        "toolName": "view",
+        "toolArgs": {
+          "path": "/work/project/notes.txt"
+        }
+      }
+    },
+    {
+      "hook": "postToolUse",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000500,
+        "cwd": "/work/project",
+        "toolCallId": "toolu_fixture-call-0002",
+        "toolName": "view",
+        "toolArgs": {
+          "path": "/work/project/notes.txt"
+        },
+        "toolResult": {
+          "resultType": "success",
+          "textResultForLlm": "alpha\nbeta\n"
+        }
+      }
+    },
+    {
+      "hook": "sessionEnd",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000600,
+        "cwd": "/work/project",
+        "reason": "user_exit"
+      }
+    },
+    {
+      "hook": "sessionStart",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000700,
+        "cwd": "/work/project",
+        "source": "resume",
+        "initialPrompt": "Now say thanks in one word."
+      }
+    },
+    {
+      "hook": "userPromptSubmitted",
+      "payload": {
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "timestamp": 1800000000800,
+        "cwd": "/work/project",
+        "prompt": "Now say thanks in one word."
+      }
+    }
+  ]
+}
