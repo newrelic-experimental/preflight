@@ -11,7 +11,7 @@ This guide covers everything you need to get productive in this repo: environmen
 
 ## What Is This Project?
 
-Preflight provides **observability for AI coding assistants**. When developers use tools like Claude Code, Cursor, Windsurf, or Copilot, this project captures what's happening — tool calls, token usage, costs, efficiency patterns — and sends it all to New Relic.
+Preflight provides **observability for AI coding assistants**. When developers use tools like Claude Code, Cursor, Devin, or Copilot, this project captures what's happening — tool calls, token usage, costs, efficiency patterns — and sends it all to New Relic.
 
 **MCP Server (this repo)** — Hooks into Claude Code via the Model Context Protocol. Captures every tool call, computes metrics like efficiency scores and anti-pattern detection, and exposes MCP tools that Claude Code can query directly.
 
