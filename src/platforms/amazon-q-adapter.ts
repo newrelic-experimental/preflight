@@ -134,7 +134,7 @@ export class AmazonQAdapter implements PlatformAdapter {
       '4. Restart Amazon Q Developer CLI (or start a new `q chat` session).',
       '',
       'Note: Amazon Q hook events carry no session identifier (no session_id',
-      'or equivalent field), unlike Claude Code, Kiro, Cursor, or Windsurf.',
+      'or equivalent field), unlike Claude Code, Kiro, Cursor, or Devin.',
       'Concurrent Amazon Q sessions on the same machine share a single',
       'unscoped buffer.',
     ].join('\n');

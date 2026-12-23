@@ -197,7 +197,7 @@ export {
   REPORT_SESSION_START_TOOL,
   REPORT_TOOL_CALL_TOOL,
   validateReportToolCallInput,
-  WindsurfAdapter,
+  DevinAdapter,
   ZedAdapter,
 } from './platforms/index.js';
 export type {

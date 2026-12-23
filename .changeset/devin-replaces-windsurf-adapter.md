@@ -1,0 +1,5 @@
+---
+'@newrelic/preflight': minor
+---
+
+**Breaking:** the `windsurf` platform is replaced by `devin`, for Devin CLI and Devin Desktop (the app Windsurf became), at the community support tier. Set `MCP_CLIENT=devin` on the MCP server and prefix the hook command with it (`MCP_CLIENT=devin preflight-collector`) in `.devin/hooks.v1.json`, as the Devin setup steps in `docs/ADAPTERS.md` describe. Devin sends Claude Code-shaped hook events, and the Windsurf Cascade hook events Preflight used to read did not fire on current Devin Desktop builds. `MCP_CLIENT=windsurf` no longer selects a platform, and Windsurf sessions no longer get a cost estimate. Dashboards and queries that filter on the `windsurf` platform value need `devin`. Devin's hooks carry no token counts, so cost is estimated from payload sizes.

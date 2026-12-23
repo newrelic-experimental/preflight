@@ -1018,7 +1018,7 @@ describe('Cross-session tool handlers', () => {
       makeSummary({
         sessionId: 'ws-cost',
         estimatedCostUsd: 0.75,
-        platform: 'windsurf',
+        platform: 'devin',
       } as Partial<FullSessionSummary>),
     );
 
@@ -1026,8 +1026,8 @@ describe('Cross-session tool handlers', () => {
     const parsed = JSON.parse(result.content[0]!.text);
 
     expect(parsed.metric).toBe('cost');
-    expect(parsed.platforms).toHaveProperty('windsurf');
-    expect(parsed.platforms['windsurf'].average).toBe(0.75);
+    expect(parsed.platforms).toHaveProperty('devin');
+    expect(parsed.platforms['devin'].average).toBe(0.75);
   });
 
   // -------------------------------------------------------------------------
@@ -1116,7 +1116,7 @@ describe('Cross-session tool handlers', () => {
         toolCallCount: 10,
         toolSuccessRate: 0.5, // 50% tool success → 50% error rate
         taskSuccessRate: null, // no test runs
-        platform: 'windsurf',
+        platform: 'devin',
       } as Partial<FullSessionSummary>),
     );
 
@@ -1124,7 +1124,7 @@ describe('Cross-session tool handlers', () => {
     const parsed = JSON.parse(result.content[0]!.text);
 
     // Should report 0.5 (50% tool error rate), not 0 (from null taskSuccessRate ?? 1 → 0%)
-    expect(parsed.platforms['windsurf'].average).toBeCloseTo(0.5, 2);
+    expect(parsed.platforms['devin'].average).toBeCloseTo(0.5, 2);
   });
 
   // -------------------------------------------------------------------------
