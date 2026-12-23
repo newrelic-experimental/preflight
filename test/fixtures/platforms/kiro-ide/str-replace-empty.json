@@ -1,0 +1,74 @@
+{
+  "meta": {
+    "platform": "kiro-ide",
+    "surface": "ide",
+    "toolVersion": "1.7.76",
+    "capturedOn": "2026-12-22",
+    "scenario": "str-replace-empty",
+    "description": "Delete a line with a string replacement whose replacement text is empty",
+    "hookLabelSource": "payload"
+  },
+  "hookEnvNames": ["KIRO_SESSION_ID", "KIRO_TRUST_CLASSIFIER_MODE"],
+  "events": [
+    {
+      "hook": "UserPromptSubmit",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "UserPromptSubmit",
+        "cwd": "/work/project",
+        "prompt": "In src/sample.ts, delete the line const gamma = 3; using a string replacement with an empty replacement string."
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "PreToolUse",
+        "cwd": "/work/project",
+        "tool_use_id": "call_fixture-call-0001",
+        "tool_name": "str_replace",
+        "tool_input": {
+          "path": "/work/project/src/sample.ts",
+          "oldStr": "const gamma = 3;\n",
+          "newStr": "",
+          "replace_all": false
+        }
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "PostToolUse",
+        "cwd": "/work/project",
+        "tool_name": "str_replace",
+        "tool_input": {
+          "path": "/work/project/src/sample.ts",
+          "oldStr": "const gamma = 3;\n",
+          "newStr": "",
+          "replace_all": false
+        },
+        "tool_response": "Replaced text in /work/project/src/sample.ts",
+        "tool_use_id": "call_fixture-call-0001",
+        "tool_response_details": {
+          "success": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "Replaced text in /work/project/src/sample.ts"
+            }
+          ],
+          "result": {}
+        }
+      }
+    },
+    {
+      "hook": "Stop",
+      "payload": {
+        "session_id": "sess_00000000-0000-4000-8000-000000000001",
+        "hook_event_name": "Stop",
+        "cwd": "/work/project"
+      }
+    }
+  ]
+}
