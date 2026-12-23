@@ -3063,18 +3063,25 @@ describe('collector-script', () => {
         expect(post.toolOutput).toMatchObject({ exitCode: 0 });
       });
 
+      // The read of a missing file never gets a post, so the processor records
+      // it as a failed timeout once it stops, with no duration.
       it('records the failed shell call as a failure and the unpaired read as a timeout', () => {
         replay('devin-cli', stamped, 'failed-shell-missing-read');
         const out: ToolCallRecord[] = [];
         const store = new LocalStore(tmpDir);
         const processor = new HookEventProcessor({ store, onRecord: (r) => out.push(r) });
         processor.processEvents(store.drainBuffer());
+        expect(out.map((r) => [r.toolName, r.success])).toEqual([
+          ['Bash', false],
+          ['Read', true],
+        ]);
         processor.stop();
         expect(out.map((r) => [r.toolName, r.success, r.errorType])).toEqual([
           ['Bash', false, undefined],
           ['Read', true, undefined],
           ['Read', false, 'timeout'],
         ]);
+        expect(out[2]!.durationMs).toBeNull();
       });
     });
 

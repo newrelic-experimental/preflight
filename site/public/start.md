@@ -30,7 +30,7 @@ preflight install --mode local
 
 This wires the hooks and MCP server into the person's coding tool and writes config to `~/.newrelic-preflight/`. Local mode keeps all data on this machine and needs no account.
 
-Preflight detects which coding tool is present. It supports Claude Code, Cursor, Windsurf, GitHub Copilot, Gemini CLI, Codex, Kiro, Amazon Q, and others. If the command reports that it could not detect a tool, tell the person which tool you are and point them at https://newrelic-experimental.github.io/preflight/adapters/ for the manual steps.
+Preflight detects which coding tool is present. It supports Claude Code, Cursor, Devin, GitHub Copilot, Gemini CLI, Codex, Kiro, Amazon Q, and others. If the command reports that it could not detect a tool, tell the person which tool you are and point them at https://newrelic-experimental.github.io/preflight/adapters/ for the manual steps.
 
 Only if the person has explicitly asked to send data to New Relic, and has given you the credentials, use `--mode cloud` or `--mode both` with `--license-key` and `--account-id`. Never ask for credentials on your own initiative, and never guess them.
 

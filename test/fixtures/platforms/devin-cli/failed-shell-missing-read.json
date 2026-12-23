@@ -8,7 +8,7 @@
     "description": "Read a missing file, run a shell command that exits 1, then read an existing file",
     "hookLabelSource": "payload"
   },
-  "hookEnvNames": ["COPILOT_DEBUG_NONCE", "DEVIN_PROJECT_DIR", "DEVIN_TRACEPARENT"],
+  "hookEnvNames": ["DEVIN_PROJECT_DIR", "DEVIN_TRACEPARENT"],
   "events": [
     {
       "hook": "SessionStart",
