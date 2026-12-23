@@ -58,6 +58,7 @@
     "test:parallel": "jest --maxWorkers=100%",
     "capture:platforms": "tsx scripts/capture-platform-fixtures.ts",
     "capture:agent-host": "tsx scripts/capture-agent-host-fixture.ts",
+    "capture:session-state": "tsx scripts/capture-session-state-fixture.ts",
     "smoke:platforms": "tsx scripts/smoke-platform-hooks.ts",
     "test:tz": "tsx scripts/test-tz.ts",
     "test:integration": "jest --testPathPatterns='src/multi-instance\\.integration\\.test\\.ts' --testPathIgnorePatterns=/node_modules/ --testTimeout=120000",
