@@ -1,0 +1,128 @@
+{
+  "meta": {
+    "platform": "devin-cli",
+    "surface": "cli",
+    "toolVersion": "3000.18.2",
+    "capturedOn": "2026-12-23",
+    "scenario": "mcp-tool",
+    "description": "Call the echo tool of a project-scoped stdio MCP server",
+    "hookLabelSource": "payload"
+  },
+  "hookEnvNames": ["COPILOT_DEBUG_NONCE", "DEVIN_PROJECT_DIR", "DEVIN_TRACEPARENT"],
+  "events": [
+    {
+      "hook": "SessionStart",
+      "payload": {
+        "hook_event_name": "SessionStart",
+        "source": "startup",
+        "session_id": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    {
+      "hook": "UserPromptSubmit",
+      "payload": {
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": "Call the echo MCP server's echo tool with the message hello-devin, then tell me what it returned.",
+        "source": "user",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "mcp_list_tools",
+        "tool_input": {
+          "server_name": "echo"
+        },
+        "tool_use_id": "fixture-call-0001",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "hook_event_name": "PostToolUse",
+        "tool_name": "mcp_list_tools",
+        "tool_input": {
+          "server_name": "echo"
+        },
+        "tool_use_id": "fixture-call-0001",
+        "tool_response": {
+          "success": true,
+          "output": "[\n  {\n    \"server_name\": \"echo\",\n    \"tools\": [\n      {\n        \"name\": \"echo\",\n        \"description\": \"Echo a message back\",\n        \"inputSchema\": {\n          \"$schema\": \"http://json-schema.org/draft-07/schema#\",\n          \"type\": \"object\",\n          \"properties\": {\n            \"message\": {\n              \"type\": \"string\"\n            }\n          },\n          \"required\": [\n            \"message\"\n          ]\n        }\n      }\n    ],\n    \"resources\": []\n  }\n]",
+          "error": null
+        },
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "mcp__echo__echo",
+        "tool_input": {
+          "message": "hello-devin"
+        },
+        "tool_use_id": "fixture-call-0002",
+        "tool_provenance": {
+          "type": "mcp",
+          "server": "echo",
+          "path": "/work/project/.devin/mcp_config.local.json"
+        },
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "hook_event_name": "PostToolUse",
+        "tool_name": "mcp__echo__echo",
+        "tool_input": {
+          "message": "hello-devin"
+        },
+        "tool_use_id": "fixture-call-0002",
+        "tool_response": {
+          "success": true,
+          "output": "hello-devin",
+          "error": null
+        },
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "Stop",
+      "payload": {
+        "hook_event_name": "Stop",
+        "stop_hook_active": false,
+        "last_assistant_message": "The echo tool returned: `hello-devin`",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "SessionEnd",
+      "payload": {
+        "hook_event_name": "SessionEnd",
+        "reason": "other",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "SessionTitle",
+      "payload": {
+        "hook_event_name": "SessionTitle",
+        "title": "Call echo MCP server tool",
+        "prompt": "Call the echo MCP server's echo tool with the message hello-devin, then tell me what it returned.",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    }
+  ]
+}

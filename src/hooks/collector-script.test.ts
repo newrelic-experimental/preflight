@@ -3012,8 +3012,12 @@ describe('collector-script', () => {
     // Events the collector does not write: it records no session title or end.
     const NOT_WRITTEN = new Set(['SessionEnd', 'SessionTitle']);
 
-    function replay(platform: string, env: Record<string, string | undefined>) {
-      const fixture = loadPlatformFixture(platform, 'read-edit-shell');
+    function replay(
+      platform: string,
+      env: Record<string, string | undefined>,
+      scenario = 'read-edit-shell',
+    ) {
+      const fixture = loadPlatformFixture(platform, scenario);
       for (const event of fixture.events) {
         execFileSync(process.execPath, [hookScript], {
           input: hookStdin(event),
@@ -3029,6 +3033,106 @@ describe('collector-script', () => {
       }
       return { fixture, lines: readBufferEvents() };
     }
+
+    describe('devin-cli failed-shell-missing-read', () => {
+      const stamped = { MCP_CLIENT: 'devin', CLAUDECODE: undefined };
+
+      it('writes a pre for the missing-file read and no post, because Devin sends none', () => {
+        const { lines } = replay('devin-cli', stamped, 'failed-shell-missing-read');
+        const calls = lines.filter((l) => l.mode === 'pre' || l.mode === 'post');
+        expect(calls.map((l) => [l.mode, l.tool])).toEqual([
+          ['pre', 'read'],
+          ['pre', 'exec'],
+          ['post', 'exec'],
+          ['pre', 'read'],
+          ['post', 'read'],
+        ]);
+      });
+
+      it('reads a shell command that exited 1 as a success, because the payload says so', () => {
+        const { lines } = replay('devin-cli', stamped, 'failed-shell-missing-read');
+        const post = lines.find((l) => l.mode === 'post' && l.tool === 'exec')!;
+        expect(post.success).toBe(true);
+        expect(post.exitCode).toBeUndefined();
+      });
+
+      // Known gaps, pinned so a fix shows up as a deliberate test change: the
+      // read of a missing file never completes, so it is not recorded, and the
+      // failed shell call is recorded as a success.
+      it('does not record the unpaired read, and records the failed shell call as a success', () => {
+        replay('devin-cli', stamped, 'failed-shell-missing-read');
+        const out: ToolCallRecord[] = [];
+        const store = new LocalStore(tmpDir);
+        new HookEventProcessor({ store, onRecord: (r) => out.push(r) }).processEvents(
+          store.drainBuffer(),
+        );
+        expect(out.map((r) => [r.toolName, r.success])).toEqual([
+          ['Bash', true],
+          ['Read', true],
+        ]);
+      });
+    });
+
+    describe('devin-cli subagent-read', () => {
+      const stamped = { MCP_CLIENT: 'devin', CLAUDECODE: undefined };
+
+      it('wraps the subagent own read between the pre and post of run_subagent', () => {
+        const { lines } = replay('devin-cli', stamped, 'subagent-read');
+        const calls = lines.filter((l) => l.mode === 'pre' || l.mode === 'post');
+        expect(calls.map((l) => [l.mode, l.tool])).toEqual([
+          ['pre', 'run_subagent'],
+          ['pre', 'read'],
+          ['post', 'read'],
+          ['post', 'run_subagent'],
+        ]);
+        expect(new Set(lines.map((l) => l.sessionId)).size).toBe(1);
+      });
+
+      it('is read by the event processor as a Read and the Agent call that contains it', () => {
+        replay('devin-cli', stamped, 'subagent-read');
+        const out: ToolCallRecord[] = [];
+        const store = new LocalStore(tmpDir);
+        new HookEventProcessor({ store, onRecord: (r) => out.push(r) }).processEvents(
+          store.drainBuffer(),
+        );
+        expect(out.map((r) => [r.toolName, r.success]).sort()).toEqual([
+          ['Agent', true],
+          ['Read', true],
+        ]);
+      });
+    });
+
+    describe('devin-cli mcp-tool', () => {
+      const stamped = { MCP_CLIENT: 'devin', CLAUDECODE: undefined };
+
+      it('pairs the list-tools call and the MCP call by tool_use_id and keeps the platform names', () => {
+        const { fixture, lines } = replay('devin-cli', stamped, 'mcp-tool');
+        const calls = lines.filter((l) => l.mode === 'pre' || l.mode === 'post');
+        expect(calls.map((l) => [l.mode, l.tool, l.success])).toEqual([
+          ['pre', 'mcp_list_tools', undefined],
+          ['post', 'mcp_list_tools', true],
+          ['pre', 'mcp__echo__echo', undefined],
+          ['post', 'mcp__echo__echo', true],
+        ]);
+        const ids = fixture.events
+          .filter((e) => e.hook === 'PreToolUse' || e.hook === 'PostToolUse')
+          .map((e) => e.payload.tool_use_id);
+        expect(calls.map((l) => l.toolUseId)).toEqual(ids);
+      });
+
+      it('is recorded by the event processor under the names Devin sent', () => {
+        replay('devin-cli', stamped, 'mcp-tool');
+        const out: ToolCallRecord[] = [];
+        const store = new LocalStore(tmpDir);
+        new HookEventProcessor({ store, onRecord: (r) => out.push(r) }).processEvents(
+          store.drainBuffer(),
+        );
+        expect(out.map((r) => [r.toolName, r.success])).toEqual([
+          ['mcp_list_tools', true],
+          ['mcp__echo__echo', true],
+        ]);
+      });
+    });
 
     describe.each(['devin-cli', 'devin-desktop'])('%s', (platform) => {
       const stamped = { MCP_CLIENT: 'devin', CLAUDECODE: undefined };

@@ -1,0 +1,127 @@
+{
+  "meta": {
+    "platform": "devin-cli",
+    "surface": "cli",
+    "toolVersion": "3000.18.2",
+    "capturedOn": "2026-12-23",
+    "scenario": "subagent-read",
+    "description": "Ask for a subagent to read a file and report its contents",
+    "hookLabelSource": "payload"
+  },
+  "hookEnvNames": ["COPILOT_DEBUG_NONCE", "DEVIN_PROJECT_DIR", "DEVIN_TRACEPARENT"],
+  "events": [
+    {
+      "hook": "SessionStart",
+      "payload": {
+        "hook_event_name": "SessionStart",
+        "source": "startup",
+        "session_id": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    {
+      "hook": "UserPromptSubmit",
+      "payload": {
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": "Use a subagent to read notes.txt and tell you its contents. Then report the contents in one sentence.",
+        "source": "user",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "run_subagent",
+        "tool_input": {
+          "profile": "subagent_explore",
+          "task": "Read the file /work/project/notes.txt and report its exact contents verbatim. If it doesn't exist at that path, search the directory /work/project for any file named notes.txt and read it. Report back the full file contents.",
+          "title": "Read notes.txt"
+        },
+        "tool_use_id": "fixture-call-0001",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "read",
+        "tool_input": {
+          "file_path": "/work/project/notes.txt"
+        },
+        "tool_use_id": "call_fixture-call-0002",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "hook_event_name": "PostToolUse",
+        "tool_name": "read",
+        "tool_input": {
+          "file_path": "/work/project/notes.txt"
+        },
+        "tool_use_id": "call_fixture-call-0002",
+        "tool_response": {
+          "success": true,
+          "output": "<file-view path=\"/work/project/notes.txt\" start_line=\"1\" end_line=\"1\" total_lines=\"1\">\n  1|alpha\n</file-view>",
+          "error": null
+        },
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "hook_event_name": "PostToolUse",
+        "tool_name": "run_subagent",
+        "tool_input": {
+          "profile": "subagent_explore",
+          "task": "Read the file /work/project/notes.txt and report its exact contents verbatim. If it doesn't exist at that path, search the directory /work/project for any file named notes.txt and read it. Report back the full file contents.",
+          "title": "Read notes.txt"
+        },
+        "tool_use_id": "fixture-call-0001",
+        "tool_response": {
+          "success": true,
+          "output": "Subagent agent_id=034aa7b9 completed successfully:\n\nThe file exists at `/work/project/notes.txt`. Here are its exact contents verbatim:\n\n```\nalpha\n```",
+          "error": null
+        },
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "Stop",
+      "payload": {
+        "hook_event_name": "Stop",
+        "stop_hook_active": false,
+        "last_assistant_message": "notes.txt contains a single line: \"alpha\".",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "SessionEnd",
+      "payload": {
+        "hook_event_name": "SessionEnd",
+        "reason": "other",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "SessionTitle",
+      "payload": {
+        "hook_event_name": "SessionTitle",
+        "title": "Use a subagent to read notes.txt and tell you its contents. Then report the cont...",
+        "prompt": "Use a subagent to read notes.txt and tell you its contents. Then report the contents in one sentence.",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    }
+  ]
+}
