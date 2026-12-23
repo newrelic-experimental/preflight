@@ -101,10 +101,9 @@ export const LOGOS = {
   },
   devin: {
     file: 'devin.svg',
-    source: 'https://devin.ai/assets/brand/logos/devin/Devin_Primary_Logo.svg (devin.ai/brand)',
-    license: 'Devin brand assets (devin.ai/brand)',
+    source: 'https://devin.ai/assets/brand/logos/devin/Devin_Symbol.svg (devin.ai/brand)',
+    license: 'Devin brand asset (unwritten terms; devin.ai/brand)',
     treatment: 'current-color',
-    viewBox: '0 0 70.3 80',
   },
   antigravity: {
     file: 'antigravity.png',
