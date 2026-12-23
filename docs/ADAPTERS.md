@@ -197,7 +197,7 @@ Each `MCP_CLIENT === '<name>'` or `NEW_RELIC_AI_PLATFORM === '<name>'` check bel
 
 ## Continue.dev (`continue`)
 
-> **Deprecated.** [continue.dev](https://continue.dev) now reads "Continue has joined Cursor" and says Continue was acquired by Cursor, with the open-source codebase left available. The `continuedev/continue` repository is not archived, but its latest releases (2.0.0 and 2.1.0, both 2026-06-19) and newest commits (documentation only, 2026-07-21) show no active development. This adapter keeps working, with its detection, tool map and MCP-only capture unchanged, but gets no new work. `preflight doctor` and `preflight install` tell a detected Continue user so, using the adapter's `deprecationNotice`.
+> **Deprecated.** [continue.dev](https://continue.dev) now reads "Continue has joined Cursor" and says Continue was acquired by Cursor, with the open-source codebase left available. The [upstream README](https://github.com/continuedev/continue#readme) says the `continuedev/continue` repository is no longer actively maintained and is read-only for all users, and describes 2.0.0 as the final release. The repository is not archived: a 2.1.0 prerelease followed 2.0.0 on 2026-06-19, and the newest commits (documentation only) are dated 2026-07-21. This adapter keeps working, with its detection, tool map and MCP-only capture unchanged, but gets no new work. `preflight doctor` and `preflight install` tell a detected Continue user so, using the adapter's `deprecationNotice`.
 
 **Mechanism:** None for built-in tools. Continue's native agent (VS Code/JetBrains extension and CLI) has no `PreToolUse`/`PostToolUse`-style hook mechanism. Continue supports MCP only as a client.
 
@@ -224,7 +224,7 @@ Each `MCP_CLIENT === '<name>'` or `NEW_RELIC_AI_PLATFORM === '<name>'` check bel
    ```
 3. Reload Continue.
 
-**Note:** because Continue has been acquired by Cursor and shows no active development, a deeper hook integration is unlikely to land upstream.
+**Note:** because the upstream README says the repository is no longer actively maintained and Continue has been acquired by Cursor, a deeper hook integration is unlikely to land upstream.
 
 ---
 
