@@ -8,7 +8,7 @@
     "description": "Call the echo tool of a project-scoped stdio MCP server",
     "hookLabelSource": "payload"
   },
-  "hookEnvNames": ["COPILOT_DEBUG_NONCE", "DEVIN_PROJECT_DIR", "DEVIN_TRACEPARENT"],
+  "hookEnvNames": ["DEVIN_PROJECT_DIR", "DEVIN_TRACEPARENT"],
   "events": [
     {
       "hook": "SessionStart",

@@ -3057,19 +3057,25 @@ describe('collector-script', () => {
       });
 
       // Known gaps, pinned so a fix shows up as a deliberate test change: the
-      // read of a missing file never completes, so it is not recorded, and the
-      // failed shell call is recorded as a success.
-      it('does not record the unpaired read, and records the failed shell call as a success', () => {
+      // read of a missing file never gets a post, so the processor records it as a
+      // failed timeout once it stops, and the failed shell call is a success.
+      it('records the unpaired read as a failed timeout and the failed shell call as a success', () => {
         replay('devin-cli', stamped, 'failed-shell-missing-read');
         const out: ToolCallRecord[] = [];
         const store = new LocalStore(tmpDir);
-        new HookEventProcessor({ store, onRecord: (r) => out.push(r) }).processEvents(
-          store.drainBuffer(),
-        );
+        const processor = new HookEventProcessor({ store, onRecord: (r) => out.push(r) });
+        processor.processEvents(store.drainBuffer());
         expect(out.map((r) => [r.toolName, r.success])).toEqual([
           ['Bash', true],
           ['Read', true],
         ]);
+        processor.stop();
+        expect(out.map((r) => [r.toolName, r.success, r.errorType])).toEqual([
+          ['Bash', true, undefined],
+          ['Read', true, undefined],
+          ['Read', false, 'timeout'],
+        ]);
+        expect(out[2]!.durationMs).toBeNull();
       });
     });
 
