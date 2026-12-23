@@ -648,7 +648,7 @@ describe('collector reading a camelCase payload', () => {
   });
 });
 
-describe.each([['read-shell-failed-read'], ['write-edit-list']])(
+describe.each([['read-shell-failed-read'], ['write-edit-list'], ['read-line-range']])(
   'collector replaying kiro-ide/%s',
   (scenario) => {
     const fixture = loadPlatformFixture('kiro-ide', scenario);
@@ -691,8 +691,21 @@ describe('collector replaying Kiro IDE file tools that send the file as path', (
       replay(loadPlatformFixture('kiro-ide', 'read-shell-failed-read'), 'kiro'),
       'pre',
     );
+    const input = pre.find((l) => l.tool === 'read_file')!.toolInput as Record<string, unknown>;
+    expect(input).toMatchObject({ file_path: '/work/project/notes.txt' });
+    expect(input.offset).toBeUndefined();
+    expect(input.limit).toBeUndefined();
+  });
+
+  it('records the offset and limit of a read that sends numbers', () => {
+    const pre = toolLines(
+      replay(loadPlatformFixture('kiro-ide', 'read-line-range'), 'kiro'),
+      'pre',
+    );
     expect(pre.find((l) => l.tool === 'read_file')!.toolInput).toMatchObject({
-      file_path: '/work/project/notes.txt',
+      file_path: '/work/project/src/notes.txt',
+      offset: 9,
+      limit: 11,
     });
   });
 
@@ -706,7 +719,10 @@ describe('collector replaying Kiro IDE file tools that send the file as path', (
       file_path: '/work/project/greeting.txt',
       oldStringLength: 5,
       newStringLength: 7,
+      oldLineCount: 1,
+      newLineCount: 1,
       isDelete: false,
+      replace_all: false,
     });
     expect(JSON.stringify(input)).not.toContain('goodbye');
   });
