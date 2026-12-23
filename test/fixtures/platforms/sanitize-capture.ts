@@ -59,9 +59,11 @@ export function fixtureTimestampIso(index: number): string {
 /** The shapes this module writes for ids, so the corpus test can require them. */
 export const SESSION_PLACEHOLDER_PATTERN = /^(?:[a-z]+_)?00000000-0000-4000-8000-\d{12}$/;
 export const CALL_PLACEHOLDER_PATTERN = /^(?:[a-z]+_)?fixture-call-\d{4}$/;
+export const PROMPT_PLACEHOLDER_PATTERN = /^fixture-prompt-\d{4}$/;
 
 const SESSION_ID_KEYS = ['session_id', 'sessionId', 'agent_id', 'parent_agent_id'] as const;
 const CALL_ID_KEYS = ['tool_use_id', 'toolCallId'] as const;
+const PROMPT_ID_KEYS = ['prompt_id'] as const;
 /** Only env names a platform detector could key on survive; the capturing shell's own variables do not. */
 export const HOOK_ENV_NAME_PATTERN = /^(KIRO|COPILOT|DEVIN|WINDSURF|MCP_CLIENT|NEW_RELIC_AI)/;
 
@@ -112,11 +114,16 @@ function callPlaceholder(original: string, n: number): string {
   return `${prefix}fixture-call-${String(n).padStart(4, '0')}`;
 }
 
+function promptPlaceholder(n: number): string {
+  return `fixture-prompt-${String(n).padStart(4, '0')}`;
+}
+
 /** A root directory and its macOS `/private`-less spelling, longest first so the longer one replaces first. */
 function projectRoots(payloads: readonly Payload[], projectDir?: string): string[] {
   const roots = new Set<string>();
   const dirs = collectValues(payloads, ['cwd']);
-  if (projectDir !== undefined && projectDir.length > 1) dirs.push(projectDir);
+  const trimmed = projectDir?.replace(/\/+$/, '');
+  if (trimmed !== undefined && trimmed.length > 1) dirs.push(trimmed);
   for (const cwd of dirs) {
     roots.add(cwd);
     if (cwd.startsWith('/private/')) roots.add(cwd.slice('/private'.length));
@@ -171,9 +178,11 @@ export function sanitizeCaptures(
   const roots = projectRoots(parsed, options.projectDir);
   const sessionIds = collectValues(parsed, SESSION_ID_KEYS);
   const callIds = collectValues(parsed, CALL_ID_KEYS);
+  const promptIds = collectValues(parsed, PROMPT_ID_KEYS);
   const idReplacements = new Map<string, string>([
     ...sessionIds.map((id, i) => [id, sessionPlaceholder(id, i + 1)] as const),
     ...callIds.map((id, i) => [id, callPlaceholder(id, i + 1)] as const),
+    ...promptIds.map((id, i) => [id, promptPlaceholder(i + 1)] as const),
   ]);
   const originalIds = [...idReplacements.keys()];
 

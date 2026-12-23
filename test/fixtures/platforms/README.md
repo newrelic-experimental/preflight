@@ -76,7 +76,7 @@ When it reports real drift, record a new fixture as below and update the adapter
    import { readFileSync, writeFileSync } from 'node:fs';
    const stdin = readFileSync(0, 'utf8');
    const envNames = Object.keys(process.env)
-     .filter((k) => /^(KIRO|COPILOT|MCP_CLIENT|NEW_RELIC_AI)/i.test(k))
+     .filter((k) => /^(KIRO|COPILOT|DEVIN|WINDSURF|MCP_CLIENT|NEW_RELIC_AI)/i.test(k))
      .sort();
    writeFileSync(
      `${process.env.PF_CAPTURE_DIR}/${Date.now()}-${process.pid}.json`,

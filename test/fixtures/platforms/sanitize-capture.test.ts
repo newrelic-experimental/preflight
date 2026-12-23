@@ -54,6 +54,38 @@ describe('sanitizeCaptures', () => {
     });
   });
 
+  it('treats a project directory with a trailing slash like one without', () => {
+    const { events } = sanitizeCaptures(
+      [
+        makeCapture({
+          hook_event_name: 'PreToolUse',
+          tool_name: 'read',
+          tool_input: { file_path: '/opt/proj/notes.txt' },
+        }),
+      ],
+      { platform: 'devin-cli', homeDir: HOME, projectDir: '/opt/proj/' },
+    );
+    expect(events[0]!.payload.tool_input).toEqual({
+      file_path: `${FIXTURE_PROJECT_DIR}/notes.txt`,
+    });
+  });
+
+  it('gives each prompt id one stable placeholder', () => {
+    const { events } = sanitizeCaptures(
+      [
+        makeCapture({ hook_event_name: 'UserPromptSubmit', prompt_id: 'real-a' }),
+        makeCapture({ hook_event_name: 'Stop', prompt_id: 'real-a' }),
+        makeCapture({ hook_event_name: 'UserPromptSubmit', prompt_id: 'real-b' }),
+      ],
+      { platform: 'devin-cli', homeDir: HOME },
+    );
+    expect(events.map((e) => e.payload.prompt_id)).toEqual([
+      'fixture-prompt-0001',
+      'fixture-prompt-0001',
+      'fixture-prompt-0002',
+    ]);
+  });
+
   it('keeps the DEVIN env names a hook process saw and drops the rest', () => {
     const { hookEnvNames } = sanitizeCaptures(
       [makeCapture({ hook_event_name: 'Stop' }, ['DEVIN_PROJECT_DIR', 'PATH'])],

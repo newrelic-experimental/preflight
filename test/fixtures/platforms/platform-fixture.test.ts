@@ -15,6 +15,7 @@ import {
   fixtureTimestamp,
   fixtureTimestampIso,
   HOOK_ENV_NAME_PATTERN,
+  PROMPT_PLACEHOLDER_PATTERN,
   SESSION_PLACEHOLDER_PATTERN,
 } from './sanitize-capture.js';
 
@@ -87,6 +88,8 @@ describe.each(listPlatformFixtures())('corpus fixture %s/%s', (platform, scenari
       for (const key of ['tool_use_id', 'toolCallId']) {
         if (key in payload) expect(String(payload[key])).toMatch(CALL_PLACEHOLDER_PATTERN);
       }
+      if ('prompt_id' in payload)
+        expect(String(payload.prompt_id)).toMatch(PROMPT_PLACEHOLDER_PATTERN);
       if (typeof payload.timestamp === 'number') {
         expect(payload.timestamp).toBe(fixtureTimestamp(index));
       } else if (typeof payload.timestamp === 'string') {
