@@ -13,8 +13,8 @@ A real Agent-mode chat in VS Code 1.146.0 (Copilot Chat built into the app, `cop
 
 ## Recording another one
 
-1. In a scratch workspace outside this repo, add a `.github/hooks/*.json` file whose commands run the recorder from `test/fixtures/platforms/README.md`.
+1. In a scratch workspace outside this repo that holds nothing private, add a `.github/hooks/*.json` file whose commands run the recorder from `test/fixtures/platforms/README.md`.
 2. Open the folder in VS Code and run the chat. Wait for it to finish.
-3. `npx tsx scripts/capture-agent-host-fixture.ts --session <agent-host session id> --hooks <recorder dir> --vscode-version <v> --cli-version <v> --scenario <name> --description "..."`
+3. `npm run capture:agent-host -- --session <agent-host session id> --hooks <recorder dir> --vscode-version <v> --cli-version <v> --scenario <name> --description "..."`
 
-The script copies each database (with its `-wal` and `-shm` files) to a temporary directory, opens only the copies read-only, and builds the output from an allowlist of fields, so chat text, paths and quota data never reach disk. It then runs the shared leak check and throws if an original id or machine-specific text is left. Read the file before committing it.
+The script copies each database (with its `-wal` and `-shm` files) to a temporary directory, opens only the copies read-only, and builds the database output from an allowlist of fields, so chat text, paths and quota data from the databases never reach disk. The hook payloads are the exception: they pass through the platform corpus sanitizer and are kept whole, prompts and tool output included. Record from a scratch workspace holding nothing private, and read `hookEvents` before committing. It then runs the shared leak check and throws if an original id or machine-specific text is left. Read the file before committing it.

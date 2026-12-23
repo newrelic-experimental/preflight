@@ -2,9 +2,12 @@
  * Turns the rows read from a real VS Code agent-host session into a committable
  * fixture.
  *
- * Each row is parsed with the fixture schema, which keeps only the fields the
+ * Each database row is parsed with the fixture schema, which keeps only the fields the
  * schema names: a column or JSON key it does not name (chat text, paths, quota
- * and entitlement data) is dropped, not copied. Ids become fixed placeholders
+ * and entitlement data) is dropped, not copied. The hook payloads are the exception.
+ * They pass through the platform corpus sanitizer and are kept whole, so whatever the
+ * recorded chat said and ran is in the fixture: record from a scratch workspace and
+ * read the hook events before committing. Ids become fixed placeholders
  * and times become fixed values. The result then goes through the same leak
  * check the platform corpus uses, and the build throws if anything
  * machine-specific or any original id is still there.
@@ -165,7 +168,12 @@ export function buildAgentHostFixture(raw: RawAgentHostSession): AgentHostFixtur
   );
   if (strays.length > 0) problems.push(`${strays.length} unplaceholdered uuid(s)`);
   if (redactSecrets(text) !== text) problems.push('text redactSecrets() would change');
-  if (hook.events[0]?.payload.sessionId !== sdkSessionPlaceholder) {
+  // Compare the recorded ids: the hook sanitizer renames whatever session id it sees to the
+  // first placeholder, so a mismatch is invisible once sanitized.
+  const hookSessionIds = new Set(
+    raw.hookCaptures.map((c) => (JSON.parse(c.stdin) as { sessionId?: unknown }).sessionId),
+  );
+  if (hookSessionIds.size !== 1 || !hookSessionIds.has([...sdkSessionIds][0])) {
     problems.push('hook session id is not the usage session id');
   }
   if (problems.length > 0) throw new Error(`Fixture still contains ${problems.join(', ')}`);

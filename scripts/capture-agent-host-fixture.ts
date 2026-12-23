@@ -22,7 +22,7 @@ import { buildAgentHostFixture } from '../test/fixtures/agent-host/build-agent-h
 
 import { readCaptures } from './platform-drift-check.js';
 
-const OUT_DIR = resolve('test/fixtures/agent-host');
+const OUT_DIR = resolve(import.meta.dirname, '../test/fixtures/agent-host');
 const SESSION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 type Row = Record<string, unknown>;

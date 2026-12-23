@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -6,12 +6,18 @@ import { DatabaseSync } from 'node:sqlite';
 import { redactSecrets } from '../../../src/redaction-patterns.js';
 import { findLeaks } from '../platforms/leak-checks.js';
 
-import { loadAgentHostFixture, writeAgentHostDatabases } from './agent-host-fixture.js';
+import {
+  AGENT_HOST_FIXTURE_ROOT,
+  loadAgentHostFixture,
+  writeAgentHostDatabases,
+} from './agent-host-fixture.js';
 import { parseAgentHostFixture, type CliUsageEvent } from './agent-host-fixture-schema.js';
 
-const SCENARIO = 'agent-one-tool-call-two-turns';
+const SCENARIO = 'agent-tool-calls-two-turns';
 const fixture = loadAgentHostFixture(SCENARIO);
-const text = JSON.stringify(fixture);
+// The committed file as written, not the parsed object: the schema drops keys it does not
+// name, so only the raw text shows what a reviewer would see.
+const text = readFileSync(join(AGENT_HOST_FIXTURE_ROOT, `${SCENARIO}.json`), 'utf8');
 
 function sum(events: readonly CliUsageEvent[], pick: (e: CliUsageEvent) => number): number {
   return events.reduce((total, e) => total + pick(e), 0);
@@ -35,6 +41,10 @@ describe('agent-host fixture: loading and scrubbing', () => {
     expect(() => parseAgentHostFixture({ meta: {} })).toThrow();
   });
 
+  it('holds no key the schema does not name', () => {
+    expect(JSON.parse(text)).toEqual(fixture);
+  });
+
   it('has no machine-specific paths, addresses or capture-time dates', () => {
     expect(findLeaks(text, homedir())).toEqual([]);
   });
@@ -44,14 +54,15 @@ describe('agent-host fixture: loading and scrubbing', () => {
   });
 
   it('holds only placeholder uuids, never a recorded id', () => {
-    const uuids = text.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g) ?? [];
+    const uuids =
+      text.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi) ?? [];
     expect(uuids.length).toBeGreaterThan(0);
     for (const id of uuids) expect(id).toMatch(/^00000000-0000-4000-8000-\d{12}$/);
   });
 
   it('leaves out the quota and entitlement data the recording held', () => {
-    const data = JSON.stringify({ ...fixture, meta: undefined });
-    expect(data).not.toMatch(/quota|entitlement/i);
+    const { meta: _meta, ...data } = JSON.parse(text) as Record<string, unknown>;
+    expect(JSON.stringify(data)).not.toMatch(/quota|entitlement/i);
   });
 });
 
@@ -152,7 +163,7 @@ describe('agent-host fixture: what the recorded session shows', () => {
     expect(sum(cli, (e) => e.cache_write_tokens)).toBeGreaterThan(0);
   });
 
-  it('sums the turn’s calls in copilotUsage.totalNanoAiu and lags the session total by one turn', () => {
+  it('sums the turn’s calls in totalNanoAiu', () => {
     rows.forEach((row, i) => {
       const calls = cli.filter((e) => e.turn_index === i);
       expect(row.usage._meta.copilotUsage.totalNanoAiu).toBe(sum(calls, (e) => e.total_nano_aiu));
@@ -160,9 +171,19 @@ describe('agent-host fixture: what the recorded session shows', () => {
         row.usage._meta.copilotUsage.totalNanoAiu,
       );
     });
-    expect(rows[1]!.usage._meta.copilotUsage.sessionTotalNanoAiu).toBe(
-      rows[0]!.usage._meta.copilotUsage.totalNanoAiu,
-    );
+  });
+
+  // The session total is read before the turn's last call is added, so a turn that made
+  // several calls already includes all of its own calls but the last. The first turn of
+  // a session is not zero.
+  it('holds the session total before the turn’s last call in sessionTotalNanoAiu', () => {
+    rows.forEach((row, i) => {
+      const lastCall = cli.findIndex((e) => e.event_id === callOf(i).eventId);
+      expect(lastCall).toBeGreaterThan(0);
+      expect(row.usage._meta.copilotUsage.sessionTotalNanoAiu).toBe(
+        sum(cli.slice(0, lastCall), (e) => e.total_nano_aiu),
+      );
+    });
   });
 
   it('writes the model on every row and call', () => {

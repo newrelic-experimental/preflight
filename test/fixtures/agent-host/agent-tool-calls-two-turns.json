@@ -4,7 +4,7 @@
     "vscodeVersion": "1.146.0",
     "copilotCliVersion": "1.0.128",
     "capturedOn": "2026-12-23",
-    "scenario": "agent-one-tool-call-two-turns",
+    "scenario": "agent-tool-calls-two-turns",
     "description": "VS Code Agent-mode chat on the copilotcli provider: one turn with two tool calls, then a follow-up turn",
     "omitted": [
       "agent-host.db sessions_v2.payload and payload_hash: hold the chat itself",
