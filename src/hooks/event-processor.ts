@@ -362,6 +362,7 @@ const TOKEN_SOURCE_PLATFORM: ReadonlyMap<string, string> = new Map([
   ['copilot-usage', 'copilot'],
   ['copilot-sdk-usage', 'copilot'],
   ['copilot-app-usage', 'copilot-app'],
+  ['copilot-session-usage', 'copilot'],
 ]);
 
 const DEFAULT_POLL_INTERVAL_MS = 100;
