@@ -1,0 +1,158 @@
+{
+  "meta": {
+    "platform": "devin-desktop",
+    "surface": "app",
+    "toolVersion": "3.18.2",
+    "capturedOn": "2026-12-23",
+    "scenario": "read-edit-shell",
+    "description": "Read a file, edit it, then run a shell command in a Devin Local chat, with a .devin/hooks.v1.json file and a legacy .windsurf/hooks.json file in the workspace",
+    "hookLabelSource": "payload"
+  },
+  "hookEnvNames": [
+    "DEVIN_COMPUTER_USE_HELPER",
+    "DEVIN_FD_PATH",
+    "DEVIN_PROJECT_DIR",
+    "DEVIN_RG_PATH",
+    "WINDSURF_CODEIUM_DIR",
+    "WINDSURF_EXT_HOST_PID",
+    "WINDSURF_HOST_API_SERVER_URL",
+    "WINDSURF_IDE_TYPE"
+  ],
+  "events": [
+    {
+      "hook": "SessionStart",
+      "payload": {
+        "hook_event_name": "SessionStart",
+        "source": "startup",
+        "session_id": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    {
+      "hook": "UserPromptSubmit",
+      "payload": {
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": "Read notes.txt, then append the line gamma to it using your edit tool, then run the shell command: echo done. Then stop.",
+        "source": "user",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "read",
+        "tool_input": {
+          "file_path": "/work/project/notes.txt"
+        },
+        "tool_use_id": "fixture-call-0001",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "hook_event_name": "PostToolUse",
+        "tool_name": "read",
+        "tool_input": {
+          "file_path": "/work/project/notes.txt"
+        },
+        "tool_use_id": "fixture-call-0001",
+        "tool_response": {
+          "success": true,
+          "output": "<file-view path=\"/work/project/notes.txt\" start_line=\"1\" end_line=\"2\">\n  1|alpha\n  2|beta\n</file-view>",
+          "error": null
+        },
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "edit",
+        "tool_input": {
+          "file_path": "/work/project/notes.txt",
+          "new_string": "beta\ngamma",
+          "old_string": "beta"
+        },
+        "tool_use_id": "fixture-call-0002",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "hook_event_name": "PostToolUse",
+        "tool_name": "edit",
+        "tool_input": {
+          "file_path": "/work/project/notes.txt",
+          "new_string": "beta\ngamma",
+          "old_string": "beta"
+        },
+        "tool_use_id": "fixture-call-0002",
+        "tool_response": {
+          "success": true,
+          "output": "Successfully edited file '/work/project/notes.txt' - made 1 replacement(s). 1 line(s) removed, 2 line(s) added at line 2.",
+          "error": null
+        },
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "SessionTitle",
+      "payload": {
+        "hook_event_name": "SessionTitle",
+        "title": "Read notes.txt, then append the line gamma to it using your edit tool, then run ...",
+        "prompt": "Read notes.txt, then append the line gamma to it using your edit tool, then run the shell command: echo done. Then stop.",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "exec",
+        "tool_input": {
+          "command": "echo done"
+        },
+        "tool_use_id": "fixture-call-0003",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "hook_event_name": "PostToolUse",
+        "tool_name": "exec",
+        "tool_input": {
+          "command": "echo done"
+        },
+        "tool_use_id": "fixture-call-0003",
+        "tool_response": {
+          "success": true,
+          "output": "Output from command in shell e22e4d:\ndone\n\n\nExit code: 0",
+          "error": null
+        },
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "Stop",
+      "payload": {
+        "hook_event_name": "Stop",
+        "stop_hook_active": false,
+        "last_assistant_message": "Done. notes.txt now contains `alpha`, `beta`, `gamma`, and `echo done` printed `done`.",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    }
+  ]
+}

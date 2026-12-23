@@ -47,7 +47,7 @@ const SCENARIO = 'write-edit-list';
 function recorderSource(captureDir: string): string {
   return `import { readFileSync, writeFileSync } from 'node:fs';
 const stdin = readFileSync(0, 'utf8');
-const envNames = Object.keys(process.env).filter((k) => /^(KIRO|COPILOT|MCP_CLIENT|NEW_RELIC_AI)/i.test(k)).sort();
+const envNames = Object.keys(process.env).filter((k) => /^(KIRO|COPILOT|DEVIN|WINDSURF|MCP_CLIENT|NEW_RELIC_AI)/i.test(k)).sort();
 writeFileSync(${JSON.stringify(captureDir)} + '/' + Date.now() + '-' + process.pid + '.json', JSON.stringify({ argv: process.argv.slice(2), envNames, stdin }));
 `;
 }

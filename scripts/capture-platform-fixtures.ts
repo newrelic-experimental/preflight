@@ -32,6 +32,7 @@ function main(): void {
       from: { type: 'string' },
       platform: { type: 'string' },
       surface: { type: 'string' },
+      'project-dir': { type: 'string' },
       'tool-version': { type: 'string' },
       scenario: { type: 'string' },
       description: { type: 'string' },
@@ -51,6 +52,7 @@ function main(): void {
   const sanitized = sanitizeCaptures(readCaptures(values.from as string), {
     platform,
     homeDir: homedir(),
+    projectDir: values['project-dir'],
   });
   const fixture = parsePlatformFixture({
     meta: {
