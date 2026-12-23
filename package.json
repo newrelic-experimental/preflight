@@ -26,7 +26,7 @@
   "bugs": {
     "url": "https://github.com/newrelic-experimental/preflight/issues"
   },
-  "description": "New Relic MCP server for observing AI coding assistants (Claude Code, Cursor, Windsurf, Copilot, Codex, and more)",
+  "description": "New Relic MCP server for observing AI coding assistants (Claude Code, Cursor, Devin, Copilot, Codex, and more)",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "exports": {
