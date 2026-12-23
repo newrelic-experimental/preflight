@@ -66,7 +66,7 @@ See cost breakdown, efficiency scoring, anti-patterns, and live session tracking
   - **Team View** — aggregated cost and efficiency across developers
   - **Manager View** — high-level team metrics, no tool-call content
   - **Adoption & Cost** — adoption momentum, spend, skill and MCP usage, and per-developer activity for engineering managers
-  - **Platform Comparison** — Claude Code vs. Cursor vs. Windsurf, etc.
+  - **Platform Comparison** — Claude Code vs. Cursor vs. Devin, etc.
   - **Security Audit** — audit trail of sensitive file access
   - **Anti-Patterns** — review of identified anti-patterns with recommendations for how to avoid in the future
 
@@ -135,7 +135,7 @@ Run `preflight setup` afterwards for hook capture.
 
 ## Works With
 
-**Claude Code** • **Amazon Kiro** • **Amazon Q Developer CLI** (deprecated) • **Factory Droid** • **OpenAI Codex** • **opencode** • **Kilo Code** • **Pi** • **GitHub Copilot** • **GitHub Copilot SDK** • **GitHub Copilot app** • **Google Gemini CLI** • **Cursor** • **Windsurf** • **Google Antigravity** • **Zed** • **Continue.dev** (deprecated) • **Cline**
+**Claude Code** • **Amazon Kiro** • **Amazon Q Developer CLI** (deprecated) • **Factory Droid** • **OpenAI Codex** • **opencode** • **Kilo Code** • **Pi** • **GitHub Copilot** • **GitHub Copilot SDK** • **GitHub Copilot app** • **Google Gemini CLI** • **Cursor** • **Devin** • **Google Antigravity** • **Zed** • **Continue.dev** (deprecated) • **Cline**
 
 Coverage isn't uniform — some platforms capture every built-in tool call, others (Zed, Continue.dev, Cline) only see calls routed to Preflight's own MCP tools. See [ADAPTERS.md](docs/ADAPTERS.md) for what each platform can and can't observe, and per-platform setup steps.
 

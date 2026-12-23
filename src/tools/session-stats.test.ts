@@ -16,7 +16,6 @@ import { TurnCostAttributor } from '../metrics/turn-cost-attributor.js';
 import { SessionStore } from '../storage/session-store.js';
 import { GenericMcpAdapter } from '../platforms/generic-mcp-adapter.js';
 import { CursorAdapter } from '../platforms/cursor-adapter.js';
-import { WindsurfAdapter } from '../platforms/windsurf-adapter.js';
 import type { TokenReportHook } from '../platforms/types.js';
 import { FeedbackCollector } from './workflow-tools.js';
 import {
@@ -995,7 +994,6 @@ describe('registerPendingTools()', () => {
       model: 'claude-sonnet-4-6',
     };
     const cursorHook = new CursorAdapter().capabilities.tokenReportHook!;
-    const windsurfHook = new WindsurfAdapter().capabilities.tokenReportHook!;
     let homeDir: string;
     let projectDir: string;
     let client: Client;
@@ -1037,11 +1035,8 @@ describe('registerPendingTools()', () => {
       mkdirSync(resolve(path, '..'), { recursive: true });
       writeFileSync(path, JSON.stringify({ version: 1, hooks }));
     };
-    const writeMcpServers = (hook: { clientName: string }, key: string): void => {
-      const path =
-        hook.clientName === 'Cursor'
-          ? resolve(homeDir, '.cursor', 'mcp.json')
-          : resolve(homeDir, '.codeium', 'windsurf', 'mcp_config.json');
+    const writeMcpServers = (hook: { homeMcpFile: string }, key: string): void => {
+      const path = resolve(homeDir, hook.homeMcpFile);
       mkdirSync(resolve(path, '..'), { recursive: true });
       writeFileSync(path, JSON.stringify({ mcpServers: { [key]: { command: 'preflight' } } }));
     };
@@ -1096,18 +1091,6 @@ describe('registerPendingTools()', () => {
     it.each([
       ['Cursor user', cursorHook, (h: string) => resolve(h, '.cursor', 'hooks.json'), 'home'],
       ['Cursor project', cursorHook, (p: string) => resolve(p, '.cursor', 'hooks.json'), 'project'],
-      [
-        'Windsurf user',
-        windsurfHook,
-        (h: string) => resolve(h, '.codeium', 'windsurf', 'hooks.json'),
-        'home',
-      ],
-      [
-        'Windsurf project',
-        windsurfHook,
-        (p: string) => resolve(p, '.windsurf', 'hooks.json'),
-        'project',
-      ],
     ])('detects the collector in the %s hooks file', async (_label, hook, pathIn, root) => {
       writeHooks(pathIn(root === 'home' ? homeDir : projectDir), {
         [hook.postMcpEvent]: [{ command: 'MCP_CLIENT=x /usr/local/bin/preflight-collector' }],
@@ -1121,35 +1104,38 @@ describe('registerPendingTools()', () => {
       expect(body.message).toContain('the hook should record it');
     });
 
-    it.each([
-      ['Cursor', cursorHook],
-      ['Windsurf', windsurfHook],
-    ])('warns on %s when no MCP server key matches the hook', async (_label, hook) => {
-      writeHooks(resolve(homeDir, hook.homeHooksFile), {
-        [hook.postMcpEvent]: [{ command: 'preflight-collector' }],
-      });
-      writeMcpServers(hook, 'my-nr-ai-observability-proxy');
-      await connect(hook);
+    it.each([['Cursor', cursorHook]])(
+      'warns on %s when no MCP server key matches the hook',
+      async (_label, hook) => {
+        writeHooks(resolve(homeDir, hook.homeHooksFile), {
+          [hook.postMcpEvent]: [{ command: 'preflight-collector' }],
+        });
+        writeMcpServers(hook, 'my-nr-ai-observability-proxy');
+        await connect(hook);
 
-      const { body } = await call(report);
+        const { body } = await call(report);
 
-      expect(body).toMatchObject({ accepted: true, hooks_detected: true });
-      expect(body.message).not.toContain('should record');
-      expect(body.message).toContain('may not be saved');
-    });
+        expect(body).toMatchObject({ accepted: true, hooks_detected: true });
+        expect(body.message).not.toContain('should record');
+        expect(body.message).toContain('may not be saved');
+      },
+    );
 
-    it.each([
-      ['Cursor', cursorHook],
-      ['Windsurf', windsurfHook],
-    ])('tells a %s chat why other tools are unavailable', async (clientName, hook) => {
-      await connect(hook);
+    it.each([['Cursor', cursorHook]])(
+      'tells a %s chat why other tools are unavailable',
+      async (clientName, hook) => {
+        await connect(hook);
 
-      const result = await client.callTool({ name: 'nr_observe_get_session_stats', arguments: {} });
+        const result = await client.callTool({
+          name: 'nr_observe_get_session_stats',
+          arguments: {},
+        });
 
-      const { hint } = JSON.parse((result.content as Array<{ text: string }>)[0].text);
-      expect(hint).toContain(clientName);
-      expect(hint).not.toContain('Claude Code');
-    });
+        const { hint } = JSON.parse((result.content as Array<{ text: string }>)[0].text);
+        expect(hint).toContain(clientName);
+        expect(hint).not.toContain('Claude Code');
+      },
+    );
   });
 
   describe('nr_observe_install_hooks while pending', () => {

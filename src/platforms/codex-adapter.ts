@@ -18,8 +18,7 @@ import { canonicalPlatformName } from './platform-names.js';
  * here to 'Edit' as a single collapsed value, since a patch body can touch
  * multiple files with mixed add/update/delete actions and there's no clean
  * 1:1 mapping to Preflight's Read/Write/Edit vocabulary regardless of
- * approach (same precedent as Windsurf's pre_write_code -> 'Edit'). This
- * means Codex's apply_patch calls don't get collector-script.ts's Edit-
+ * approach. This means Codex's apply_patch calls don't get collector-script.ts's Edit-
  * specific metadata extraction (oldStringLength/newStringLength/etc.),
  * since that switches on the raw tool_name ("apply_patch", not "Edit")
  * before mapToolName() ever runs — the same pre-existing gap Gemini CLI's

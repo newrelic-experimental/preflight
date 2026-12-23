@@ -6,7 +6,7 @@ export type {
 } from './types.js';
 export { ClaudeCodeAdapter, CLAUDE_CODE_ENV_SIGNALS } from './claude-code-adapter.js';
 export { CursorAdapter } from './cursor-adapter.js';
-export { WindsurfAdapter } from './windsurf-adapter.js';
+export { DevinAdapter } from './devin-adapter.js';
 export { CopilotAdapter } from './copilot-adapter.js';
 export { CopilotAppAdapter } from './copilot-app-adapter.js';
 export { CopilotSdkAdapter, COPILOT_SDK_TOOL_MAP } from './copilot-sdk-adapter.js';

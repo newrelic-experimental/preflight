@@ -4697,7 +4697,7 @@ describe('stdio integration', () => {
 
     it.each([
       ['cursor', true],
-      ['windsurf', true],
+      ['devin', false],
       ['antigravity', false],
       ['kiro', false],
       ['zed', false],
