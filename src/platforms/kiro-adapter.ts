@@ -16,10 +16,11 @@ import { canonicalPlatformName } from './platform-names.js';
  * tool names not yet documented publicly; don't remove them without positive
  * evidence they're wrong.
  *
- * The `OBSERVED` entries below are the opposite case: names captured from a
- * live Kiro install (six sessions on Kiro 42.08, macOS, Sep 2026), recorded in
- * `toolBreakdown` of the persisted session records. They matter because the
- * pre-existing camelCase guesses (`readFile`, `listDirectory`, `strReplace`,
+ * The `OBSERVED` entries below are the opposite case: names captured from an
+ * earlier Kiro install (six sessions, macOS, Sep 2026), recorded in
+ * `toolBreakdown` of the persisted session records; `read_file` and `str_replace`
+ * also appear in the recordings under `test/fixtures/platforms/kiro-ide`. They
+ * matter because the pre-existing camelCase guesses (`readFile`, `listDirectory`, `strReplace`,
  * `grepSearch`, `readMultipleFiles`) never matched what Kiro actually sends,
  * which is snake_case — so every file/edit/shell metric derived from a
  * normalized name silently reported zero on Kiro. Treat these as the
