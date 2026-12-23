@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 
 // src/hooks/collector-script.ts
-import { readFileSync as readFileSync2, writeFileSync as writeFileSync2, mkdirSync as mkdirSync3, existsSync, statSync as statSync3, utimesSync } from "node:fs";
-import { resolve as resolve3, dirname as dirname3, isAbsolute } from "node:path";
+import { readFileSync as readFileSync2, writeFileSync as writeFileSync2, mkdirSync as mkdirSync3, existsSync, utimesSync } from "node:fs";
+import { resolve as resolve3, dirname as dirname3 } from "node:path";
 import { homedir } from "node:os";
 import { createHash as createHash2 } from "node:crypto";
 
@@ -1744,15 +1744,7 @@ var HOOK_EVENT_PLATFORM = {
   beforemcpexecution: "cursor",
   aftermcpexecution: "cursor",
   beforereadfile: "cursor",
-  afterfileedit: "cursor",
-  pre_read_code: "windsurf",
-  post_read_code: "windsurf",
-  pre_write_code: "windsurf",
-  post_write_code: "windsurf",
-  pre_run_command: "windsurf",
-  post_run_command: "windsurf",
-  pre_mcp_tool_use: "windsurf",
-  post_mcp_tool_use: "windsurf"
+  afterfileedit: "cursor"
 };
 function detectStampPlatform(sessionId) {
   for (const key of ENGINE_ENV_KEYS) {
@@ -1787,15 +1779,6 @@ function sizeOf(value) {
   if (typeof value === "string") return value.length;
   try {
     return JSON.stringify(value).length;
-  } catch {
-    return 0;
-  }
-}
-function fileSizeOf(path) {
-  if (typeof path !== "string" || !isAbsolute(path)) return 0;
-  try {
-    const stats = statSync3(path, { throwIfNoEntry: false });
-    return stats?.isFile() ? stats.size : 0;
   } catch {
     return 0;
   }
@@ -2146,6 +2129,7 @@ function extractInputMeta(toolName, input) {
     case "PowerShell":
     case "execute_bash":
     case "shell":
+    case "exec":
       if (typeof obj.command === "string") Object.assign(meta, bashCommandInput(obj.command));
       if (typeof obj.description === "string") meta.description = redact(obj.description);
       if (typeof obj.timeout === "number") meta.timeout = obj.timeout;
@@ -2350,12 +2334,9 @@ function extractOutputMeta(toolName, output, input) {
   }
   return void 0;
 }
-function getWindsurfToolInfo(data) {
-  return data.tool_info !== null && typeof data.tool_info === "object" ? data.tool_info : {};
-}
 var stderrSinkInstalled = false;
 function normalizeCopilotCliPayload(data, isCopilotEngine) {
-  if (data.hook_event_name !== void 0 || data.agent_action_name !== void 0) return data;
+  if (data.hook_event_name !== void 0) return data;
   const raw = data;
   const hasTool = typeof raw.toolName === "string";
   if (!hasTool && !(isCopilotEngine && typeof raw.sessionId === "string")) return data;
@@ -2390,7 +2371,7 @@ function processHook(raw, cliEvent) {
     data,
     ENGINE_ENV_KEYS.some((key) => canonicalPlatformName(process.env[key]) === "copilot")
   );
-  const sessionId = data.session_id ?? data.conversation_id ?? data.trajectory_id ?? data.conversationId;
+  const sessionId = data.session_id ?? data.conversation_id ?? data.conversationId;
   if (typeof data.session_id === "string" && data.session_id.length > 0) {
     const writer = breadcrumbWriter(process.env, data.session_id, data.cursor_version);
     const storageDir = process.env.NEW_RELIC_AI_MCP_STORAGE_PATH ?? DEFAULT_STORAGE_DIR;
@@ -2410,7 +2391,7 @@ function processHook(raw, cliEvent) {
     writePpidBreadcrumb(data.session_id, tagged, storageDir);
     writeCwdBreadcrumb(data.session_id, data.cwd, tagged, storageDir);
   }
-  const eventName = (data.hook_event_name ?? data.agent_action_name)?.toLowerCase();
+  const eventName = data.hook_event_name?.toLowerCase();
   const toolName = data.tool_name ?? "unknown";
   const timestamp = Date.now();
   const recordContent = getRecordContent();
@@ -2418,7 +2399,7 @@ function processHook(raw, cliEvent) {
   const isGeminiCli = ENGINE_ENV_KEYS.some(
     (key) => canonicalPlatformName(process.env[key]) === "gemini-cli"
   );
-  const isAntigravityShape = data.hook_event_name === void 0 && data.agent_action_name === void 0 && (data.toolCall !== void 0 || typeof data.stepIdx === "number");
+  const isAntigravityShape = data.hook_event_name === void 0 && (data.toolCall !== void 0 || typeof data.stepIdx === "number");
   const agyCliEvent = hookEventFromArg(cliEvent);
   const isAntigravityPost = isAntigravityShape && (agyCliEvent === "PostToolUse" || agyCliEvent !== "PreToolUse" && (data.error !== void 0 || data.toolCall === void 0));
   const isAntigravityPre = isAntigravityShape && !isAntigravityPost;
@@ -2592,90 +2573,6 @@ function processHook(raw, cliEvent) {
       success: true,
       inputSize: sizeOf(data.edits),
       ...data.file_path !== void 0 && { toolInput: { file_path: data.file_path } }
-    };
-  } else if (eventName === "pre_read_code") {
-    const filePath = getWindsurfToolInfo(data).file_path;
-    event = {
-      mode: "pre",
-      tool: "Read",
-      timestamp,
-      inputSize: sizeOf(filePath),
-      inputHash: hashInput(filePath),
-      ...typeof filePath === "string" && { toolInput: { file_path: filePath } }
-    };
-  } else if (eventName === "post_read_code") {
-    const filePath = getWindsurfToolInfo(data).file_path;
-    event = {
-      mode: "post",
-      tool: "Read",
-      timestamp,
-      success: true,
-      outputSize: fileSizeOf(filePath),
-      ...typeof filePath === "string" && { toolInput: { file_path: filePath } }
-    };
-  } else if (eventName === "pre_write_code") {
-    const toolInfo = getWindsurfToolInfo(data);
-    const filePath = toolInfo.file_path;
-    event = {
-      mode: "pre",
-      tool: "Edit",
-      timestamp,
-      inputSize: sizeOf(toolInfo.edits),
-      inputHash: hashInput(filePath),
-      ...typeof filePath === "string" && { toolInput: { file_path: filePath } }
-    };
-  } else if (eventName === "post_write_code") {
-    const filePath = getWindsurfToolInfo(data).file_path;
-    event = {
-      mode: "post",
-      tool: "Edit",
-      timestamp,
-      success: true,
-      ...typeof filePath === "string" && { toolInput: { file_path: filePath } }
-    };
-  } else if (eventName === "pre_run_command") {
-    const commandLineRaw = getWindsurfToolInfo(data).command_line;
-    const commandLine = typeof commandLineRaw === "string" ? commandLineRaw : "";
-    event = {
-      mode: "pre",
-      tool: "Bash",
-      timestamp,
-      inputSize: sizeOf(commandLine),
-      inputHash: hashInput(commandLine),
-      toolInput: bashCommandInput(commandLine)
-    };
-  } else if (eventName === "post_run_command") {
-    event = {
-      mode: "post",
-      tool: "Bash",
-      timestamp,
-      success: true
-    };
-  } else if (eventName === "pre_mcp_tool_use") {
-    const toolInfo = getWindsurfToolInfo(data);
-    const mcpTool = typeof toolInfo.mcp_tool_name === "string" ? toolInfo.mcp_tool_name : "unknown";
-    event = {
-      mode: "pre",
-      tool: mcpTool,
-      timestamp,
-      inputSize: sizeOf(toolInfo.mcp_tool_arguments),
-      inputHash: hashInput(toolInfo.mcp_tool_arguments)
-    };
-  } else if (eventName === "post_mcp_tool_use") {
-    const toolInfo = getWindsurfToolInfo(data);
-    const mcpTool = typeof toolInfo.mcp_tool_name === "string" ? toolInfo.mcp_tool_name : "unknown";
-    event = {
-      mode: "post",
-      tool: mcpTool,
-      timestamp,
-      success: !isMcpErrorResult(toolInfo.mcp_result),
-      outputSize: sizeOf(toolInfo.mcp_result)
-    };
-    selfReportCall = {
-      tool: mcpTool,
-      server: toolInfo.mcp_server_name,
-      args: toolInfo.mcp_tool_arguments,
-      result: toolInfo.mcp_result
     };
   } else if (isAntigravityPre) {
     const agyToolName = data.toolCall?.name ?? "unknown";
