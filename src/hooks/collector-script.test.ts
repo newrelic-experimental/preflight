@@ -38,6 +38,7 @@ import { parseToolSpecificFields } from './tool-parsers.js';
 import { DRAIN_SEAL } from '../storage/hook-buffer.js';
 import { sessionBreadcrumbs } from './session-resolver.js';
 import { HookEventProcessor } from './event-processor.js';
+import { hookStdin, loadPlatformFixture } from '../../test/fixtures/platforms/platform-fixture.js';
 import { GitEfficiencyTracker } from '../metrics/git-efficiency-tracker.js';
 import { LocalStore } from '../storage/local-store.js';
 import type { ToolCallRecord } from '../storage/types.js';
@@ -255,7 +256,7 @@ function readBufferEvents(): Record<string, unknown>[] {
 /**
  * Helper to read buffer events from a session-specific buffer file.
  * When sessionId is provided, reads from buffer-{sessionId}.jsonl instead of the default.
- * Used for testing platforms like Cursor and Windsurf that route by conversation_id/trajectory_id.
+ * Used for testing platforms like Cursor that route by conversation_id.
  */
 function readBufferLines(sessionId?: string): Record<string, unknown>[] {
   let path = bufferPath;
@@ -420,13 +421,7 @@ describe('collector-script', () => {
         makePreToolUse({ tool_name: 'run_in_terminal', tool_input: { command: straddling } }),
       ],
       ['beforeShellExecution', makeCursorBeforeShellExecution({ command: straddling })],
-      [
-        'pre_run_command',
-        JSON.stringify({
-          agent_action_name: 'pre_run_command',
-          tool_info: { command_line: straddling, cwd: '/x' },
-        }),
-      ],
+      ['exec', makePreToolUse({ tool_name: 'exec', tool_input: { command: straddling } })],
     ])('redacts a whole token that straddles the content limit in a %s command', (_name, raw) => {
       processHook(raw);
 
@@ -454,13 +449,7 @@ describe('collector-script', () => {
         makePreToolUse({ tool_name: 'run_in_terminal', tool_input: { command } }),
       ],
       ['beforeShellExecution', makeCursorBeforeShellExecution({ command })],
-      [
-        'pre_run_command',
-        JSON.stringify({
-          agent_action_name: 'pre_run_command',
-          tool_info: { command_line: command, cwd: '/x' },
-        }),
-      ],
+      ['exec', makePreToolUse({ tool_name: 'exec', tool_input: { command } })],
     ];
 
     it.each(entryPoints(eaten(`${'/sandbox'}/x`)))(
@@ -2441,219 +2430,7 @@ describe('collector-script', () => {
     });
   });
 
-  describe('Windsurf hook events', () => {
-    function makeWindsurfPreReadCode(overrides: Record<string, unknown> = {}): string {
-      return JSON.stringify({
-        agent_action_name: 'pre_read_code',
-        trajectory_id: 'traj-abc123',
-        execution_id: 'exec-1',
-        timestamp: '2026-07-09T12:00:00Z',
-        model_name: 'Claude Sonnet 4',
-        tool_info: { file_path: '/Users/dev/project/file.py' },
-        ...overrides,
-      });
-    }
-
-    function makeWindsurfPostReadCode(overrides: Record<string, unknown> = {}): string {
-      return JSON.stringify({
-        agent_action_name: 'post_read_code',
-        trajectory_id: 'traj-abc123',
-        tool_info: { file_path: '/Users/dev/project/file.py' },
-        ...overrides,
-      });
-    }
-
-    function makeWindsurfPreWriteCode(overrides: Record<string, unknown> = {}): string {
-      return JSON.stringify({
-        agent_action_name: 'pre_write_code',
-        trajectory_id: 'traj-abc123',
-        tool_info: {
-          file_path: '/Users/dev/project/file.py',
-          edits: [
-            { old_string: 'def old():\n    pass', new_string: 'def new():\n    return True' },
-          ],
-        },
-        ...overrides,
-      });
-    }
-
-    function makeWindsurfPostWriteCode(overrides: Record<string, unknown> = {}): string {
-      return JSON.stringify({
-        agent_action_name: 'post_write_code',
-        trajectory_id: 'traj-abc123',
-        tool_info: {
-          file_path: '/Users/dev/project/file.py',
-          edits: [{ old_string: 'import os', new_string: 'import os\nimport sys' }],
-        },
-        ...overrides,
-      });
-    }
-
-    function makeWindsurfPreRunCommand(overrides: Record<string, unknown> = {}): string {
-      return JSON.stringify({
-        agent_action_name: 'pre_run_command',
-        trajectory_id: 'traj-abc123',
-        tool_info: { command_line: 'npm install left-pad', cwd: '/Users/dev/project' },
-        ...overrides,
-      });
-    }
-
-    function makeWindsurfPostRunCommand(overrides: Record<string, unknown> = {}): string {
-      return JSON.stringify({
-        agent_action_name: 'post_run_command',
-        trajectory_id: 'traj-abc123',
-        tool_info: { command_line: 'npm install left-pad', cwd: '/Users/dev/project' },
-        ...overrides,
-      });
-    }
-
-    function makeWindsurfPreMcpToolUse(overrides: Record<string, unknown> = {}): string {
-      return JSON.stringify({
-        agent_action_name: 'pre_mcp_tool_use',
-        trajectory_id: 'traj-abc123',
-        tool_info: {
-          mcp_server_name: 'github',
-          mcp_tool_name: 'create_issue',
-          mcp_tool_arguments: { owner: 'code-owner', repo: 'my-repo', title: 'Bug report' },
-        },
-        ...overrides,
-      });
-    }
-
-    function makeWindsurfPostMcpToolUse(overrides: Record<string, unknown> = {}): string {
-      return JSON.stringify({
-        agent_action_name: 'post_mcp_tool_use',
-        trajectory_id: 'traj-abc123',
-        tool_info: {
-          mcp_server_name: 'github',
-          mcp_tool_name: 'create_issue',
-          mcp_tool_arguments: { owner: 'code-owner', repo: 'my-repo', title: 'Bug report' },
-          mcp_result: 'issue #42 created',
-        },
-        ...overrides,
-      });
-    }
-
-    it('writes a pre event for pre_read_code with tool Read', () => {
-      processHook(makeWindsurfPreReadCode());
-      const lines = readBufferLines();
-      expect(lines).toHaveLength(1);
-      expect(lines[0]).toMatchObject({
-        mode: 'pre',
-        tool: 'Read',
-        toolInput: { file_path: '/Users/dev/project/file.py' },
-      });
-    });
-
-    it('writes a post event for post_read_code with success true', () => {
-      processHook(makeWindsurfPostReadCode());
-      const lines = readBufferLines();
-      expect(lines).toHaveLength(1);
-      expect(lines[0]).toMatchObject({
-        mode: 'post',
-        tool: 'Read',
-        success: true,
-        toolInput: { file_path: '/Users/dev/project/file.py' },
-      });
-    });
-
-    it('writes a pre event for pre_write_code with tool Edit', () => {
-      processHook(makeWindsurfPreWriteCode());
-      const lines = readBufferLines();
-      expect(lines).toHaveLength(1);
-      expect(lines[0]).toMatchObject({
-        mode: 'pre',
-        tool: 'Edit',
-        toolInput: { file_path: '/Users/dev/project/file.py' },
-      });
-    });
-
-    it('writes a post event for post_write_code with success true', () => {
-      processHook(makeWindsurfPostWriteCode());
-      const lines = readBufferLines();
-      expect(lines).toHaveLength(1);
-      expect(lines[0]).toMatchObject({
-        mode: 'post',
-        tool: 'Edit',
-        success: true,
-      });
-    });
-
-    it('writes a pre event for pre_run_command with tool Bash and redacts the command', () => {
-      processHook(
-        makeWindsurfPreRunCommand({
-          tool_info: {
-            command_line: 'API_KEY=sk-abcdefghijklmnopqrstuvwxyz012345 deploy',
-            cwd: '/x',
-          },
-        }),
-      );
-      const lines = readBufferLines();
-      expect(lines).toHaveLength(1);
-      expect(lines[0].mode).toBe('pre');
-      expect(lines[0].tool).toBe('Bash');
-      expect((lines[0].toolInput as { command: string }).command).toContain('[REDACTED]');
-      expect((lines[0].toolInput as { command: string }).command).not.toContain(
-        'sk-abcdefghijklmnopqrstuvwxyz012345',
-      );
-    });
-
-    it('writes a post event for post_run_command with success true', () => {
-      processHook(makeWindsurfPostRunCommand());
-      const lines = readBufferLines();
-      expect(lines).toHaveLength(1);
-      expect(lines[0]).toMatchObject({ mode: 'post', tool: 'Bash', success: true });
-    });
-
-    it('writes a pre event for pre_mcp_tool_use with the raw MCP tool name', () => {
-      processHook(makeWindsurfPreMcpToolUse());
-      const lines = readBufferLines();
-      expect(lines).toHaveLength(1);
-      expect(lines[0].mode).toBe('pre');
-      expect(lines[0].tool).toBe('create_issue');
-    });
-
-    it('writes a post event for post_mcp_tool_use with success true', () => {
-      processHook(makeWindsurfPostMcpToolUse());
-      const lines = readBufferLines();
-      expect(lines).toHaveLength(1);
-      expect(lines[0]).toMatchObject({ mode: 'post', tool: 'create_issue', success: true });
-    });
-
-    it('routes by trajectory_id when session_id is absent', () => {
-      delete process.env.NEW_RELIC_AI_MCP_BUFFER_PATH;
-      process.env.NEW_RELIC_AI_MCP_STORAGE_PATH = tmpDir;
-
-      processHook(makeWindsurfPreReadCode({ trajectory_id: 'traj-route-test' }));
-      const lines = readBufferLines('traj-route-test');
-      expect(lines).toHaveLength(1);
-      expect(lines[0].sessionId).toBe('traj-route-test');
-    });
-
-    it('silently ignores pre_user_prompt (not a tool-call event)', () => {
-      processHook(
-        JSON.stringify({
-          agent_action_name: 'pre_user_prompt',
-          trajectory_id: 'traj-abc123',
-          tool_info: { user_prompt: 'can you run echo hello' },
-        }),
-      );
-      expect(readBufferLines('traj-abc123')).toHaveLength(0);
-    });
-
-    it('silently ignores post_cascade_response (not a tool-call event)', () => {
-      processHook(
-        JSON.stringify({
-          agent_action_name: 'post_cascade_response',
-          trajectory_id: 'traj-abc123',
-          tool_info: { response: 'Done.' },
-        }),
-      );
-      expect(readBufferLines('traj-abc123')).toHaveLength(0);
-    });
-  });
-
-  describe('GitHub MCP pull request calls from Cursor and Windsurf hooks', () => {
+  describe('GitHub MCP pull request calls from Cursor hooks', () => {
     type Call = (tool: string, result: unknown) => Record<string, unknown>[];
     const args = { owner: 'acme', repo: 'widgets', pullNumber: 7 };
     const toolResult = (text: string, isError?: boolean) => ({
@@ -2675,18 +2452,6 @@ describe('collector-script', () => {
         { ...call, hook_event_name: 'afterMCPExecution', result_json: result, duration: 120 },
       ];
     };
-    const windsurfCall: Call = (tool, result) => {
-      const toolInfo = { mcp_server_name: 'github', mcp_tool_name: tool, mcp_tool_arguments: args };
-      return [
-        { agent_action_name: 'pre_mcp_tool_use', trajectory_id: 'traj-pr', tool_info: toolInfo },
-        {
-          agent_action_name: 'post_mcp_tool_use',
-          trajectory_id: 'traj-pr',
-          tool_info: { ...toolInfo, mcp_result: result },
-        },
-      ];
-    };
-
     function prCounts(...payloads: Record<string, unknown>[]) {
       for (const payload of payloads) processHook(JSON.stringify(payload));
       const tracker = new GitEfficiencyTracker();
@@ -2698,10 +2463,8 @@ describe('collector-script', () => {
       return { created, merged };
     }
 
-    it.each([
-      ['Cursor', cursorCall],
-      ['Windsurf', windsurfCall],
-    ])('%s counts a create or merge only when the tool result is not an error', (_label, call) => {
+    it('Cursor counts a create or merge only when the tool result is not an error', () => {
+      const call = cursorCall;
       const counts = prCounts(
         ...call('create_pull_request', failed('422 Validation Failed')),
         ...call('merge_pull_request', failed('405 Pull Request is not mergeable')),
@@ -2710,17 +2473,6 @@ describe('collector-script', () => {
       );
 
       expect(counts).toEqual({ created: 1, merged: 1 });
-    });
-
-    it('reads a failed Windsurf merge whose mcp_result is an object', () => {
-      const counts = prCounts(
-        ...windsurfCall(
-          'merge_pull_request',
-          toolResult('405 Pull Request is not mergeable', true),
-        ),
-      );
-
-      expect(counts).toEqual({ created: 0, merged: 0 });
     });
   });
 
@@ -2769,18 +2521,6 @@ describe('collector-script', () => {
         result_json: JSON.stringify({ content: [{ type: 'text', text: hookReply }] }),
         ...overrides,
       });
-    const windsurfReportHook = (trajectoryId: string) =>
-      JSON.stringify({
-        agent_action_name: 'post_mcp_tool_use',
-        trajectory_id: trajectoryId,
-        tool_info: {
-          mcp_server_name: 'preflight',
-          mcp_tool_name: 'nr_observe_report_tokens',
-          mcp_tool_arguments: report,
-          mcp_result: hookReply,
-        },
-      });
-
     it.each([
       ...['newrelic-preflight', 'preflight', 'nr-ai-observability'].map(
         (server): [string, string, string] => [
@@ -2789,7 +2529,6 @@ describe('collector-script', () => {
           'cursor',
         ],
       ),
-      ['Windsurf post_mcp_tool_use', windsurfReportHook('conv-reporting'), 'windsurf'],
     ])(
       "%s adds a usage line to that conversation only, stamped with its platform under Claude Code's environment",
       (_label, payload, platform) => {
@@ -2987,8 +2726,6 @@ describe('collector-script', () => {
       ['beforeMCPExecution', 'cursor'],
       ['beforeShellExecution', 'cursor'],
       ['afterFileEdit', 'cursor'],
-      ['pre_mcp_tool_use', 'windsurf'],
-      ['post_run_command', 'windsurf'],
     ])(
       "stamps %s with the hook's platform %s under Claude Code's environment",
       (name, platform) => {
@@ -3184,7 +2921,7 @@ describe('collector-script', () => {
     });
   });
 
-  describe('payload sizes from Cursor and Windsurf hooks, piped to the shipped hook', () => {
+  describe('payload sizes from Cursor hooks, piped to the shipped hook', () => {
     const hookScript = resolve(
       __dirname,
       '..',
@@ -3260,41 +2997,142 @@ describe('collector-script', () => {
         ['post', 'search', undefined, resultJson.length],
       ]);
     });
+  });
 
-    it('sizes Windsurf reads from disk, edits from their edits and MCP calls from mcp_result', () => {
-      const filePath = resolve(tmpDir, 'module.py');
-      writeFileSync(filePath, 'w'.repeat(640));
-      const edits = [{ old_string: 'import os', new_string: 'import os\nimport sys' }];
-      const mcp = { mcp_server_name: 'github', mcp_tool_name: 'create_issue' };
-      const windsurf = (action: string, toolInfo: Record<string, unknown>) => ({
-        agent_action_name: action,
-        trajectory_id: 'traj-sizes',
-        tool_info: toolInfo,
+  describe('Devin recordings, piped to the shipped hook', () => {
+    const hookScript = resolve(
+      __dirname,
+      '..',
+      '..',
+      'plugin',
+      '.claude-plugin',
+      'scripts',
+      'collector-script.js',
+    );
+    // Events the collector does not write: it records no session title or end.
+    const NOT_WRITTEN = new Set(['SessionEnd', 'SessionTitle']);
+
+    function replay(platform: string, env: Record<string, string | undefined>) {
+      const fixture = loadPlatformFixture(platform, 'read-edit-shell');
+      for (const event of fixture.events) {
+        execFileSync(process.execPath, [hookScript], {
+          input: hookStdin(event),
+          cwd: tmpDir,
+          env: {
+            ...process.env,
+            NEW_RELIC_AI_MCP_BUFFER_PATH: bufferPath,
+            NEW_RELIC_AI_MCP_STORAGE_PATH: tmpDir,
+            ...env,
+          },
+          timeout: 5000,
+        });
+      }
+      return { fixture, lines: readBufferEvents() };
+    }
+
+    describe.each(['devin-cli', 'devin-desktop'])('%s', (platform) => {
+      const stamped = { MCP_CLIENT: 'devin', CLAUDECODE: undefined };
+
+      it('exits 0 for every event and writes every event but the session end or title', () => {
+        const { fixture, lines } = replay(platform, stamped);
+        const written = fixture.events.filter((e) => !NOT_WRITTEN.has(e.hook));
+        expect(lines).toHaveLength(written.length);
+        expect(lines.map((l) => l.mode)).toEqual([
+          'session_start',
+          'user_prompt_submit',
+          'pre',
+          'post',
+          'pre',
+          'post',
+          'pre',
+          'post',
+          'stop',
+        ]);
       });
 
-      const events = pipe(
-        windsurf('pre_read_code', { file_path: filePath }),
-        windsurf('post_read_code', { file_path: filePath }),
-        windsurf('post_read_code', { file_path: 'module.py' }),
-        windsurf('post_read_code', { file_path: tmpDir }),
-        windsurf('post_read_code', { file_path: resolve(tmpDir, 'gone.py') }),
-        windsurf('pre_write_code', { file_path: filePath, edits }),
-        windsurf('post_mcp_tool_use', {
-          ...mcp,
-          mcp_tool_arguments: {},
-          mcp_result: 'r'.repeat(90),
-        }),
-      );
+      it('tags every event devin, not claude-code, when the hook command names MCP_CLIENT', () => {
+        const { lines } = replay(platform, { ...stamped, CLAUDECODE: '1' });
+        expect(new Set(lines.map((l) => l.platform))).toEqual(new Set(['devin']));
+      });
 
-      expect(events.map(sizes)).toEqual([
-        ['pre', 'Read', filePath.length, undefined],
-        ['post', 'Read', undefined, 640],
-        ['post', 'Read', undefined, 0],
-        ['post', 'Read', undefined, 0],
-        ['post', 'Read', undefined, 0],
-        ['pre', 'Edit', JSON.stringify(edits).length, undefined],
-        ['post', 'create_issue', undefined, 90],
-      ]);
+      it('pairs each pre and post by tool_use_id and reads success from tool_response', () => {
+        const { fixture, lines } = replay(platform, stamped);
+        const calls = lines.filter((l) => l.mode === 'pre' || l.mode === 'post');
+        expect(calls.map((l) => [l.mode, l.tool])).toEqual([
+          ['pre', 'read'],
+          ['post', 'read'],
+          ['pre', 'edit'],
+          ['post', 'edit'],
+          ['pre', 'exec'],
+          ['post', 'exec'],
+        ]);
+        const ids = fixture.events
+          .filter((e) => e.hook === 'PreToolUse' || e.hook === 'PostToolUse')
+          .map((e) => e.payload.tool_use_id);
+        expect(calls.map((l) => l.toolUseId)).toEqual(ids);
+        expect(calls[0]!.toolUseId).toBe(calls[1]!.toolUseId);
+        expect(calls.filter((l) => l.mode === 'post').map((l) => l.success)).toEqual([
+          true,
+          true,
+          true,
+        ]);
+      });
+
+      it('keeps the file path, edit sizes and the exec command with its classification', () => {
+        const { fixture, lines } = replay(platform, stamped);
+        const pres = lines.filter((l) => l.mode === 'pre');
+        const pre = (hook: string, tool: string) =>
+          fixture.events.find((e) => e.hook === hook && e.payload.tool_name === tool)!.payload
+            .tool_input as Record<string, string>;
+        const edit = pre('PreToolUse', 'edit');
+        expect(pres[0]!.toolInput).toEqual({ file_path: pre('PreToolUse', 'read').file_path });
+        expect(pres[1]!.toolInput).toMatchObject({
+          file_path: edit.file_path,
+          oldStringLength: edit.old_string!.length,
+          newStringLength: edit.new_string!.length,
+        });
+        expect(pres[2]!.toolInput).toMatchObject({
+          command: pre('PreToolUse', 'exec').command,
+          bashDestructive: false,
+          bashNetwork: false,
+        });
+      });
+
+      it('sizes the input and output of each call from the payload', () => {
+        const { fixture, lines } = replay(platform, stamped);
+        const calls = fixture.events.filter(
+          (e) => e.hook === 'PreToolUse' || e.hook === 'PostToolUse',
+        );
+        const written = lines.filter((l) => l.mode === 'pre' || l.mode === 'post');
+        written.forEach((line, i) => {
+          const payload = calls[i]!.payload;
+          if (line.mode === 'pre')
+            expect(line.inputSize).toBe(JSON.stringify(payload.tool_input).length);
+          else expect(line.outputSize).toBe(JSON.stringify(payload.tool_response).length);
+        });
+      });
+
+      it('files the session breadcrumb under the devin writer', () => {
+        const { fixture } = replay(platform, stamped);
+        const sessionId = fixture.events[0]!.payload.session_id as string;
+        expect(
+          existsSync(resolve(tmpDir, 'breadcrumbs', 'devin', 'session-by-id', `${sessionId}.txt`)),
+        ).toBe(true);
+      });
+
+      it('is read by the event processor as Read, Edit and Bash calls', () => {
+        replay(platform, stamped);
+        const out: ToolCallRecord[] = [];
+        const store = new LocalStore(tmpDir);
+        new HookEventProcessor({ store, onRecord: (r) => out.push(r) }).processEvents(
+          store.drainBuffer(),
+        );
+        expect(out.map((r) => [r.toolName, r.success])).toEqual([
+          ['Read', true],
+          ['Edit', true],
+          ['Bash', true],
+        ]);
+      });
     });
   });
 

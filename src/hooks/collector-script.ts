@@ -13,8 +13,8 @@
  *   - Config via env vars only (no file reads for config)
  */
 
-import { readFileSync, writeFileSync, mkdirSync, existsSync, statSync, utimesSync } from 'node:fs';
-import { resolve, dirname, isAbsolute } from 'node:path';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, utimesSync } from 'node:fs';
+import { resolve, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { cutAtWord, redactSecrets, SECRET_KEY } from '../redaction-patterns.js';
@@ -124,14 +124,6 @@ const HOOK_EVENT_PLATFORM: Readonly<Record<string, string>> = {
   aftermcpexecution: 'cursor',
   beforereadfile: 'cursor',
   afterfileedit: 'cursor',
-  pre_read_code: 'windsurf',
-  post_read_code: 'windsurf',
-  pre_write_code: 'windsurf',
-  post_write_code: 'windsurf',
-  pre_run_command: 'windsurf',
-  post_run_command: 'windsurf',
-  pre_mcp_tool_use: 'windsurf',
-  post_mcp_tool_use: 'windsurf',
 };
 
 /**
@@ -191,21 +183,6 @@ function sizeOf(value: unknown): number {
   if (typeof value === 'string') return value.length;
   try {
     return JSON.stringify(value).length;
-  } catch {
-    return 0;
-  }
-}
-
-/**
- * The size on disk of a file that a hook names without sending its content.
- * One stat, never a read; a relative, missing, unreadable or non-regular path
- * counts as 0.
- */
-function fileSizeOf(path: unknown): number {
-  if (typeof path !== 'string' || !isAbsolute(path)) return 0;
-  try {
-    const stats = statSync(path, { throwIfNoEntry: false });
-    return stats?.isFile() ? stats.size : 0;
   } catch {
     return 0;
   }
@@ -634,24 +611,13 @@ interface HookInput {
   // result, per https://cursor.com/docs/agent/hooks.
   output?: string;
   result_json?: string;
-  // Windsurf (https://docs.windsurf.com/de/windsurf/cascade/hooks) sends a
-  // completely different envelope from every other platform: the event name
-  // itself is `agent_action_name`, not `hook_event_name`, and all
-  // event-specific data lives nested under `tool_info` rather than flat
-  // fields. `trajectory_id` is Windsurf's closest analog to session_id
-  // ("Unique identifier for the overall Cascade conversation" per the docs
-  // above) — Windsurf never sends session_id, the same situation as Cursor's
-  // conversation_id.
-  agent_action_name?: string;
-  trajectory_id?: string;
-  tool_info?: Record<string, unknown>;
   // Antigravity (https://antigravity.google/docs/hooks, identical on
   // /docs/ide/hooks) sends no field naming which event fired at all — per
   // its Input/Output Contract both PreToolUse and PostToolUse payloads carry
   // `toolCall`/`stepIdx`; PostToolUse adds only an optional `error`
   // ("Empty if successful"). `conversationId` is Antigravity's closest
   // analog to session_id (never sends session_id, same situation as
-  // Cursor's conversation_id and Windsurf's trajectory_id).
+  // Cursor's conversation_id).
   toolCall?: { name?: string; args?: Record<string, unknown> };
   stepIdx?: number;
   conversationId?: string;
@@ -837,6 +803,7 @@ function extractInputMeta(toolName: string, input: unknown): Record<string, unkn
     case 'PowerShell':
     case 'execute_bash':
     case 'shell':
+    case 'exec': // Devin (recorded in test/fixtures/platforms/devin-cli and devin-desktop)
       if (typeof obj.command === 'string') Object.assign(meta, bashCommandInput(obj.command));
       if (typeof obj.description === 'string') meta.description = redact(obj.description);
       if (typeof obj.timeout === 'number') meta.timeout = obj.timeout;
@@ -1111,16 +1078,6 @@ function extractOutputMeta(
   return undefined;
 }
 
-/**
- * Windsurf nests all event-specific data under `tool_info` instead of flat
- * top-level fields (https://docs.windsurf.com/de/windsurf/cascade/hooks).
- * Returns an empty object when tool_info is missing or malformed so callers
- * can destructure without null checks.
- */
-function getWindsurfToolInfo(data: HookInput): Record<string, unknown> {
-  return data.tool_info !== null && typeof data.tool_info === 'object' ? data.tool_info : {};
-}
-
 let stderrSinkInstalled = false;
 
 /**
@@ -1133,7 +1090,7 @@ let stderrSinkInstalled = false;
  * stamp is `copilot`.
  */
 function normalizeCopilotCliPayload(data: HookInput, isCopilotEngine: boolean): HookInput {
-  if (data.hook_event_name !== undefined || data.agent_action_name !== undefined) return data;
+  if (data.hook_event_name !== undefined) return data;
   const raw = data as Record<string, unknown>;
   const hasTool = typeof raw.toolName === 'string';
   if (!hasTool && !(isCopilotEngine && typeof raw.sessionId === 'string')) return data;
@@ -1182,14 +1139,10 @@ function processHook(raw: string, cliEvent?: string): void {
   // Cursor (https://cursor.com/docs/agent/hooks) sends session_id only on
   // sessionStart and sessionEnd, equal to conversation_id, its closest analog
   // (one per chat, like a Claude Code session).
-  // Windsurf (https://docs.windsurf.com/de/windsurf/cascade/hooks) never sends
-  // session_id either — trajectory_id is its closest analog, the same role
-  // conversation_id plays for Cursor.
   // Antigravity (https://antigravity.google/docs/hooks) never sends
   // session_id either — conversationId (camelCase, Antigravity's own field
-  // name) is its closest analog, same role trajectory_id plays for Windsurf.
-  const sessionId =
-    data.session_id ?? data.conversation_id ?? data.trajectory_id ?? data.conversationId;
+  // name) is its closest analog, same role conversation_id plays for Cursor.
+  const sessionId = data.session_id ?? data.conversation_id ?? data.conversationId;
 
   // Drop a PPID breadcrumb at the very top so the MCP server can resolve its
   // engine's session_id without an env-var or initialize-payload extension.
@@ -1225,11 +1178,7 @@ function processHook(raw: string, cliEvent?: string): void {
   // Normalize case so both are recognized without hard-coding per-platform
   // spellings here (this file intentionally has no platform-adapter import —
   // see the file's own "no heavy imports" design constraint).
-  // Windsurf sends the event name as agent_action_name, not hook_event_name
-  // (https://docs.windsurf.com/de/windsurf/cascade/hooks) — already lowercase
-  // with underscores (e.g. "pre_read_code"), but .toLowerCase() is harmless
-  // and keeps this line uniform with every other platform's derivation.
-  const eventName = (data.hook_event_name ?? data.agent_action_name)?.toLowerCase();
+  const eventName = data.hook_event_name?.toLowerCase();
   const toolName = data.tool_name ?? 'unknown';
   const timestamp = Date.now();
   const recordContent = getRecordContent();
@@ -1260,7 +1209,6 @@ function processHook(raw: string, cliEvent?: string): void {
   // same precedent as isGeminiCli above.
   const isAntigravityShape =
     data.hook_event_name === undefined &&
-    data.agent_action_name === undefined &&
     (data.toolCall !== undefined || typeof data.stepIdx === 'number');
   const agyCliEvent = hookEventFromArg(cliEvent);
   const isAntigravityPost =
@@ -1576,108 +1524,6 @@ function processHook(raw: string, cliEvent?: string): void {
       success: true,
       inputSize: sizeOf(data.edits),
       ...(data.file_path !== undefined && { toolInput: { file_path: data.file_path } }),
-    };
-  } else if (eventName === 'pre_read_code') {
-    // Confirmed payload: https://docs.windsurf.com/de/windsurf/cascade/hooks#pre_read_code
-    const filePath = getWindsurfToolInfo(data).file_path;
-    event = {
-      mode: 'pre' as const,
-      tool: 'Read',
-      timestamp,
-      inputSize: sizeOf(filePath),
-      inputHash: hashInput(filePath),
-      ...(typeof filePath === 'string' && { toolInput: { file_path: filePath } }),
-    };
-  } else if (eventName === 'post_read_code') {
-    // No source documents a failure signal for this event — success: true
-    // unconditionally, same convention as Cursor's afterShellExecution.
-    // tool_info names the file but carries none of its content, so the read's
-    // output is sized from disk.
-    const filePath = getWindsurfToolInfo(data).file_path;
-    event = {
-      mode: 'post' as const,
-      tool: 'Read',
-      timestamp,
-      success: true,
-      outputSize: fileSizeOf(filePath),
-      ...(typeof filePath === 'string' && { toolInput: { file_path: filePath } }),
-    };
-  } else if (eventName === 'pre_write_code') {
-    // Maps to 'Edit' not 'Write' — tool_info carries an edits[] array of
-    // {old_string, new_string}, the same shape as Claude Code's Edit tool,
-    // not a full-file Write. Mirrors Cursor's afterFileEdit -> 'Edit'.
-    const toolInfo = getWindsurfToolInfo(data);
-    const filePath = toolInfo.file_path;
-    event = {
-      mode: 'pre' as const,
-      tool: 'Edit',
-      timestamp,
-      inputSize: sizeOf(toolInfo.edits),
-      inputHash: hashInput(filePath),
-      ...(typeof filePath === 'string' && { toolInput: { file_path: filePath } }),
-    };
-  } else if (eventName === 'post_write_code') {
-    const filePath = getWindsurfToolInfo(data).file_path;
-    event = {
-      mode: 'post' as const,
-      tool: 'Edit',
-      timestamp,
-      success: true,
-      ...(typeof filePath === 'string' && { toolInput: { file_path: filePath } }),
-    };
-  } else if (eventName === 'pre_run_command') {
-    // Confirmed payload: https://docs.windsurf.com/de/windsurf/cascade/hooks#pre_run_command
-    const commandLineRaw = getWindsurfToolInfo(data).command_line;
-    const commandLine = typeof commandLineRaw === 'string' ? commandLineRaw : '';
-    event = {
-      mode: 'pre' as const,
-      tool: 'Bash',
-      timestamp,
-      inputSize: sizeOf(commandLine),
-      inputHash: hashInput(commandLine),
-      toolInput: bashCommandInput(commandLine),
-    };
-  } else if (eventName === 'post_run_command') {
-    // No source documents an exit-code/output field for this event —
-    // success: true unconditionally, same gap as Cursor's afterShellExecution.
-    event = {
-      mode: 'post' as const,
-      tool: 'Bash',
-      timestamp,
-      success: true,
-    };
-  } else if (eventName === 'pre_mcp_tool_use') {
-    // mcp_tool_name is an arbitrary third-party MCP tool name, passed through
-    // as-is (identity) — same treatment as Cursor's beforeMCPExecution and
-    // src/platforms/generic-mcp-adapter.ts.
-    const toolInfo = getWindsurfToolInfo(data);
-    const mcpTool = typeof toolInfo.mcp_tool_name === 'string' ? toolInfo.mcp_tool_name : 'unknown';
-    event = {
-      mode: 'pre' as const,
-      tool: mcpTool,
-      timestamp,
-      inputSize: sizeOf(toolInfo.mcp_tool_arguments),
-      inputHash: hashInput(toolInfo.mcp_tool_arguments),
-    };
-  } else if (eventName === 'post_mcp_tool_use') {
-    const toolInfo = getWindsurfToolInfo(data);
-    const mcpTool = typeof toolInfo.mcp_tool_name === 'string' ? toolInfo.mcp_tool_name : 'unknown';
-    // Windsurf's docs leave mcp_result's shape open
-    // (https://docs.windsurf.com/de/windsurf/cascade/hooks), so only an MCP
-    // tool result with isError reads as a failure.
-    event = {
-      mode: 'post' as const,
-      tool: mcpTool,
-      timestamp,
-      success: !isMcpErrorResult(toolInfo.mcp_result),
-      outputSize: sizeOf(toolInfo.mcp_result),
-    };
-    // tool_info.mcp_server_name names the server (https://docs.windsurf.com/de/windsurf/cascade/hooks).
-    selfReportCall = {
-      tool: mcpTool,
-      server: toolInfo.mcp_server_name,
-      args: toolInfo.mcp_tool_arguments,
-      result: toolInfo.mcp_result,
     };
   } else if (isAntigravityPre) {
     // Antigravity PreToolUse — see isAntigravityPre above for how it is told

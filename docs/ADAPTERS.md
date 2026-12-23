@@ -145,13 +145,15 @@ Each `MCP_CLIENT === '<name>'` or `NEW_RELIC_AI_PLATFORM === '<name>'` check bel
 
 **Detection (`isSupported()`):** `MCP_CLIENT === 'devin'`. The hook command carries the same stamp (Setup, step 3), which is what tags its events `devin`. Whether the Devin hook process sets any of the `CLAUDE_CODE_ENV_SIGNALS` was not checked (the recorder logged only `DEVIN`, `WINDSURF`, `MCP_CLIENT` and similar names), and Devin launched from a Claude Code shell inherits them, so an unstamped command can be tagged `claude-code`.
 
+**Legacy events.** The collector no longer reads the Cascade hook events (`pre_read_code`, `post_run_command`, `post_mcp_tool_use` and the rest), and a hook payload that sends `agent_action_name` or `trajectory_id` is no longer routed.
+
 **Tool names:** the adapter maps Devin's documented names (`read`, `write`, `edit`, `apply_patch`, `grep`, `glob`, `exec`, `webfetch`, `run_subagent`) to Preflight's. Only `read`, `edit` and `exec` are recorded; the rest come from the vendor page and have not been seen in a payload. The other documented names (`notebook_read`, `notebook_edit`, `get_output`, `write_to_process`, `kill_shell`, `ask_user_question`, `todo_write`, `exit_plan_mode`, `skill`, `read_subagent`) stay unmapped on purpose, and MCP tools arrive as `mcp__<server>__<tool>`.
 
 **Self-reported tokens:** none. Devin's hooks carry no token counts, and the adapter declares no `tokenReportHook`. The legacy `post_mcp_tool_use` event never arrives, and Devin's counterpart, `PostToolUse` for an `mcp__<server>__<tool>` call, is documented but has not been recorded. An agent can still call `nr_observe_report_tokens`, which records in process as on Claude Code and replaces the estimate.
 
 **Cost:** each conversation is estimated from the sizes of its tool calls' input and output until a token report arrives, as for Cursor.
 
-**Known gaps:** failed calls, denied calls (`PermissionRequest`), MCP calls, subagents and a read of a missing file are documented but not recorded, so how they appear is unverified. `exec` is not yet captured with its command metadata (the destructive-command and network classification the `Bash` tool gets). A user who also has Claude Code hooks installed may see them run again under Devin while `read_config_from.claude` is on; this was not tried. Only the project file `.devin/hooks.v1.json` was exercised, not the user-level file or the Linux and Windows system directories.
+**Known gaps:** failed calls, denied calls (`PermissionRequest`), MCP calls, subagents and a read of a missing file are documented but not recorded, so how they appear is unverified. The collector reads `exec` like a `Bash` call: it keeps the command and its destructive and network classification. A non-zero exit shows only as `Exit code: N` in the output text, which the collector does not read, so a failed shell command is not yet recognised as a failure. A user who also has Claude Code hooks installed may see them run again under Devin while `read_config_from.claude` is on; this was not tried. Only the project file `.devin/hooks.v1.json` was exercised, not the user-level file or the Linux and Windows system directories.
 
 **Setup:**
 
