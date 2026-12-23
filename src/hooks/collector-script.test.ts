@@ -3123,11 +3123,34 @@ describe('collector-script', () => {
           });
         });
 
+        // In process, not through a pipe: the point is the pattern's speed, and a
+        // payload this large reaches a piped hook in pieces on some hosts.
         it('reads an exec result of a hundred thousand blank lines without stalling', () => {
-          const start = Date.now();
-          const line = post('exec', `x${'\n'.repeat(100_000)}done\n\n\nExit code: 1`);
-          expect(line.success).toBe(false);
-          expect(Date.now() - start).toBeLessThan(3000);
+          const previous = process.env.MCP_CLIENT;
+          process.env.MCP_CLIENT = 'devin';
+          try {
+            const start = Date.now();
+            processHook(
+              JSON.stringify({
+                hook_event_name: 'PostToolUse',
+                session_id: 'sess-devin-blank',
+                tool_name: 'exec',
+                tool_input: { command: 'echo hi' },
+                tool_use_id: 'call-blank',
+                tool_response: {
+                  success: true,
+                  output: `x${'\n'.repeat(100_000)}done\n\n\nExit code: 1`,
+                  error: null,
+                },
+              }),
+            );
+            const line = readBufferEvents().find((l) => l.mode === 'post')!;
+            expect(line.success).toBe(false);
+            expect(Date.now() - start).toBeLessThan(3000);
+          } finally {
+            if (previous === undefined) delete process.env.MCP_CLIENT;
+            else process.env.MCP_CLIENT = previous;
+          }
         });
 
         it('reads the code only from an exec call', () => {
