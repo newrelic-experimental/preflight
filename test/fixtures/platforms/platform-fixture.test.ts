@@ -14,6 +14,7 @@ import {
   CALL_PLACEHOLDER_PATTERN,
   fixtureTimestamp,
   fixtureTimestampIso,
+  HOOK_ENV_NAME_PATTERN,
   SESSION_PLACEHOLDER_PATTERN,
 } from './sanitize-capture.js';
 
@@ -96,7 +97,7 @@ describe.each(listPlatformFixtures())('corpus fixture %s/%s', (platform, scenari
 
   it('records only env names a platform detector could key on', () => {
     for (const name of fixture.hookEnvNames) {
-      expect(name).toMatch(/^(KIRO|COPILOT|MCP_CLIENT|NEW_RELIC_AI)/);
+      expect(name).toMatch(HOOK_ENV_NAME_PATTERN);
     }
   });
 });

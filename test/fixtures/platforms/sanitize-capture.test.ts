@@ -38,6 +38,30 @@ describe('sanitizeCaptures', () => {
     });
   });
 
+  it('replaces a project directory the payload does not name', () => {
+    const { events } = sanitizeCaptures(
+      [
+        makeCapture({
+          hook_event_name: 'PreToolUse',
+          tool_name: 'read',
+          tool_input: { file_path: '/private/tmp/work/notes.txt' },
+        }),
+      ],
+      { platform: 'devin-cli', homeDir: HOME, projectDir: '/tmp/work' },
+    );
+    expect(events[0]!.payload.tool_input).toEqual({
+      file_path: `${FIXTURE_PROJECT_DIR}/notes.txt`,
+    });
+  });
+
+  it('keeps the DEVIN env names a hook process saw and drops the rest', () => {
+    const { hookEnvNames } = sanitizeCaptures(
+      [makeCapture({ hook_event_name: 'Stop' }, ['DEVIN_PROJECT_DIR', 'PATH'])],
+      { platform: 'devin-cli', homeDir: HOME },
+    );
+    expect(hookEnvNames).toEqual(['DEVIN_PROJECT_DIR']);
+  });
+
   it('replaces the home directory', () => {
     const { events } = sanitizeCaptures(
       [makeKiroPre({ tool_input: { path: `${HOME}/.config/x` } })],

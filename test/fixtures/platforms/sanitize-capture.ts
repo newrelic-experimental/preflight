@@ -30,6 +30,8 @@ export interface RawCapture {
 export interface SanitizeOptions {
   readonly platform: string;
   readonly homeDir: string;
+  /** The directory the capture ran in, for a platform whose payloads carry no `cwd`. */
+  readonly projectDir?: string;
 }
 
 export interface SanitizedCapture {
@@ -61,7 +63,7 @@ export const CALL_PLACEHOLDER_PATTERN = /^(?:[a-z]+_)?fixture-call-\d{4}$/;
 const SESSION_ID_KEYS = ['session_id', 'sessionId', 'agent_id', 'parent_agent_id'] as const;
 const CALL_ID_KEYS = ['tool_use_id', 'toolCallId'] as const;
 /** Only env names a platform detector could key on survive; the capturing shell's own variables do not. */
-const HOOK_ENV_NAME_PATTERN = /^(KIRO|COPILOT|MCP_CLIENT|NEW_RELIC_AI)/;
+export const HOOK_ENV_NAME_PATTERN = /^(KIRO|COPILOT|DEVIN|MCP_CLIENT|NEW_RELIC_AI)/;
 
 type Payload = Record<string, unknown>;
 
@@ -111,11 +113,14 @@ function callPlaceholder(original: string, n: number): string {
 }
 
 /** A root directory and its macOS `/private`-less spelling, longest first so the longer one replaces first. */
-function projectRoots(payloads: readonly Payload[]): string[] {
+function projectRoots(payloads: readonly Payload[], projectDir?: string): string[] {
   const roots = new Set<string>();
-  for (const cwd of collectValues(payloads, ['cwd'])) {
+  const dirs = collectValues(payloads, ['cwd']);
+  if (projectDir !== undefined && projectDir.length > 1) dirs.push(projectDir);
+  for (const cwd of dirs) {
     roots.add(cwd);
     if (cwd.startsWith('/private/')) roots.add(cwd.slice('/private'.length));
+    else if (/^\/(?:tmp|var)\//.test(cwd)) roots.add(`/private${cwd}`);
   }
   return [...roots].sort((a, b) => b.length - a.length);
 }
@@ -163,7 +168,7 @@ export function sanitizeCaptures(
   options: SanitizeOptions,
 ): SanitizedCapture {
   const parsed = captures.map((c) => JSON.parse(c.stdin) as Payload);
-  const roots = projectRoots(parsed);
+  const roots = projectRoots(parsed, options.projectDir);
   const sessionIds = collectValues(parsed, SESSION_ID_KEYS);
   const callIds = collectValues(parsed, CALL_ID_KEYS);
   const idReplacements = new Map<string, string>([
