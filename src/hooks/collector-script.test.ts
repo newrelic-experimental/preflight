@@ -3049,26 +3049,31 @@ describe('collector-script', () => {
         ]);
       });
 
-      it('reads a shell command that exited 1 as a success, because the payload says so', () => {
+      it('reads the exit code from the end of a shell result that says success', () => {
         const { lines } = replay('devin-cli', stamped, 'failed-shell-missing-read');
         const post = lines.find((l) => l.mode === 'post' && l.tool === 'exec')!;
-        expect(post.success).toBe(true);
-        expect(post.exitCode).toBeUndefined();
+        expect(post.success).toBe(false);
+        expect(post.toolOutput).toMatchObject({ exitCode: 1 });
       });
 
-      // Known gaps, pinned so a fix shows up as a deliberate test change: the
-      // read of a missing file never completes, so it is not recorded, and the
-      // failed shell call is recorded as a success.
-      it('does not record the unpaired read, and records the failed shell call as a success', () => {
+      it('keeps a successful shell result a success and records its exit code 0', () => {
+        const { lines } = replay('devin-cli', stamped, 'read-edit-shell');
+        const post = lines.find((l) => l.mode === 'post' && l.tool === 'exec')!;
+        expect(post.success).toBe(true);
+        expect(post.toolOutput).toMatchObject({ exitCode: 0 });
+      });
+
+      it('records the failed shell call as a failure and the unpaired read as a timeout', () => {
         replay('devin-cli', stamped, 'failed-shell-missing-read');
         const out: ToolCallRecord[] = [];
         const store = new LocalStore(tmpDir);
-        new HookEventProcessor({ store, onRecord: (r) => out.push(r) }).processEvents(
-          store.drainBuffer(),
-        );
-        expect(out.map((r) => [r.toolName, r.success])).toEqual([
-          ['Bash', true],
-          ['Read', true],
+        const processor = new HookEventProcessor({ store, onRecord: (r) => out.push(r) });
+        processor.processEvents(store.drainBuffer());
+        processor.stop();
+        expect(out.map((r) => [r.toolName, r.success, r.errorType])).toEqual([
+          ['Bash', false, undefined],
+          ['Read', true, undefined],
+          ['Read', false, 'timeout'],
         ]);
       });
     });

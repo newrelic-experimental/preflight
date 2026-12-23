@@ -988,6 +988,21 @@ function copilotShellExitCode(toolName: string, response: unknown): number | und
   return match === null ? undefined : Number(match[1]);
 }
 
+// Devin ends every `exec` result's output with its own `Exit code: N` line,
+// after the command's output, and reports `success: true` whatever the code.
+const DEVIN_SHELL_EXIT_RE = /\n\s*Exit code: (\d{1,3})\s*$/;
+
+/** The exit code Devin states at the end of an `exec` result's output, or undefined. */
+function devinShellExitCode(toolName: string, response: unknown): number | undefined {
+  if (toolName !== 'exec') return undefined;
+  if (response === null || typeof response !== 'object' || Array.isArray(response))
+    return undefined;
+  const output = (response as Record<string, unknown>).output;
+  if (typeof output !== 'string') return undefined;
+  const match = DEVIN_SHELL_EXIT_RE.exec(output);
+  return match === null ? undefined : Number(match[1]);
+}
+
 /**
  * Extract only the metadata fields from tool_response that the tool-specific
  * parsers need.
@@ -1298,7 +1313,9 @@ function processHook(raw: string, cliEvent?: string): void {
     // states the exit code only in its text. Claude Code records a non-zero
     // exit as a failure (`PostToolUseFailure`, `Exit code N`), except exit 1
     // from grep, diff, test and the like, so the same rule applies here.
-    const copilotExitCode = copilotShellExitCode(toolName, toolResponse);
+    // Devin does the same, in the last line of the output.
+    const textExitCode =
+      copilotShellExitCode(toolName, toolResponse) ?? devinShellExitCode(toolName, toolResponse);
     // Kiro sends `success: false` for every non-zero exit, grep's exit 1
     // included, so a shell call with an exit code is judged by the same rule.
     const kiroExitCode = kiroShellExitCode(toolName, details);
@@ -1308,9 +1325,9 @@ function processHook(raw: string, cliEvent?: string): void {
       timestamp,
       outputSize: sizeOf(toolResponse),
       success:
-        copilotExitCode !== undefined &&
+        textExitCode !== undefined &&
         isShellFailure(
-          copilotExitCode,
+          textExitCode,
           (data.tool_input as { command?: unknown } | undefined)?.command,
         )
           ? false
@@ -1340,10 +1357,10 @@ function processHook(raw: string, cliEvent?: string): void {
 
     // Store only the metadata fields needed for tool-specific parsing
     const outputMeta = extractOutputMeta(toolName, toolResponse, data.tool_input);
-    if (outputMeta !== undefined || copilotExitCode !== undefined || kiroExitCode !== undefined) {
+    if (outputMeta !== undefined || textExitCode !== undefined || kiroExitCode !== undefined) {
       event.toolOutput = {
         ...outputMeta,
-        ...(copilotExitCode !== undefined && { exitCode: copilotExitCode }),
+        ...(textExitCode !== undefined && { exitCode: textExitCode }),
         ...(kiroExitCode !== undefined && { exitCode: kiroExitCode }),
       };
     }
