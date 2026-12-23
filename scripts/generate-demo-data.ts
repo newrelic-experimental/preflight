@@ -122,7 +122,7 @@ const PERSONAS: readonly Persona[] = [
   },
   {
     developer: 'yuki_tanaka',
-    platform: 'windsurf',
+    platform: 'devin',
     project: 'web-frontend',
     model: 'claude-sonnet-5',
     sessionsPerDay: 1,
