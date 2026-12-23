@@ -63,7 +63,7 @@ export const CALL_PLACEHOLDER_PATTERN = /^(?:[a-z]+_)?fixture-call-\d{4}$/;
 const SESSION_ID_KEYS = ['session_id', 'sessionId', 'agent_id', 'parent_agent_id'] as const;
 const CALL_ID_KEYS = ['tool_use_id', 'toolCallId'] as const;
 /** Only env names a platform detector could key on survive; the capturing shell's own variables do not. */
-export const HOOK_ENV_NAME_PATTERN = /^(KIRO|COPILOT|DEVIN|MCP_CLIENT|NEW_RELIC_AI)/;
+export const HOOK_ENV_NAME_PATTERN = /^(KIRO|COPILOT|DEVIN|WINDSURF|MCP_CLIENT|NEW_RELIC_AI)/;
 
 type Payload = Record<string, unknown>;
 
