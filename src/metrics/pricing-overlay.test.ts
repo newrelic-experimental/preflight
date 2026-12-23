@@ -410,3 +410,26 @@ describe('refreshed pricing', () => {
     expect(resolvePricingDetail('zz-model-1')).toEqual({ kind: 'unpriced' });
   });
 });
+
+describe('dotted Claude versions', () => {
+  beforeEach(() => clearPricingMemo());
+
+  it.each([
+    ['claude-opus-5.5', 'claude-opus-5-5'],
+    ['claude-sonnet-5.5', 'claude-sonnet-5-5'],
+  ])('prices %s as %s', (dotted, hyphenated) => {
+    const resolved = resolvePricingDetail(dotted);
+    expect(resolved.kind).toBe('priced');
+    expect(resolved).toMatchObject({ kind: 'priced', source: 'table' });
+    const usage = makeUsage({ inputTokens: 1000, outputTokens: 1000 });
+    expect(calculateModelCost(dotted, usage)).toEqual(calculateModelCost(hyphenated, usage));
+  });
+
+  it('leaves a dotted version whose hyphenated form is not priced as it was', () => {
+    expect(resolvePricingDetail('claude-opus-9.9').kind).toBe('unpriced');
+  });
+
+  it('leaves a name that is not a dotted Claude version alone', () => {
+    expect(resolvePricingDetail('claude-3.5-sonnet').kind).toBe('unpriced');
+  });
+});

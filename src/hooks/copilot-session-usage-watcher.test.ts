@@ -1,5 +1,6 @@
 import { jest, describe, it, expect, beforeEach, afterEach } from '@jest/globals';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -17,6 +18,8 @@ import {
   usageRecordsOf,
   writeSessionState,
 } from '../../test/fixtures/copilot-session-state/session-state-fixture.js';
+import { makeUsage } from '../__test-utils__/token-usage.js';
+import { calculateModelCost } from '../metrics/pricing-overlay.js';
 import type { LocalStore } from '../storage/local-store.js';
 import { CopilotSessionUsageWatcher } from './copilot-session-usage-watcher.js';
 
@@ -27,12 +30,14 @@ const terminal = loadSessionStateFixture('terminal-single-call');
 
 let copilotHome: string;
 let storagePath: string;
+let logged: jest.SpiedFunction<typeof console.error>;
 
 beforeEach(() => {
   const root = mkdtempSync(join(tmpdir(), 'session-usage-watcher-'));
   copilotHome = join(root, 'copilot');
   storagePath = join(root, 'preflight');
   jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
+  logged = jest.spyOn(console, 'error').mockImplementation(() => undefined);
 });
 
 afterEach(() => {
@@ -283,6 +288,50 @@ describe('CopilotSessionUsageWatcher', () => {
       utimesSync(path, old, old);
       makeWatcher().poll();
       expect(bufferLines(vscode.sessionId)).toHaveLength(0);
+    });
+  });
+  describe('a log it cannot open', () => {
+    it('warns once with the cause, however many polls fail', () => {
+      const path = writeSessionState(vscode, copilotHome);
+      chmodSync(path, 0o000);
+      try {
+        const watcher = makeWatcher();
+        for (let i = 0; i < 3; i += 1) watcher.poll();
+      } finally {
+        chmodSync(path, 0o600);
+      }
+      const warnings = logged.mock.calls
+        .map((c) => String(c[0]))
+        .filter((l) => l.includes('CopilotSessionUsageWatcher error'));
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain('EACCES');
+    });
+  });
+  describe('the cost of what it emits', () => {
+    // 1 AIU is $0.01 at list price, so a call's own nano AIU is the cost Preflight should compute.
+    it.each([
+      ['the VS Code chat', vscode],
+      ['the terminal run', terminal],
+    ])('prices every call of %s at its recorded nano AIU', (_name, fixture) => {
+      writeSessionState(fixture, copilotHome);
+      makeWatcher().poll();
+      const lines = bufferLines(fixture.sessionId);
+      const records = usageRecordsOf(fixture);
+      expect(lines).toHaveLength(records.length);
+      for (const line of lines) {
+        const record = records.find((r) => r.data.usage.accounting.usageId === line.messageId);
+        const cost = calculateModelCost(
+          String(line.model),
+          makeUsage({
+            inputTokens: Number(line.inputTokens),
+            outputTokens: Number(line.outputTokens),
+            cacheReadTokens: Number(line.cacheReadTokens),
+            cacheCreationTokens: Number(line.cacheCreationTokens),
+          }),
+        );
+        expect(cost.totalUsd).toBeGreaterThan(0);
+        expect(cost.totalUsd).toBeCloseTo(record!.data.usage.copilotUsage.totalNanoAiu / 1e11, 6);
+      }
     });
   });
 });

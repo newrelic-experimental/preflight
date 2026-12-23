@@ -96,6 +96,8 @@ export class CopilotSessionUsageWatcher {
     'CopilotSessionUsageWatcher read deferred to the next poll',
   );
 
+  private readonly errorWarning = new ThrottledWarning(logger, 'CopilotSessionUsageWatcher error');
+
   private intervalId: ReturnType<typeof setInterval> | null = null;
   private readonly bytePosBySession = new Map<string, number>();
 
@@ -122,7 +124,7 @@ export class CopilotSessionUsageWatcher {
       try {
         this.poll();
       } catch (err) {
-        this.recordError(err);
+        this.errorWarning.warn(err, 'poll');
       }
     }, this.pollIntervalMs);
     this.intervalId.unref?.();
@@ -149,8 +151,9 @@ export class CopilotSessionUsageWatcher {
     for (const file of files) {
       try {
         this.tailFile(file.path, file.sessionId);
+        this.errorWarning.succeeded(file.path);
       } catch (err) {
-        this.recordError(err);
+        this.errorWarning.warn(err, file.path);
       }
     }
   }
@@ -165,9 +168,10 @@ export class CopilotSessionUsageWatcher {
     try {
       sessionIds = readdirSync(this.sessionStateDir);
     } catch (err) {
-      this.recordError(err);
+      this.errorWarning.warn(err, this.sessionStateDir);
       return [];
     }
+    this.errorWarning.succeeded(this.sessionStateDir);
     const cutoffMs = Date.now() - this.discoveryHours * 3_600_000;
     // Unscoped mode skips sessions a live --stdio process already tails.
     const liveOwnedSessionIds =
@@ -327,11 +331,6 @@ export class CopilotSessionUsageWatcher {
     if (!existsSync(this.storagePath)) {
       mkdirSync(this.storagePath, { recursive: true, mode: 0o700 });
     }
-  }
-
-  private recordError(err: unknown): void {
-    const message = err instanceof Error ? err.message : String(err);
-    logger.warn('CopilotSessionUsageWatcher error', { message: message.slice(0, 200) });
   }
 }
 
