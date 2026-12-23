@@ -958,7 +958,7 @@ describe('LocalSessionAggregator subagent cost', () => {
   it('takes the platform of a token usage that arrives first, and keeps it afterwards', () => {
     const agg = new LocalSessionAggregator();
     agg.recordTokenUsage(REAL_ID, { costUsd: 1, inputTokens: 10, platform: 'cursor' });
-    agg.recordTokenUsage(REAL_ID, { costUsd: 1, inputTokens: 10, platform: 'windsurf' });
+    agg.recordTokenUsage(REAL_ID, { costUsd: 1, inputTokens: 10, platform: 'devin' });
 
     const [summary] = summariesOf(agg);
     expect(summary?.platform).toBe('cursor');

@@ -35,7 +35,7 @@ import {
   type PlatformSessionMetadata,
   type PlatformSupportTier,
 } from './types.js';
-import { WindsurfAdapter } from './windsurf-adapter.js';
+import { DevinAdapter } from './devin-adapter.js';
 import { ZedAdapter } from './zed-adapter.js';
 
 let stderrSpy: ReturnType<typeof jest.spyOn>;
@@ -47,8 +47,6 @@ const ENV_KEYS = [
   'MCP_CLIENT_NAME',
   'CURSOR_SESSION_ID',
   'CURSOR_TRACE_ID',
-  'WINDSURF_SESSION_ID',
-  'WINDSURF_CONTEXT_ID',
   'NEW_RELIC_AI_PLATFORM',
   'ZED_SESSION_ID',
   'ZED_EXTENSION_API_VERSION',
@@ -276,13 +274,13 @@ describe('PlatformRegistry', () => {
       expect(detected!.platformName).toBe('cursor');
     });
 
-    it('selects Windsurf adapter when Windsurf env vars are present', () => {
-      process.env.WINDSURF_SESSION_ID = 'ws-abc';
+    it('selects Devin adapter when MCP_CLIENT names devin', () => {
+      process.env.MCP_CLIENT = 'devin';
       const registry = createDefaultRegistry();
 
       const detected = registry.detect();
       expect(detected).not.toBeNull();
-      expect(detected!.platformName).toBe('windsurf');
+      expect(detected!.platformName).toBe('devin');
     });
 
     it('prioritizes Claude Code over Cursor when both are present', () => {
@@ -333,7 +331,7 @@ describe('PlatformRegistry', () => {
     const MCP_CLIENT_ONLY = new Set([
       'claude-code',
       'cursor',
-      'windsurf',
+      'devin',
       'zed',
       'continue',
       'amazon-q',
@@ -573,16 +571,6 @@ describe('PlatformRegistry', () => {
       expect(detected).not.toBeNull();
       expect(detected!.platformName).toBe('generic-mcp');
     });
-
-    it('prioritizes Cursor over Windsurf when both are present', () => {
-      process.env.CURSOR_SESSION_ID = 'sess-abc';
-      process.env.WINDSURF_SESSION_ID = 'ws-abc';
-      const registry = createDefaultRegistry();
-
-      const detected = registry.detect();
-      expect(detected).not.toBeNull();
-      expect(detected!.platformName).toBe('cursor');
-    });
   });
 
   describe('getActive', () => {
@@ -627,7 +615,7 @@ describe('createDefaultRegistry', () => {
     expect(registered).toHaveLength(19);
     expect(registered[0]).toBeInstanceOf(ClaudeCodeAdapter);
     expect(registered[1]).toBeInstanceOf(CursorAdapter);
-    expect(registered[2]).toBeInstanceOf(WindsurfAdapter);
+    expect(registered[2]).toBeInstanceOf(DevinAdapter);
     expect(registered[3]).toBeInstanceOf(CopilotAdapter);
     expect(registered[4]).toBeInstanceOf(CopilotAppAdapter);
     expect(registered[5]).toBeInstanceOf(CopilotSdkAdapter);
@@ -689,7 +677,7 @@ const EXPECTED_SUPPORT_TIERS: Readonly<Record<string, PlatformSupportTier>> = {
   'copilot-app': 'supported',
   kiro: 'supported',
   cursor: 'community',
-  windsurf: 'community',
+  devin: 'community',
   zed: 'community',
   continue: 'deprecated',
   cline: 'community',
@@ -738,7 +726,7 @@ describe('capabilities', () => {
     expect(writers).toEqual({
       'claude-code': ['claude-code'],
       cursor: [],
-      windsurf: [],
+      devin: ['devin'],
       copilot: ['copilot', 'copilot-app', UNATTRIBUTED_BREADCRUMB_WRITER],
       'copilot-app': ['copilot-app', 'copilot', UNATTRIBUTED_BREADCRUMB_WRITER],
       'copilot-sdk': ['copilot', 'copilot-app', UNATTRIBUTED_BREADCRUMB_WRITER],
@@ -817,10 +805,10 @@ describe('capabilities', () => {
     expect(cursor.capabilities.instructionFilePaths).toContain('.cursorrules');
   });
 
-  it('windsurf declares .windsurfrules as an instruction file path', () => {
+  it('devin declares .windsurfrules as an instruction file path', () => {
     const registry = createDefaultRegistry();
-    const windsurf = registry.getRegistered().find((a) => a.platformName === 'windsurf')!;
-    expect(windsurf.capabilities.instructionFilePaths).toContain('.windsurfrules');
+    const devin = registry.getRegistered().find((a) => a.platformName === 'devin')!;
+    expect(devin.capabilities.instructionFilePaths).toContain('.windsurfrules');
   });
 
   it('droid declares AGENTS.md as an instruction file path', () => {
@@ -846,7 +834,7 @@ describe('all adapters implement PlatformAdapter interface', () => {
   const adapters: PlatformAdapter[] = [
     new ClaudeCodeAdapter(),
     new CursorAdapter(),
-    new WindsurfAdapter(),
+    new DevinAdapter(),
     new CopilotAdapter(),
     new CopilotAppAdapter(),
     new CopilotSdkAdapter(),

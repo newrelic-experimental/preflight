@@ -5,6 +5,7 @@ import {
   loadPlatformFixture,
 } from '../../test/fixtures/platforms/platform-fixture.js';
 import { CopilotAdapter } from './copilot-adapter.js';
+import { DevinAdapter } from './devin-adapter.js';
 import { KiroAdapter } from './kiro-adapter.js';
 import type { PlatformAdapter } from './types.js';
 
@@ -48,6 +49,9 @@ const EXPECTED_RECORDED_NAME: Record<string, Record<string, string>> = {
     glob: 'Glob',
     task: 'Agent',
   },
+  // Devin CLI and Devin Desktop send the same lowercase names.
+  'devin-cli': { read: 'Read', edit: 'Edit', exec: 'Bash' },
+  'devin-desktop': { read: 'Read', edit: 'Edit', exec: 'Bash' },
 };
 
 /**
@@ -80,6 +84,7 @@ const UNMAPPED_ON_PURPOSE: Record<string, Record<string, string>> = {
  */
 function adapterFor(platform: string): PlatformAdapter {
   if (platform.startsWith('kiro')) return new KiroAdapter();
+  if (platform.startsWith('devin')) return new DevinAdapter();
   return new CopilotAdapter();
 }
 
@@ -116,8 +121,11 @@ describe.each(Object.keys(EXPECTED_RECORDED_NAME))('%s recorded tool names', (pl
     expect(recordedName(adapter, name)).toBe(canonical);
   });
 
-  it.each(Object.keys(unmapped))('leaves %s unmapped and records it as sent', (name) => {
-    expect(adapter.mapToolName(name)).toBe('Unknown');
-    expect(recordedName(adapter, name)).toBe(name);
-  });
+  const unmappedNames = Object.keys(unmapped);
+  if (unmappedNames.length > 0) {
+    it.each(unmappedNames)('leaves %s unmapped and records it as sent', (name) => {
+      expect(adapter.mapToolName(name)).toBe('Unknown');
+      expect(recordedName(adapter, name)).toBe(name);
+    });
+  }
 });
