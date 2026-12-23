@@ -3112,6 +3112,23 @@ describe('collector-script', () => {
         });
       });
 
+      it('ignores a legacy Windsurf payload, which names its event agent_action_name', () => {
+        const lines = (() => {
+          execFileSync(process.execPath, [hookScript], {
+            input: JSON.stringify({
+              agent_action_name: 'pre_read_code',
+              trajectory_id: 'traj-legacy',
+              tool_info: { file_path: '/a' },
+            }),
+            cwd: tmpDir,
+            env: { ...process.env, NEW_RELIC_AI_MCP_BUFFER_PATH: bufferPath, MCP_CLIENT: 'devin' },
+            timeout: 5000,
+          });
+          return existsSync(bufferPath) ? readBufferEvents() : [];
+        })();
+        expect(lines).toEqual([]);
+      });
+
       it('files the session breadcrumb under the devin writer', () => {
         const { fixture } = replay(platform, stamped);
         const sessionId = fixture.events[0]!.payload.session_id as string;
