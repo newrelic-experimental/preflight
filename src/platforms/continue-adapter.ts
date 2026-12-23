@@ -47,7 +47,9 @@ function isContinueToolCallEvent(x: unknown): x is ContinueToolCallEvent {
 export class ContinueAdapter implements PlatformAdapter {
   readonly platformName = 'continue';
   readonly visibilityLevel = 'mcp-tools-only' as const;
-  readonly supportTier = 'community' as const;
+  readonly supportTier = 'deprecated' as const;
+  readonly deprecationNotice =
+    'Continue.dev is deprecated: Continue was acquired by Cursor. Its adapter keeps working but gets no new work.';
   readonly capabilities = {
     instructionFilePaths: [] as const,
     // Continue has no hook mechanism, so it writes no breadcrumb.

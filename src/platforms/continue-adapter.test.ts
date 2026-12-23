@@ -1,5 +1,6 @@
 import { jest, describe, it, expect, beforeEach, afterEach } from '@jest/globals';
 import { ContinueAdapter } from './continue-adapter.js';
+import { getDeprecationNotice } from './platform-registry.js';
 
 let stderrSpy: ReturnType<typeof jest.spyOn>;
 const savedEnv: Record<string, string | undefined> = {};
@@ -27,6 +28,12 @@ afterEach(() => {
 });
 
 describe('ContinueAdapter', () => {
+  it('is deprecated and says the vendor was acquired', () => {
+    const adapter = new ContinueAdapter();
+    expect(adapter.supportTier).toBe('deprecated');
+    expect(getDeprecationNotice(adapter)).toContain('acquired by Cursor');
+  });
+
   const adapter = new ContinueAdapter();
 
   it('has platformName "continue"', () => {
