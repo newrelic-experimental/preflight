@@ -10,6 +10,7 @@ import {
   eventsOf,
   loadSessionStateFixture,
   parseSessionStateFixture,
+  UsageRecordSchema,
   sessionStateFixturePath,
   usageRecordsOf,
   writeSessionState,
@@ -56,6 +57,12 @@ describe.each(SCENARIOS)('session-state fixture %s', (scenario) => {
     }
   });
 
+  it('holds only the keys the schema names in every usage record', () => {
+    for (const event of eventsOf(fixture).filter((e) => e.type === 'session.usage_record')) {
+      expect(UsageRecordSchema.parse(event)).toEqual(event);
+    }
+  });
+
   it('holds usage records that count cache reads and writes inside inputTokens', () => {
     const records = usageRecordsOf(fixture);
     expect(records.length).toBeGreaterThan(0);
@@ -84,7 +91,7 @@ describe('what the recorded sessions show', () => {
     const [record] = usageRecordsOf(loadSessionStateFixture('terminal-single-call'));
     expect(record!.data.usage.apiCallId).toBeUndefined();
     expect(record!.data.apiCallIdFromUsageId).toBe(true);
-    expect(record!.data.usage.accounting.usageId).toMatch(/^msg_fixture-api-\d{4}$/);
+    expect(record!.data.usage.accounting.usageId).toMatch(/^msg_fixture-terminal-\d{4}$/);
   });
 
   it('holds the same calls the Copilot CLI session store recorded for the VS Code session', () => {
@@ -98,9 +105,29 @@ describe('what the recorded sessions show', () => {
         outputTokens: row.output_tokens,
         cacheReadTokens: row.cache_read_tokens,
         cacheWriteTokens: row.cache_write_tokens,
+        reasoningTokens: row.reasoning_tokens,
+        duration: row.duration_ms,
+        cost: row.request_multiplier,
         copilotUsage: { totalNanoAiu: row.total_nano_aiu },
       })),
     );
+  });
+});
+
+describe('call ids across the recordings', () => {
+  const ids = (name: string) =>
+    usageRecordsOf(loadSessionStateFixture(name)).map((r) => r.data.usage.accounting.usageId);
+
+  it('gives the two calls the agent-host rows name the ids that fixture gives them', () => {
+    const named = loadAgentHostFixture('agent-tool-calls-two-turns').sessionDb.turnUsage.map(
+      (row) => row.usage._meta['vscode.modelCall'].apiCallId,
+    );
+    expect(ids('vscode-agent-tool-calls-two-turns').slice(2)).toEqual(named);
+  });
+
+  it('never shares an id between the VS Code and terminal recordings', () => {
+    const vscodeIds = new Set(ids('vscode-agent-tool-calls-two-turns'));
+    for (const id of ids('terminal-single-call')) expect(vscodeIds.has(id)).toBe(false);
   });
 });
 

@@ -27,6 +27,10 @@ export interface RawSessionState {
   readonly homeDir: string;
   readonly sessionId: string;
   readonly lines: readonly string[];
+  /** Prefix of the call-id placeholders. Give each recording its own, so two never share an id. */
+  readonly callIdPrefix?: string;
+  /** Recorded call ids to number first, so another fixture that names the same calls agrees. */
+  readonly callIdSeed?: readonly string[];
 }
 
 const UUID_PATTERN = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
@@ -50,7 +54,9 @@ class IdMap {
 
 export function buildSessionStateFixture(raw: RawSessionState): SessionStateFixture {
   const eventIds = new IdMap((n) => `00000000-0000-4000-8000-${String(100 + n).padStart(12, '0')}`);
-  const callIds = new IdMap((n) => `msg_fixture-api-${String(n).padStart(4, '0')}`);
+  const prefix = raw.callIdPrefix ?? 'msg_fixture-api-';
+  const callIds = new IdMap((n) => `${prefix}${String(n).padStart(4, '0')}`);
+  for (const id of raw.callIdSeed ?? []) callIds.get(id);
 
   const lines: string[] = [];
   let usageRecords = 0;

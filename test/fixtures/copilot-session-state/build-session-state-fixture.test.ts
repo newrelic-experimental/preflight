@@ -9,7 +9,9 @@ function usageLine(overrides: Record<string, unknown> = {}, sourceSession = SESS
     timestamp: '2026-12-23T10:00:00.000Z',
     parentId: null,
     data: {
+      sneaky: 'secret under data',
       usage: {
+        apiCallId: 'msg_realApiCallId',
         model: 'claude-test',
         inputTokens: 10,
         outputTokens: 2,
@@ -52,7 +54,13 @@ function makeRaw(lines: string[]): RawSessionState {
 describe('buildSessionStateFixture', () => {
   it('drops every usage key the schema does not name and empties every other event', () => {
     const text = JSON.stringify(buildSessionStateFixture(makeRaw([chatLine, usageLine()])).lines);
-    for (const dropped of ['secret chat text', 'provider-secret', '/v1/messages', 'tokenDetails']) {
+    for (const dropped of [
+      'secret chat text',
+      'secret under data',
+      'provider-secret',
+      '/v1/messages',
+      'tokenDetails',
+    ]) {
       expect(text).not.toContain(dropped);
     }
     expect(text).toContain('claude-test');
@@ -61,7 +69,13 @@ describe('buildSessionStateFixture', () => {
   it('replaces recorded ids and times with placeholders and keeps the numbers', () => {
     const fixture = buildSessionStateFixture(makeRaw([chatLine, usageLine()]));
     const text = JSON.stringify(fixture);
-    for (const original of [SESSION, 'msg_realCallId', '11111111-2222', '2026-12-23']) {
+    for (const original of [
+      SESSION,
+      'msg_realCallId',
+      'msg_realApiCallId',
+      '11111111-2222',
+      '2026-12-23',
+    ]) {
       expect(text).not.toContain(original);
     }
     const record = JSON.parse(fixture.lines[1]!) as { data: { usage: Record<string, unknown> } };
@@ -75,6 +89,38 @@ describe('buildSessionStateFixture', () => {
   it('skips a line the CLI was still writing', () => {
     const fixture = buildSessionStateFixture(makeRaw([usageLine(), '{"type":"session.usage_rec']));
     expect(fixture.lines).toHaveLength(1);
+  });
+
+  it('numbers the seeded call ids first and keeps the prefix', () => {
+    const fixture = buildSessionStateFixture({
+      ...makeRaw([usageLine()]),
+      callIdPrefix: 'msg_test-',
+      callIdSeed: ['msg_realSeeded'],
+    });
+    const record = JSON.parse(fixture.lines[0]!) as {
+      data: { usage: { accounting: { usageId: string } } };
+    };
+    expect(record.data.usage.accounting.usageId).toBe('msg_test-0002');
+  });
+
+  it('throws when a recorded id survives in a kept string', () => {
+    expect(() => buildSessionStateFixture(makeRaw([usageLine({ model: SESSION })]))).toThrow(
+      new RegExp(`id ${SESSION}`),
+    );
+  });
+
+  it('throws on a uuid in any case that is not a placeholder', () => {
+    const upper = 'AAAAAAAA-BBBB-4CCC-8DDD-FFFFFFFFFFFF';
+    expect(() => buildSessionStateFixture(makeRaw([usageLine({ model: upper })]))).toThrow(
+      /unplaceholdered uuid/,
+    );
+  });
+
+  it('throws on a string redactSecrets() would change', () => {
+    const token = `ghp_${'a'.repeat(36)}`;
+    expect(() => buildSessionStateFixture(makeRaw([usageLine({ model: token })]))).toThrow(
+      /redactSecrets/,
+    );
   });
 
   it('throws when a usage record names another session', () => {

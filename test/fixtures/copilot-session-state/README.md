@@ -7,7 +7,7 @@ The lines of `~/.copilot/session-state/<session id>/events.jsonl` from two real 
 | `vscode-agent-tool-calls-two-turns` | VS Code 1.146 Agent   | Four calls over two turns. The call id is in `usage.apiCallId` and `usage.accounting.usageId`. |
 | `terminal-single-call`              | `copilot -p`, 1.0.128 | One call. The id is only in `usage.accounting.usageId`, and `apiCallIdFromUsageId` is `true`.  |
 
-`session-state-fixture.test.ts` checks both for leaks and cross-checks the VS Code session against the calls in `test/fixtures/agent-host`.
+`session-state-fixture.test.ts` checks both for leaks and cross-checks the VS Code session against the calls in `test/fixtures/agent-host`. The two calls that fixture's `turn_usage` rows name carry the same placeholder id in both (`--agent-host-session` numbers them first), and the terminal recording has its own `msg_fixture-terminal-` prefix, so no id names two different calls.
 
 ## Recording another one
 
