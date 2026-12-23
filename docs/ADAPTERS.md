@@ -137,7 +137,14 @@ Each `MCP_CLIENT === '<name>'` or `NEW_RELIC_AI_PLATFORM === '<name>'` check bel
 
 ## Windsurf (`windsurf`)
 
-**Mechanism:** Windsurf's real Cascade Hooks system (`.windsurf/hooks.json`) — [docs.windsurf.com/de/windsurf/cascade/hooks](https://docs.windsurf.com/de/windsurf/cascade/hooks). Not a file watcher or extension API. Windsurf also supports MCP natively via `mcp_config.json`.
+**Status (vendor pages read 2026-12-22, no live run):** Windsurf is now Devin Desktop. The [changelog](https://windsurf.com/changelog) is titled "Devin Desktop Changelog" and describes itself as release notes for "Devin Desktop (Windsurf)". Everything below this paragraph describes the legacy Cascade Hooks (`pre_read_code` and the rest), which this adapter handles. Nothing here has been checked against a running Devin Desktop.
+
+- **Legacy event docs.** The German page [docs.windsurf.com/de/windsurf/cascade/hooks](https://docs.windsurf.com/de/windsurf/cascade/hooks) still documents the events listed below, with the event name in `agent_action_name` and the event data under `tool_info`, and names `~/.codeium/windsurf/hooks.json` (Windsurf IDE) and `~/.codeium/hooks.json` (JetBrains plugin) as user-level files. The English URL `docs.windsurf.com/windsurf/cascade/hooks` now serves "Devin Local Customizations" instead, and its Hooks section does not list these events.
+- **Current Devin hooks.** Devin documents a different vocabulary: `PreToolUse`, `PostToolUse`, `PermissionRequest`, `UserPromptSubmit`, `Stop`, `PreCompact`, `PostCompaction`, `SessionStart`, `SessionTitle` and `SessionEnd` ([lifecycle hooks](https://docs.devin.ai/cli/extensibility/hooks/lifecycle-hooks)). Payloads carry `tool_name` (`exec`, `edit`, `read`, `write`, `mcp__<server>__<tool>` and others), `tool_input`, `session_id` and `prompt_id`, and `PostToolUse` adds `tool_response` with `success`, `output` and `error`. The page says the same events fire in the Devin CLI, Devin Desktop and cloud sessions. Project hooks live in `.devin/hooks.v1.json` and user hooks under the `"hooks"` key of `~/.config/devin/config.json` ([Devin Local customizations](https://docs.windsurf.com/windsurf/cascade/hooks)).
+- **Legacy files.** The changelog says Devin Local loads `hooks.json` from the `Devin` system directory first and falls back to the legacy `Windsurf` one, and that a command migrates Windsurf hooks into Devin hooks.
+- **Not handled.** `collector-script.ts` has no branch for the Devin event names. A Devin Desktop user who registers only Devin hooks sends Preflight nothing from the built-in tools, and no pages say whether the legacy events still fire for them. Both need a recorded run before the adapter changes; there is no Windsurf or Devin payload corpus under `test/fixtures/platforms/`.
+
+**Mechanism:** Windsurf's Cascade Hooks system (`.windsurf/hooks.json`), documented at [docs.windsurf.com/de/windsurf/cascade/hooks](https://docs.windsurf.com/de/windsurf/cascade/hooks). Not a file watcher or extension API. Windsurf also supports MCP natively via `mcp_config.json`.
 
 **Detection (`isSupported()`):** `WINDSURF_SESSION_ID` set, or `WINDSURF_CONTEXT_ID` set, or `MCP_CLIENT === 'windsurf'`.
 
@@ -158,7 +165,7 @@ Each `MCP_CLIENT === '<name>'` or `NEW_RELIC_AI_PLATFORM === '<name>'` check bel
 1. Windsurf Settings → MCP Servers → add server, command `npx preflight --stdio`, env `NEW_RELIC_LICENSE_KEY`, `NEW_RELIC_ACCOUNT_ID`, `NR_AI_MODE=cloud`
 2. MCP tool calls via Cascade are captured automatically through the MCP connection
 3. Built-in tool calls (file reads/writes, terminal commands) and self-reported tokens require Cascade Hooks — create `.windsurf/hooks.json` (or `~/.codeium/windsurf/hooks.json`) and register `pre_read_code`, `post_read_code`, `pre_write_code`, `post_write_code`, `pre_run_command`, `post_run_command`, `post_mcp_tool_use`, each running `preflight-collector`. Register the MCP server under a key that contains `preflight`.
-4. See [docs.windsurf.com/de/windsurf/cascade/hooks](https://docs.windsurf.com/de/windsurf/cascade/hooks) for the full schema
+4. See [docs.windsurf.com/de/windsurf/cascade/hooks](https://docs.windsurf.com/de/windsurf/cascade/hooks) for the legacy schema. These steps follow it and have not been run on Devin Desktop.
 
 ---
 
