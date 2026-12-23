@@ -990,7 +990,7 @@ function copilotShellExitCode(toolName: string, response: unknown): number | und
 
 // Devin ends every `exec` result's output with its own `Exit code: N` line,
 // after the command's output, and reports `success: true` whatever the code.
-const DEVIN_SHELL_EXIT_RE = /\n\s*Exit code: (\d{1,3})\s*$/;
+const DEVIN_SHELL_EXIT_RE = /\nExit code: (\d{1,3})\s*$/;
 
 /** The exit code Devin states at the end of an `exec` result's output, or undefined. */
 function devinShellExitCode(toolName: string, response: unknown): number | undefined {

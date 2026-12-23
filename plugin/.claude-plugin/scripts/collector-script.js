@@ -2268,7 +2268,7 @@ function copilotShellExitCode(toolName, response) {
   const match = COPILOT_SHELL_EXIT_RE.exec(text);
   return match === null ? void 0 : Number(match[1]);
 }
-var DEVIN_SHELL_EXIT_RE = /\n\s*Exit code: (\d{1,3})\s*$/;
+var DEVIN_SHELL_EXIT_RE = /\nExit code: (\d{1,3})\s*$/;
 function devinShellExitCode(toolName, response) {
   if (toolName !== "exec") return void 0;
   if (response === null || typeof response !== "object" || Array.isArray(response))
