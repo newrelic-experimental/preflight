@@ -49,8 +49,9 @@ const EXPECTED_RECORDED_NAME: Record<string, Record<string, string>> = {
     glob: 'Glob',
     task: 'Agent',
   },
-  // Devin CLI and Devin Desktop send the same lowercase names.
-  'devin-cli': { read: 'Read', edit: 'Edit', exec: 'Bash' },
+  // Devin CLI and Devin Desktop send the same lowercase names. Only the CLI
+  // recording holds a subagent call.
+  'devin-cli': { read: 'Read', edit: 'Edit', exec: 'Bash', run_subagent: 'Agent' },
   'devin-desktop': { read: 'Read', edit: 'Edit', exec: 'Bash' },
 };
 
@@ -74,6 +75,10 @@ const UNMAPPED_ON_PURPOSE: Record<string, Record<string, string>> = {
   },
   'copilot-cli': {
     'echo-echo': 'MCP tool named <server>-<tool>',
+  },
+  'devin-cli': {
+    mcp__echo__echo: 'MCP tool named mcp__<server>__<tool>',
+    mcp_list_tools: "Devin meta tool that lists a server's tools, not a file or shell operation",
   },
 };
 

@@ -13,9 +13,10 @@ import { canonicalPlatformName } from './platform-names.js';
  * apply_patch, notebook_read, notebook_edit, grep, glob, exec, get_output,
  * write_to_process, kill_shell, webfetch, ask_user_question, todo_write,
  * exit_plan_mode, skill, run_subagent, read_subagent, and `mcp__<server>__<tool>`
- * for MCP tools. Only `read`, `edit` and `exec` are RECORDED (Devin CLI 3000.18.2
- * and Devin Desktop 3.18.2, test/fixtures/platforms/devin-*); every other entry
- * below is DOCUMENTED, never observed.
+ * for MCP tools. RECORDED (Devin CLI 3000.18.2 and Devin Desktop 3.18.2,
+ * test/fixtures/platforms/devin-*): `read`, `edit` and `exec` on both, and on the
+ * CLI `run_subagent`, `mcp_list_tools` and an `mcp__<server>__<tool>` call. Every
+ * other entry below is DOCUMENTED, never observed.
  *
  * apply_patch collapses to 'Edit' because a patch can touch several files, the
  * same precedent as codex-adapter.ts. The tools with no canonical Preflight
@@ -32,7 +33,7 @@ const DEVIN_TOOL_MAP: Record<string, string> = {
   grep: 'Grep',
   glob: 'Glob',
   webfetch: 'WebFetch',
-  run_subagent: 'Agent',
+  run_subagent: 'Agent', // RECORDED on the CLI
 };
 
 interface DevinToolCallEvent {
