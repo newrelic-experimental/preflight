@@ -711,7 +711,7 @@ function resolveRecordContent(highSecurity, explicitValue) {
 var PLATFORM_NAMES = [
   "claude-code",
   "cursor",
-  "windsurf",
+  "devin",
   "copilot",
   "copilot-app",
   "copilot-sdk",

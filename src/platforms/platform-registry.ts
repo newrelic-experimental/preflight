@@ -18,7 +18,7 @@ import { OpencodeAdapter } from './opencode-adapter.js';
 import { PiAdapter } from './pi-adapter.js';
 import { canonicalPlatformName, ENGINE_ENV_KEYS } from './platform-names.js';
 import type { PlatformAdapter, PlatformSupportTier, PlatformVisibilityLevel } from './types.js';
-import { WindsurfAdapter } from './windsurf-adapter.js';
+import { DevinAdapter } from './devin-adapter.js';
 import { ZedAdapter } from './zed-adapter.js';
 
 const logger = createLogger('platform-registry');
@@ -100,7 +100,7 @@ export function createDefaultRegistry(): PlatformRegistry {
   const registry = new PlatformRegistry();
   registry.register(new ClaudeCodeAdapter());
   registry.register(new CursorAdapter());
-  registry.register(new WindsurfAdapter());
+  registry.register(new DevinAdapter());
   registry.register(new CopilotAdapter());
   // CopilotAppAdapter before CopilotSdkAdapter: the app is the more specific
   // host (ambient-detects via ~/.copilot/data.db, which only the desktop app
