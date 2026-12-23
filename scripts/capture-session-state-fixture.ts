@@ -9,6 +9,7 @@
  *   npm run capture:session-state -- --session <session id> --surface terminal \
  *     --cli-version 1.0.128 --scenario terminal-single-call --description "..." \
  *     [--copilot-home <dir>] [--call-id-prefix <prefix>] [--agent-host-session <id>]
+ *     [--agent-session-data <dir>]
  *
  * `--agent-host-session` numbers the calls that VS Code agent-host session's `turn_usage` rows
  * name first, so the agent-host fixture and this one give those calls the same placeholder id.
@@ -31,16 +32,17 @@ import { buildSessionStateFixture } from '../test/fixtures/copilot-session-state
 const OUT_DIR = resolve(import.meta.dirname, '../test/fixtures/copilot-session-state');
 const SESSION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+/** VS Code's per-session agent database directory on macOS. Pass `--agent-session-data` elsewhere. */
+const DEFAULT_AGENT_SESSION_DATA = join(
+  homedir(),
+  'Library/Application Support/Code/agentSessionData',
+);
+
 /** The call id each `turn_usage` row of an agent-host session names, in row order, read from a copy. */
-function agentHostCallIds(agentHostSession: string): string[] {
+function agentHostCallIds(agentHostSession: string, agentSessionData: string): string[] {
   if (!SESSION_ID_PATTERN.test(agentHostSession))
     throw new Error('--agent-host-session must be a lowercase uuid');
-  const source = join(
-    homedir(),
-    'Library/Application Support/Code/agentSessionData',
-    agentHostSession,
-    'session.db',
-  );
+  const source = join(agentSessionData, agentHostSession, 'session.db');
   const tmp = mkdtempSync(join(tmpdir(), 'session-state-capture-'));
   try {
     for (const suffix of ['', '-wal', '-shm']) {
@@ -76,6 +78,7 @@ function main(): void {
       description: { type: 'string' },
       'call-id-prefix': { type: 'string' },
       'agent-host-session': { type: 'string' },
+      'agent-session-data': { type: 'string', default: DEFAULT_AGENT_SESSION_DATA },
       'copilot-home': { type: 'string', default: join(homedir(), '.copilot') },
       'captured-on': { type: 'string', default: new Date().toISOString().slice(0, 10) },
     },
@@ -101,7 +104,7 @@ function main(): void {
     sessionId,
     callIdPrefix: values['call-id-prefix'],
     callIdSeed: values['agent-host-session']
-      ? agentHostCallIds(values['agent-host-session'])
+      ? agentHostCallIds(values['agent-host-session'], values['agent-session-data'])
       : undefined,
     lines: readFileSync(source, 'utf8').split('\n').filter(Boolean),
   });

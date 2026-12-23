@@ -12,6 +12,6 @@ The lines of `~/.copilot/session-state/<session id>/events.jsonl` from two real 
 ## Recording another one
 
 1. Run a short Copilot CLI session, in VS Code or a terminal, from a scratch workspace that holds nothing private.
-2. `npm run capture:session-state -- --session <session id> --surface <vscode-agent-host|terminal> --cli-version <v> --scenario <name> --description "..." [--copilot-home <dir>]`
+2. `npm run capture:session-state -- --session <session id> --surface <vscode-agent-host|terminal> --cli-version <v> --scenario <name> --description "..." [--copilot-home <dir>] [--agent-host-session <id> [--agent-session-data <dir>]]`. `--agent-session-data` defaults to the macOS path under `Library/Application Support/Code/agentSessionData`; pass the directory on Linux or Windows.
 
 The script reads the file in memory, keeps only the `session.usage_record` fields the schema names, and runs the shared leak check. It throws if an original id or machine-specific text is left. Read the output before committing it.
