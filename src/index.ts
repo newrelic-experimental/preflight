@@ -28,6 +28,7 @@ import { SubagentTimelineStore } from './dashboard/subagent-timeline-store.js';
 import { WorkflowStore } from './dashboard/workflow-store.js';
 import { isCopilotSdkExtensionMissing } from './hooks/copilot-sdk-extension-health.js';
 import { CopilotAppUsageWatcher } from './hooks/copilot-app-usage-watcher.js';
+import { CopilotSessionUsageWatcher } from './hooks/copilot-session-usage-watcher.js';
 import { CopilotUsageWatcher } from './hooks/copilot-usage-watcher.js';
 import { DEFAULT_MAX_PENDING, HookEventProcessor } from './hooks/index.js';
 import { isPlatformDetectionFellBack } from './hooks/platform-detection-health.js';
@@ -988,6 +989,7 @@ async function main(): Promise<void> {
   let activeParentTranscriptWatcher: ParentTranscriptWatcher | null = null;
   let activeCopilotUsageWatcher: CopilotUsageWatcher | null = null;
   let activeCopilotAppUsageWatcher: CopilotAppUsageWatcher | null = null;
+  let activeCopilotSessionUsageWatcher: CopilotSessionUsageWatcher | null = null;
   // Aborts the async resolveSessionId polling loop when shutdown fires so
   // the breadcrumb poll does not outlive the process.
   let sessionResolutionAbort: AbortController | undefined;
@@ -1095,6 +1097,7 @@ async function main(): Promise<void> {
       activeParentTranscriptWatcher?.stop();
       activeCopilotUsageWatcher?.stop();
       activeCopilotAppUsageWatcher?.stop();
+      activeCopilotSessionUsageWatcher?.stop();
       // Use allSettled so a failure in one stop() doesn't prevent the others.
       const stopResults = await Promise.allSettled([
         dashboardServer ? dashboardServer.stop() : Promise.resolve(),
@@ -3263,6 +3266,10 @@ async function main(): Promise<void> {
     // it no-ops cheaply (a single existsSync) when data.db is absent.
     const copilotAppUsageWatcherEnabled =
       process.env['NR_AI_ENABLE_COPILOT_APP_USAGE_WATCHER'] !== '0';
+    // CopilotSessionUsageWatcher tails the Copilot CLI's per-session event log: terminal and
+    // VS Code agent-host sessions, which write no debug log. A call the SDK extension also sees counts once.
+    const copilotSessionUsageWatcherEnabled =
+      process.env['NR_AI_ENABLE_COPILOT_SESSION_USAGE_WATCHER'] !== '0';
 
     // One claimant per process, shared by every watcher that bills turns.
     const billedTurnLedger = new BilledTurnLedger({
@@ -3321,6 +3328,18 @@ async function main(): Promise<void> {
         });
         activeCopilotAppUsageWatcher.start();
         logger.info('CopilotAppUsageWatcher started', {
+          parentSessionId: isStdioWatcher ? watcherSessionId : null,
+        });
+      }
+      if (copilotSessionUsageWatcherEnabled) {
+        activeCopilotSessionUsageWatcher = new CopilotSessionUsageWatcher({
+          storagePath: config!.storagePath,
+          parentSessionId: isStdioWatcher ? watcherSessionId : undefined,
+          localStore,
+          ledger: billedTurnLedger,
+        });
+        activeCopilotSessionUsageWatcher.start();
+        logger.info('CopilotSessionUsageWatcher started', {
           parentSessionId: isStdioWatcher ? watcherSessionId : null,
         });
       }
@@ -3426,6 +3445,10 @@ async function main(): Promise<void> {
       if (activeCopilotAppUsageWatcher) {
         activeCopilotAppUsageWatcher.stop();
         activeCopilotAppUsageWatcher = null;
+      }
+      if (activeCopilotSessionUsageWatcher) {
+        activeCopilotSessionUsageWatcher.stop();
+        activeCopilotSessionUsageWatcher = null;
       }
       if (activeSubagentWatcher) {
         activeSubagentWatcher.stop();
