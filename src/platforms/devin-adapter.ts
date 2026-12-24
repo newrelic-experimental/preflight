@@ -14,9 +14,9 @@ import { canonicalPlatformName } from './platform-names.js';
  * write_to_process, kill_shell, webfetch, ask_user_question, todo_write,
  * exit_plan_mode, skill, run_subagent, read_subagent, and `mcp__<server>__<tool>`
  * for MCP tools. RECORDED (Devin CLI 3000.18.2 and Devin Desktop 3.18.2,
- * test/fixtures/platforms/devin-*): `read`, `edit` and `exec` on both, and on the
- * CLI `run_subagent`, `mcp_list_tools` and an `mcp__<server>__<tool>` call. Every
- * other entry below is DOCUMENTED, never observed.
+ * test/fixtures/platforms/devin-*): `read`, `edit`, `exec`, `run_subagent`,
+ * `mcp_list_tools` and an `mcp__<server>__<tool>` call, on both. Every other entry
+ * below is DOCUMENTED, never observed.
  *
  * apply_patch collapses to 'Edit' because a patch can touch several files, the
  * same precedent as codex-adapter.ts. The tools with no canonical Preflight
@@ -33,7 +33,7 @@ const DEVIN_TOOL_MAP: Record<string, string> = {
   grep: 'Grep',
   glob: 'Glob',
   webfetch: 'WebFetch',
-  run_subagent: 'Agent', // RECORDED on the CLI
+  run_subagent: 'Agent', // RECORDED
 };
 
 interface DevinToolCallEvent {
@@ -110,7 +110,7 @@ export class DevinAdapter implements PlatformAdapter {
       '2. Set the environment variables: NEW_RELIC_LICENSE_KEY, NEW_RELIC_ACCOUNT_ID, MCP_CLIENT=devin',
       '3. Built-in tool calls (read, edit, exec) require hooks. Create .devin/hooks.v1.json in your',
       '   project (or add a "hooks" key to ~/.config/devin/config.json), registering SessionStart,',
-      '   UserPromptSubmit, PreToolUse, PostToolUse and Stop, each running:',
+      '   UserPromptSubmit, PreToolUse, PostToolUse, PermissionRequest and Stop, each running:',
       '   MCP_CLIENT=devin preflight-collector',
       '   The MCP_CLIENT=devin prefix is required: it is how events are tagged devin.',
       '4. See https://docs.devin.ai/cli/extensibility/hooks/overview for the full hooks schema',

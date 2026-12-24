@@ -3309,29 +3309,54 @@ describe('collector-script', () => {
     });
 
     describe('a Devin run that two hooks files both register', () => {
-      // Known gap, pinned so a fix shows up as a deliberate test change: with the
-      // default `read_config_from.claude`, Devin also runs the hooks of a project
-      // `.claude/settings.json`. That hook has no `MCP_CLIENT=devin` prefix, so
-      // each call is recorded a second time, with no platform.
-      it('records each call twice, the second with no platform stamp', () => {
-        replay('devin-cli', { MCP_CLIENT: 'devin', CLAUDECODE: undefined });
-        const second = replay('devin-cli', { MCP_CLIENT: undefined, CLAUDECODE: undefined });
-        expect(second.lines).toHaveLength(18);
-        expect(second.lines.slice(9).every((l) => l.platform === undefined)).toBe(true);
+      // With the default `read_config_from.claude`, Devin also runs the hooks of a
+      // project `.claude/settings.json`. That hook has no `MCP_CLIENT=devin` prefix.
+      // Devin runs both hooks on each event, so both pres arrive before both posts:
+      // the buffer holds every event twice, and each tool call is still one record.
+      function runBoth(order: 'stamped-first' | 'unstamped-first') {
+        const fixture = loadPlatformFixture('devin-cli', 'read-edit-shell');
+        const hooks = [
+          { MCP_CLIENT: 'devin', CLAUDECODE: undefined },
+          { MCP_CLIENT: undefined, CLAUDECODE: undefined },
+        ];
+        if (order === 'unstamped-first') hooks.reverse();
+        for (const event of fixture.events) {
+          for (const env of hooks) {
+            execFileSync(process.execPath, [hookScript], {
+              input: hookStdin(event),
+              cwd: tmpDir,
+              env: {
+                ...process.env,
+                NEW_RELIC_AI_MCP_BUFFER_PATH: bufferPath,
+                NEW_RELIC_AI_MCP_STORAGE_PATH: tmpDir,
+                ...env,
+              },
+              timeout: 5000,
+            });
+          }
+        }
+        const written = fixture.events.filter((e) => !NOT_WRITTEN.has(e.hook)).length;
+        const lines = readBufferEvents();
         const out: ToolCallRecord[] = [];
         const store = new LocalStore(tmpDir);
         const processor = new HookEventProcessor({ store, onRecord: (r) => out.push(r) });
         processor.processEvents(store.drainBuffer());
         processor.stop();
-        expect(out.map((r) => [r.toolName, r.success, r.platform])).toEqual([
-          ['Read', true, 'devin'],
-          ['Edit', true, 'devin'],
-          ['Bash', true, 'devin'],
-          ['Read', true, undefined],
-          ['Edit', true, undefined],
-          ['Bash', true, undefined],
-        ]);
-      });
+        return { written, lines, out };
+      }
+
+      it.each(['stamped-first', 'unstamped-first'] as const)(
+        'writes every event twice but records each call once, %s',
+        (order) => {
+          const { written, lines, out } = runBoth(order);
+          expect(lines).toHaveLength(written * 2);
+          expect(out.map((r) => [r.toolName, r.success, r.platform])).toEqual([
+            ['Read', true, 'devin'],
+            ['Edit', true, 'devin'],
+            ['Bash', true, 'devin'],
+          ]);
+        },
+      );
     });
 
     describe('devin-desktop scenarios', () => {
@@ -3405,6 +3430,43 @@ describe('collector-script', () => {
         expect(
           processed('failed-edit', true).map((r) => [r.toolName, r.success, r.errorType]),
         ).toEqual([['Edit', false, 'timeout']]);
+      });
+
+      it('pairs overlapping calls by tool_use_id, not by tool name and arrival order', () => {
+        const fixture = loadPlatformFixture('devin-desktop', 'failed-shell-missing-read');
+        const post = (id: string) =>
+          fixture.events.findIndex((e) => e.hook === 'PostToolUse' && e.payload.tool_use_id === id);
+        const events = [...fixture.events];
+        // The two read posts swap places: the existing read's post arrives first.
+        const first = post('fixture-call-0001');
+        const third = post('fixture-call-0003');
+        [events[first], events[third]] = [events[third]!, events[first]!];
+        for (const event of events) {
+          execFileSync(process.execPath, [hookScript], {
+            input: hookStdin(event),
+            cwd: tmpDir,
+            env: {
+              ...process.env,
+              NEW_RELIC_AI_MCP_BUFFER_PATH: bufferPath,
+              NEW_RELIC_AI_MCP_STORAGE_PATH: tmpDir,
+              ...stamped,
+            },
+            timeout: 5000,
+          });
+        }
+        const out: ToolCallRecord[] = [];
+        const store = new LocalStore(tmpDir);
+        new HookEventProcessor({ store, onRecord: (r) => out.push(r) }).processEvents(
+          store.drainBuffer(),
+        );
+        // The path comes from the paired pre, so a post matched to the wrong pre
+        // would carry the other read's path.
+        const reads = out.filter((r) => r.toolName === 'Read');
+        expect(reads.map((r) => [r.success, String(r.filePath).split('/').pop()]).sort()).toEqual([
+          [false, 'missing.txt'],
+          [true, 'notes.txt'],
+        ]);
+        expect(out.filter((r) => r.toolName === 'Bash')).toHaveLength(1);
       });
 
       it('records a denied shell call as rejected once the processor stops', () => {
