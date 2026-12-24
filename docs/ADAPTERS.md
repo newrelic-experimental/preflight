@@ -5,7 +5,7 @@ description: Per-platform reference for what each Preflight adapter can and can'
 
 # Platform Adapters
 
-Preflight supports 18 named AI coding platforms plus a generic MCP fallback, each via a `PlatformAdapter` in `src/platforms/`. Adapters differ in one fundamental way: **what the platform actually exposes to a third-party observer.** Some platforms have a real hook/callback mechanism that fires on every built-in tool call; others only support MCP as a client, which means Preflight can see calls the platform's agent chooses to make to Preflight's own tools, but never a callback for the platform's _built-in_ tools (file reads, edits, terminal commands, etc).
+Preflight supports 19 named AI coding platforms plus a generic MCP fallback, each via a `PlatformAdapter` in `src/platforms/`. Adapters differ in one fundamental way: **what the platform actually exposes to a third-party observer.** Some platforms have a real hook/callback mechanism that fires on every built-in tool call; others only support MCP as a client, which means Preflight can see calls the platform's agent chooses to make to Preflight's own tools, but never a callback for the platform's _built-in_ tools (file reads, edits, terminal commands, etc).
 
 This doc is the canonical reference for what each adapter can and can't observe, how detection and setup actually work, and where the gaps are. It mirrors `src/platforms/*.ts` and the hook-event handling in `src/hooks/collector-script.ts` — if you change either, update this doc in the same PR.
 
@@ -15,13 +15,13 @@ This doc is the canonical reference for what each adapter can and can't observe,
 
 ## Integration mechanisms
 
-| Mechanism                                                                                                      | Platforms                                                                                                                                                     | What's captured                                                                        | `visibilityLevel` |
-| -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- | ----------------- |
-| **Uniform hook events** (`tool_name`/`tool_input`, PreToolUse/PostToolUse-shaped, case-insensitive event name) | Claude Code, Kiro, Amazon Q, Devin, Droid, Codex, opencode, Kilo Code, Pi[^pi-no-mcp], GitHub Copilot[^copilot-camel], GitHub Copilot SDK, GitHub Copilot app | All built-in tool calls                                                                | `full-hooks`      |
-| **Own event names, Claude-Code-shaped fields**[^gemini-hybrid]                                                 | Gemini CLI                                                                                                                                                    | All built-in tool calls (and third-party MCP tool calls)                               | `full-hooks`      |
-| **Platform-specific hook events** (own field vocabulary, own branches in `collector-script.ts`)                | Cursor, Antigravity[^agy-event-arg]                                                                                                                           | All built-in tool calls                                                                | `full-hooks`      |
-| **MCP-client-only** (no hook/callback mechanism exists)                                                        | Zed, Continue.dev, Cline                                                                                                                                      | Only calls routed to Preflight's own MCP tools — **not** the platform's built-in tools | `mcp-tools-only`  |
-| **Self-report via MCP tools**                                                                                  | Generic MCP fallback                                                                                                                                          | Whatever the caller reports via `nr_observe_report_tool_call`                          | `self-reported`   |
+| Mechanism                                                                                                      | Platforms                                                                                                                                                                | What's captured                                                                        | `visibilityLevel` |
+| -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------- | ----------------- |
+| **Uniform hook events** (`tool_name`/`tool_input`, PreToolUse/PostToolUse-shaped, case-insensitive event name) | Claude Code, Kiro, Amazon Q, Devin, Qwen Code, Droid, Codex, opencode, Kilo Code, Pi[^pi-no-mcp], GitHub Copilot[^copilot-camel], GitHub Copilot SDK, GitHub Copilot app | All built-in tool calls                                                                | `full-hooks`      |
+| **Own event names, Claude-Code-shaped fields**[^gemini-hybrid]                                                 | Gemini CLI                                                                                                                                                               | All built-in tool calls (and third-party MCP tool calls)                               | `full-hooks`      |
+| **Platform-specific hook events** (own field vocabulary, own branches in `collector-script.ts`)                | Cursor, Antigravity[^agy-event-arg]                                                                                                                                      | All built-in tool calls                                                                | `full-hooks`      |
+| **MCP-client-only** (no hook/callback mechanism exists)                                                        | Zed, Continue.dev, Cline                                                                                                                                                 | Only calls routed to Preflight's own MCP tools — **not** the platform's built-in tools | `mcp-tools-only`  |
+| **Self-report via MCP tools**                                                                                  | Generic MCP fallback                                                                                                                                                     | Whatever the caller reports via `nr_observe_report_tool_call`                          | `self-reported`   |
 
 [^copilot-camel]: VS Code Copilot sends the uniform `hook_event_name`/`tool_name`/`tool_input`/`session_id` envelope but with VS Code's own tool names and camelCase `tool_input` keys — both deltas documented in the hooks FAQ ([code.visualstudio.com/docs/copilot/customization/hooks](https://code.visualstudio.com/docs/copilot/customization/hooks)). Copilot also retains a legacy HTTP-push fallback path (see its section below).
 
@@ -56,6 +56,7 @@ Every `PlatformAdapter` also declares a required `supportTier` (`src/platforms/t
 | Amazon Q             | `amazon-q`    | `deprecated` | `full-hooks`      |
 | Droid                | `droid`       | `community`  | `full-hooks`      |
 | Gemini CLI           | `gemini-cli`  | `community`  | `full-hooks`      |
+| Qwen Code            | `qwen-code`   | `community`  | `full-hooks`      |
 | Codex                | `codex`       | `community`  | `full-hooks`      |
 | opencode             | `opencode`    | `community`  | `full-hooks`      |
 | Kilo Code            | `kilocode`    | `community`  | `full-hooks`      |
@@ -65,7 +66,7 @@ Every `PlatformAdapter` also declares a required `supportTier` (`src/platforms/t
 
 Every `PlatformAdapter` (`src/platforms/types.ts`) declares a `visibilityLevel` field encoding this table in code, not just prose — `full-hooks` (automatic, deterministic capture), `self-reported` (built-in-tool-shaped events are observable, but only if an external party — a third-party extension, or the calling MCP client itself — actually reports them), or `mcp-tools-only` (structurally cannot see built-in tool calls at all). Consumers that blend metrics across platforms (`nr_observe_get_platform_comparison`, the weekly digest's per-platform breakdown) use `getPlatformVisibilityMap()` (`src/platforms/platform-registry.ts`) to tag results and caveat comparisons that span more than one level. The same consumers also tag each platform with its `supportTier` from `getPlatformSupportTierMap()` and caveat comparisons that span more than one tier. A platform name no adapter claims shows as `unknown`.
 
-Detection order matters: `createDefaultRegistry()` (`src/platforms/platform-registry.ts`) registers adapters in a fixed order — Claude Code, Cursor, Devin, Copilot, Copilot App, Copilot SDK, Zed, Continue, Amazon Q, Kiro, Droid, Gemini CLI, Cline, Codex, opencode, Kilo Code, Pi, Antigravity, then the generic MCP fallback (always last, `isSupported()` always `true`). `PlatformRegistry.detect()` returns the **first** adapter whose `isSupported()` returns `true`; there is no `NEW_RELIC_AI_PLATFORM`-driven override for most platforms (see per-platform detection below).
+Detection order matters: `createDefaultRegistry()` (`src/platforms/platform-registry.ts`) registers adapters in a fixed order — Claude Code, Cursor, Devin, Copilot, Copilot App, Copilot SDK, Zed, Continue, Amazon Q, Kiro, Droid, Gemini CLI, Qwen Code, Cline, Codex, opencode, Kilo Code, Pi, Antigravity, then the generic MCP fallback (always last, `isSupported()` always `true`). `PlatformRegistry.detect()` returns the **first** adapter whose `isSupported()` returns `true`; there is no `NEW_RELIC_AI_PLATFORM`-driven override for most platforms (see per-platform detection below).
 
 Each `MCP_CLIENT === '<name>'` or `NEW_RELIC_AI_PLATFORM === '<name>'` check below compares the registered platform name ignoring case and punctuation, so `Kiro`, `KIRO`, and `claude_code` match `kiro` and `claude-code` (`canonicalPlatformName()` in `src/platforms/platform-names.ts`). The hook collector tags events and files breadcrumbs under the registered name. Each adapter's `isSupported()` compares the variable through `canonicalPlatformName()` itself, so an adapter matches another spelling whether or not it runs under `PlatformRegistry.detect()`, and detection leaves both variables as set. A name that matches no platform, such as an inherited `MCP_CLIENT=vscode`, is skipped, and detection falls through to `NEW_RELIC_AI_PLATFORM` and then the ambient signals.
 
@@ -490,6 +491,52 @@ Alternatively, install Preflight as a [Kiro Power](./KIRO_POWER.md). It provisio
      -e NEW_RELIC_ACCOUNT_ID=<your-account-id>
    ```
 4. Restart Gemini CLI
+
+---
+
+## Qwen Code (`qwen-code`)
+
+**Mechanism:** Qwen Code's command hooks, under the `hooks` key of `settings.json` ([hooks](https://qwenlm.github.io/qwen-code-docs/en/users/features/hooks/), checked against the copy bundled with Qwen Code 0.31.1): each event maps to a list of `{matcher, hooks: [{type: "command", command, timeout}]}`, and the payload arrives on stdin. Qwen Code is a fork of Gemini CLI, but its hooks are not Gemini's: the event names are Claude Code's (`PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `UserPromptSubmit`, `SessionStart`, `SessionEnd`, `Stop` and more), and so are the fields (`hook_event_name`, `session_id`, `tool_name`, `tool_input`, `tool_use_id`, `tool_response`). Only the tool names are Gemini-style. So the uniform Claude Code path parses it, with no Qwen branch in `collector-script.ts` and no `{}` on stdout (the collector prints nothing for Qwen, which matters because Qwen adds plain stdout to the model's context on some events). User hooks live in `~/.qwen/settings.json` (or `$QWEN_HOME/settings.json`).
+
+**Recorded:** `test/fixtures/platforms/qwen-code/` holds nine runs of Qwen Code 0.31.1 (read, edit and shell; write, glob and grep; a failed shell call and a missing file; two failed edits; a background subagent; an MCP call; a write refused in the default mode; an interactive session closed with `/quit`), all from a user-level `settings.json`. The README there lists what each payload holds. The hook process sees `QWEN_CODE_CLI`, `QWEN_CODE_SESSION_ID` and other `QWEN_CODE_*` names, plus `QWEN_PROJECT_DIR`, `CLAUDE_PROJECT_DIR` and `GEMINI_PROJECT_DIR` (the documented project-dir names, set for every command hook). Checked by hand, not recorded: an MCP server Qwen starts sees `QWEN_CODE_CLI` and `QWEN_CODE_SESSION_ID` and neither project-dir name; and a project `.claude/settings.json` hook did not fire, even in a trusted folder where a project `.qwen/settings.json` hook did, so Claude Code hooks are not run twice.
+
+**Detection (`isSupported()`):** `MCP_CLIENT` or `NEW_RELIC_AI_PLATFORM` naming `qwen-code`, or `QWEN_CODE_CLI` set. `QWEN_CODE_CLI` was seen in both the hook and the MCP server environment; the project-dir names were not used, because Qwen sets Claude Code's and Gemini CLI's too. Neither of those adapters claims a Qwen hook: `CLAUDE_PROJECT_DIR` is not one of the `CLAUDE_CODE_ENV_SIGNALS`, and Gemini CLI detects on `MCP_CLIENT` alone (a registry test sets every env name a recorded Qwen hook saw and gets `qwen-code`). The hook side does not read `QWEN_CODE_CLI`: like every engine but Claude Code, the collector stamps a hook only from `MCP_CLIENT`, so the hook command carries `MCP_CLIENT=qwen-code` (Setup, step 2). Qwen started from a Claude Code or Cursor terminal inherits that engine's signals, which register earlier, so set `MCP_CLIENT=qwen-code` on the MCP server as well.
+
+**Tool names:** sourced from the settings reference's tool-name alias table ([settings](https://qwenlm.github.io/qwen-code-docs/en/users/configuration/settings/)), which pairs each Claude Code name with Qwen's tool id: `read_file`→Read, `write_file`→Write, `edit`→Edit, `run_shell_command`→Bash, `glob`→Glob, `grep_search`→Grep, `web_fetch`→WebFetch, and `task`→Agent. The subagent tool was recorded as `agent`, not `task`, so both map to Agent. Recorded: `read_file`, `write_file`, `edit`, `run_shell_command`, `glob`, `grep_search`, `agent`, an MCP tool as `mcp__<server>__<tool>`, and Qwen's `tool_search`, which loads a deferred tool before its first call. Left unmapped on purpose, so the Qwen name is recorded: `list_directory`, `notebook_edit`, `skill`, `lsp`, `todo_write`, `ask_user_question` and the `tool_search`/`tool_call` bridge.
+
+**Self-reported tokens:** none. `Stop` carries `input_tokens`, `context_usage` and `context_limit`, but `input_tokens` is the last request's context size (`context_usage` times `context_limit` in every recording), not a running total, and there are no output tokens, so the adapter declares no `tokenReportHook`. An agent can still call `nr_observe_report_tokens`.
+
+**Cost:** each conversation is estimated from the sizes of its tool calls' input and output until a token report arrives, as for Cursor and Devin.
+
+**Known gaps (checked by replaying the recordings through the shipped hook with `MCP_CLIENT=qwen-code`):**
+
+- A failed call arrives as `PostToolUseFailure` with an `error` string and no `tool_response`, and is recorded as a failure. A shell call's exit code appears only as `Exit Code: N` text, in `tool_response.llmContent` after a success and in `error` after a failure, and the collector does not read it, so a Qwen `Bash` record carries no exit code.
+- A call refused for approval (a headless write nobody can approve) sends `PreToolUse` and nothing else, with no `PermissionRequest`, so it is recorded as a failed `timeout` call once its wait passes. One `agent` call in the subagent recording also got a `PreToolUse` and no post event, and is recorded the same way. Headless runs never show an approval dialog, so `PermissionRequest` was never seen.
+- A subagent runs in the background: the `agent` call's `PostToolUse` arrives right after `SubagentStart`, before the subagent's own calls, which share the parent's `session_id` and add an `agent_id`. The collector records none of the `Subagent*` events.
+- After a turn's `Stop`, Qwen's auto-memory task can make its own `glob`, `grep_search` and `read_file` calls under the same session. They are recorded as the user's calls today. Only their `prompt_id`, whose agent part names a `managed-auto-memory-dreamer`, sets them apart.
+- `SessionEnd` fired only in an interactive session, never with `qwen -p`, and the collector does not write it.
+- Hooks in a project `.qwen/settings.json` ran only once the folder was trusted, even with `--yolo` (the hooks page says a non-interactive YOLO run loads them as approved; 0.31.1 printed that the folder was not trusted and skipped them). Not exercised: the interactive approval of project hooks, Linux and Windows settings locations, `qwen serve` and ACP modes.
+
+**Setup:**
+
+1. Register the Preflight MCP server (`qwen mcp add` writes the user `settings.json`; [MCP servers](https://qwenlm.github.io/qwen-code-docs/en/users/features/mcp/)):
+   ```
+   qwen mcp add preflight -e MCP_CLIENT=qwen-code -e NR_AI_MODE=cloud \
+     -e NEW_RELIC_LICENSE_KEY=<your-key> -e NEW_RELIC_ACCOUNT_ID=<your-account-id> \
+     npx preflight --stdio
+   ```
+2. Built-in tool calls require hooks. Add a `hooks` key to `~/.qwen/settings.json` registering `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure` and `Stop`, each as:
+   ```json
+   [
+     {
+       "matcher": "",
+       "hooks": [{ "type": "command", "command": "MCP_CLIENT=qwen-code preflight-collector" }]
+     }
+   ]
+   ```
+   The `MCP_CLIENT=qwen-code` prefix is required: hook commands run apart from the MCP server, and the prefix is what tags their events `qwen-code` (a leading `VAR=value` was verified to take effect on 0.31.1 on macOS). Without `PostToolUseFailure`, a failed call is recorded as a `timeout` instead of a failure. A project `.qwen/settings.json` works too, but its hooks run only after you approve them in an interactive session or trust the folder.
+3. Ensure `preflight-collector` is on `PATH` (`npm install -g @newrelic/preflight`)
+4. Restart Qwen Code
 
 ---
 
