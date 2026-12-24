@@ -3258,6 +3258,32 @@ describe('collector-script', () => {
       });
     });
 
+    describe('a Devin run that two hooks files both register', () => {
+      // Known gap, pinned so a fix shows up as a deliberate test change: with the
+      // default `read_config_from.claude`, Devin also runs the hooks of a project
+      // `.claude/settings.json`. That hook has no `MCP_CLIENT=devin` prefix, so
+      // each call is recorded a second time, with no platform.
+      it('records each call twice, the second with no platform stamp', () => {
+        replay('devin-cli', { MCP_CLIENT: 'devin', CLAUDECODE: undefined });
+        const second = replay('devin-cli', { MCP_CLIENT: undefined, CLAUDECODE: undefined });
+        expect(second.lines).toHaveLength(18);
+        expect(second.lines.slice(9).every((l) => l.platform === undefined)).toBe(true);
+        const out: ToolCallRecord[] = [];
+        const store = new LocalStore(tmpDir);
+        const processor = new HookEventProcessor({ store, onRecord: (r) => out.push(r) });
+        processor.processEvents(store.drainBuffer());
+        processor.stop();
+        expect(out.map((r) => [r.toolName, r.success, r.platform])).toEqual([
+          ['Read', true, 'devin'],
+          ['Edit', true, 'devin'],
+          ['Bash', true, 'devin'],
+          ['Read', true, undefined],
+          ['Edit', true, undefined],
+          ['Bash', true, undefined],
+        ]);
+      });
+    });
+
     describe('devin-desktop scenarios', () => {
       const stamped = { MCP_CLIENT: 'devin', CLAUDECODE: undefined };
 
