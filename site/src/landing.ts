@@ -107,7 +107,7 @@ export const PLATFORMS: readonly Platform[] = [
     logo: 'gemini-cli',
   },
   { name: 'Cursor', coverage: 'full-hooks', anchor: 'cursor-cursor', logo: 'cursor' },
-  { name: 'Devin', coverage: 'full-hooks', anchor: 'devin-devin' },
+  { name: 'Devin', coverage: 'full-hooks', anchor: 'devin-devin', logo: 'devin' },
   {
     name: 'Antigravity',
     coverage: 'full-hooks',
