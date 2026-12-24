@@ -199,6 +199,7 @@ export {
   REPORT_TOOL_CALL_TOOL,
   validateReportToolCallInput,
   DevinAdapter,
+  QwenCodeAdapter,
   ZedAdapter,
 } from './platforms/index.js';
 export type {
