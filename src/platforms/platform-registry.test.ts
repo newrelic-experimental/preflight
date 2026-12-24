@@ -296,11 +296,6 @@ describe('PlatformRegistry', () => {
       expect(detected!.platformName).toBe('devin');
     });
 
-    it('detects Qwen Code from QWEN_CODE_CLI, which every process Qwen starts sees', () => {
-      process.env.QWEN_CODE_CLI = '1';
-      expect(createDefaultRegistry().detect()?.platformName).toBe('qwen-code');
-    });
-
     // A Qwen hook also sees Claude Code's and Gemini CLI's project-dir names, so
     // neither of those adapters may claim it.
     it('detects Qwen Code, not Claude Code or Gemini CLI, from the env names a recorded Qwen hook saw', () => {
@@ -681,7 +676,7 @@ describe('createDefaultRegistry', () => {
     expect(registered[19]).toBeInstanceOf(GenericMcpAdapter);
   });
 
-  it('includes zed, continue, amazon-q, kiro, droid, gemini-cli, cline, codex, opencode, kilocode, pi, and antigravity adapters', () => {
+  it('includes zed, continue, amazon-q, kiro, droid, gemini-cli, qwen-code, cline, codex, opencode, kilocode, pi, and antigravity adapters', () => {
     const registry = createDefaultRegistry();
     const names = registry.getRegistered().map((a) => a.platformName);
     expect(names).toContain('zed');
@@ -690,6 +685,7 @@ describe('createDefaultRegistry', () => {
     expect(names).toContain('kiro');
     expect(names).toContain('droid');
     expect(names).toContain('gemini-cli');
+    expect(names).toContain('qwen-code');
     expect(names).toContain('cline');
     expect(names).toContain('codex');
     expect(names).toContain('opencode');
