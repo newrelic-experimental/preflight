@@ -417,6 +417,8 @@ describe('dotted Claude versions', () => {
   it.each([
     ['claude-opus-5.5', 'claude-opus-5-5'],
     ['claude-sonnet-5.5', 'claude-sonnet-5-5'],
+    ['claude-fable-5.2', 'claude-fable-5-2'],
+    ['claude-mythos-5.1', 'claude-mythos-5-1'],
   ])('prices %s as %s', (dotted, hyphenated) => {
     const resolved = resolvePricingDetail(dotted);
     expect(resolved.kind).toBe('priced');
@@ -431,5 +433,6 @@ describe('dotted Claude versions', () => {
 
   it('leaves a name that is not a dotted Claude version alone', () => {
     expect(resolvePricingDetail('claude-3.5-sonnet').kind).toBe('unpriced');
+    expect(resolvePricingDetail('claude-opus-5.5.1').kind).toBe('unpriced');
   });
 });

@@ -55,7 +55,7 @@ function lookupAlias(id: string): string | undefined {
 
 // The Copilot CLI and its SDK extension write Claude versions with a dot (`claude-opus-5.5`);
 // the table keys them with a hyphen.
-const DOTTED_CLAUDE_VERSION_RE = /^(claude-(?:opus|sonnet|haiku)-\d+)\.(\d+)(?=$|-)/;
+const DOTTED_CLAUDE_VERSION_RE = /^(claude-[a-z]+-\d+)\.(\d+)(?=$|-)/;
 
 function hyphenateClaudeVersion(id: string): string {
   const hyphenated = id.replace(DOTTED_CLAUDE_VERSION_RE, '$1-$2');
