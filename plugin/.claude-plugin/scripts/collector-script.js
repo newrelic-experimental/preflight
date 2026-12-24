@@ -2268,6 +2268,16 @@ function copilotShellExitCode(toolName, response) {
   const match = COPILOT_SHELL_EXIT_RE.exec(text);
   return match === null ? void 0 : Number(match[1]);
 }
+var DEVIN_SHELL_EXIT_RE = /\nExit code: (\d{1,3})\s*$/;
+function devinShellExitCode(toolName, response) {
+  if (toolName !== "exec") return void 0;
+  if (response === null || typeof response !== "object" || Array.isArray(response))
+    return void 0;
+  const output = response.output;
+  if (typeof output !== "string") return void 0;
+  const match = DEVIN_SHELL_EXIT_RE.exec(output);
+  return match === null ? void 0 : Number(match[1]);
+}
 function extractOutputMeta(toolName, output, input) {
   if (toolName === "disclose_context" && typeof output === "string") {
     return output.startsWith("Skill directory: ") ? { skillLoaded: true } : void 0;
@@ -2425,15 +2435,15 @@ function processHook(raw, cliEvent) {
     const responseSuccess = responseObj === void 0 ? void 0 : responseObj.success !== void 0 ? responseObj.success : responseObj.result_type !== void 0 ? responseObj.result_type !== "failure" : void 0;
     const details = data.tool_response_details;
     const detailsSuccess = details !== null && typeof details === "object" && !Array.isArray(details) ? details.success : void 0;
-    const copilotExitCode = copilotShellExitCode(toolName, toolResponse);
+    const textExitCode = copilotShellExitCode(toolName, toolResponse) ?? devinShellExitCode(toolName, toolResponse);
     const kiroExitCode = kiroShellExitCode(toolName, details);
     event = {
       mode: "post",
       tool: toolName,
       timestamp,
       outputSize: sizeOf(toolResponse),
-      success: copilotExitCode !== void 0 && isShellFailure(
-        copilotExitCode,
+      success: textExitCode !== void 0 && isShellFailure(
+        textExitCode,
         data.tool_input?.command
       ) ? false : kiroExitCode !== void 0 ? !isShellFailure(
         kiroExitCode,
@@ -2446,10 +2456,10 @@ function processHook(raw, cliEvent) {
     const postInputMeta = extractInputMeta(toolName, data.tool_input);
     if (postInputMeta !== void 0) event.toolInput = postInputMeta;
     const outputMeta = extractOutputMeta(toolName, toolResponse, data.tool_input);
-    if (outputMeta !== void 0 || copilotExitCode !== void 0 || kiroExitCode !== void 0) {
+    if (outputMeta !== void 0 || textExitCode !== void 0 || kiroExitCode !== void 0) {
       event.toolOutput = {
         ...outputMeta,
-        ...copilotExitCode !== void 0 && { exitCode: copilotExitCode },
+        ...textExitCode !== void 0 && { exitCode: textExitCode },
         ...kiroExitCode !== void 0 && { exitCode: kiroExitCode }
       };
     }
