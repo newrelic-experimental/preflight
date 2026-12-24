@@ -11,6 +11,7 @@ export const PLATFORM_NAMES = [
   'kiro',
   'droid',
   'gemini-cli',
+  'qwen-code',
   'cline',
   'codex',
   'opencode',

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { loadPlatformFixture } from '../../test/fixtures/platforms/platform-fixture.js';
 import { UNATTRIBUTED_BREADCRUMB_WRITER as PUBLIC_UNATTRIBUTED_WRITER } from '../index.js';
 import { generateCopilotHooksFile } from '../install/copilot-install-helper.js';
 import { AmazonQAdapter } from './amazon-q-adapter.js';
@@ -22,6 +23,7 @@ import { KiloCodeAdapter } from './kilo-code-adapter.js';
 import { KiroAdapter } from './kiro-adapter.js';
 import { OpencodeAdapter } from './opencode-adapter.js';
 import { PiAdapter } from './pi-adapter.js';
+import { QWEN_CODE_ENV_SIGNAL, QwenCodeAdapter } from './qwen-code-adapter.js';
 import {
   PlatformRegistry,
   createDefaultRegistry,
@@ -62,6 +64,10 @@ const ENV_KEYS = [
   'KIRO_IDE',
   'KIRO_VERSION',
   'PI_CODING_AGENT',
+  QWEN_CODE_ENV_SIGNAL,
+  'QWEN_PROJECT_DIR',
+  'CLAUDE_PROJECT_DIR',
+  'GEMINI_PROJECT_DIR',
   'NEW_RELIC_AI_COPILOT_DIR',
 ];
 
@@ -288,6 +294,39 @@ describe('PlatformRegistry', () => {
       process.env.MCP_CLIENT = 'devin';
       const detected = createDefaultRegistry().detect();
       expect(detected!.platformName).toBe('devin');
+    });
+
+    it('detects Qwen Code from QWEN_CODE_CLI, which every process Qwen starts sees', () => {
+      process.env.QWEN_CODE_CLI = '1';
+      expect(createDefaultRegistry().detect()?.platformName).toBe('qwen-code');
+    });
+
+    // A Qwen hook also sees Claude Code's and Gemini CLI's project-dir names, so
+    // neither of those adapters may claim it.
+    it('detects Qwen Code, not Claude Code or Gemini CLI, from the env names a recorded Qwen hook saw', () => {
+      const { hookEnvNames } = loadPlatformFixture('qwen-code', 'read-edit-shell');
+      expect(hookEnvNames).toEqual(
+        expect.arrayContaining(['CLAUDE_PROJECT_DIR', 'GEMINI_PROJECT_DIR', QWEN_CODE_ENV_SIGNAL]),
+      );
+      for (const name of hookEnvNames) {
+        if (!(name in savedEnv)) savedEnv[name] = process.env[name];
+        process.env[name] = '1';
+      }
+      expect(createDefaultRegistry().detect()?.platformName).toBe('qwen-code');
+    });
+
+    it('does not detect Qwen Code from the project-dir names alone', () => {
+      process.env.CLAUDE_PROJECT_DIR = '/p';
+      process.env.GEMINI_PROJECT_DIR = '/p';
+      process.env.QWEN_PROJECT_DIR = '/p';
+      expect(createDefaultRegistry().detect()?.platformName).toBe('generic-mcp');
+    });
+
+    it('selects Qwen Code over an inherited Claude Code signal when MCP_CLIENT names qwen-code', () => {
+      process.env.CLAUDECODE = '1';
+      process.env.QWEN_CODE_CLI = '1';
+      process.env.MCP_CLIENT = 'qwen-code';
+      expect(createDefaultRegistry().detect()?.platformName).toBe('qwen-code');
     });
 
     it('prioritizes Claude Code over Cursor when both are present', () => {
@@ -619,7 +658,7 @@ describe('createDefaultRegistry', () => {
     const registry = createDefaultRegistry();
     const registered = registry.getRegistered();
 
-    expect(registered).toHaveLength(19);
+    expect(registered).toHaveLength(20);
     expect(registered[0]).toBeInstanceOf(ClaudeCodeAdapter);
     expect(registered[1]).toBeInstanceOf(CursorAdapter);
     expect(registered[2]).toBeInstanceOf(DevinAdapter);
@@ -632,13 +671,14 @@ describe('createDefaultRegistry', () => {
     expect(registered[9]).toBeInstanceOf(KiroAdapter);
     expect(registered[10]).toBeInstanceOf(DroidAdapter);
     expect(registered[11]).toBeInstanceOf(GeminiCliAdapter);
-    expect(registered[12]).toBeInstanceOf(ClineAdapter);
-    expect(registered[13]).toBeInstanceOf(CodexAdapter);
-    expect(registered[14]).toBeInstanceOf(OpencodeAdapter);
-    expect(registered[15]).toBeInstanceOf(KiloCodeAdapter);
-    expect(registered[16]).toBeInstanceOf(PiAdapter);
-    expect(registered[17]).toBeInstanceOf(AntigravityAdapter);
-    expect(registered[18]).toBeInstanceOf(GenericMcpAdapter);
+    expect(registered[12]).toBeInstanceOf(QwenCodeAdapter);
+    expect(registered[13]).toBeInstanceOf(ClineAdapter);
+    expect(registered[14]).toBeInstanceOf(CodexAdapter);
+    expect(registered[15]).toBeInstanceOf(OpencodeAdapter);
+    expect(registered[16]).toBeInstanceOf(KiloCodeAdapter);
+    expect(registered[17]).toBeInstanceOf(PiAdapter);
+    expect(registered[18]).toBeInstanceOf(AntigravityAdapter);
+    expect(registered[19]).toBeInstanceOf(GenericMcpAdapter);
   });
 
   it('includes zed, continue, amazon-q, kiro, droid, gemini-cli, cline, codex, opencode, kilocode, pi, and antigravity adapters', () => {
@@ -690,6 +730,7 @@ const EXPECTED_SUPPORT_TIERS: Readonly<Record<string, PlatformSupportTier>> = {
   cline: 'community',
   droid: 'community',
   'gemini-cli': 'community',
+  'qwen-code': 'community',
   codex: 'community',
   opencode: 'community',
   kilocode: 'community',
@@ -743,6 +784,7 @@ describe('capabilities', () => {
       kiro: ['kiro', UNATTRIBUTED_BREADCRUMB_WRITER],
       droid: ['droid'],
       'gemini-cli': ['gemini-cli'],
+      'qwen-code': ['qwen-code'],
       cline: [],
       codex: ['codex'],
       opencode: ['opencode'],
@@ -828,6 +870,13 @@ describe('capabilities', () => {
     const registry = createDefaultRegistry();
     const geminiCli = registry.getRegistered().find((a) => a.platformName === 'gemini-cli')!;
     expect(geminiCli.capabilities.instructionFilePaths).toContain('GEMINI.md');
+  });
+
+  it('qwen-code declares QWEN.md and AGENTS.md as instruction file paths', () => {
+    const qwen = createDefaultRegistry()
+      .getRegistered()
+      .find((a) => a.platformName === 'qwen-code')!;
+    expect(qwen.capabilities.instructionFilePaths).toEqual(['QWEN.md', 'AGENTS.md']);
   });
 
   it('cline declares .clinerules/ as an instruction file path', () => {

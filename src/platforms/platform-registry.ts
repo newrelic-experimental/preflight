@@ -16,6 +16,7 @@ import { KiloCodeAdapter } from './kilo-code-adapter.js';
 import { KiroAdapter } from './kiro-adapter.js';
 import { OpencodeAdapter } from './opencode-adapter.js';
 import { PiAdapter } from './pi-adapter.js';
+import { QwenCodeAdapter } from './qwen-code-adapter.js';
 import { canonicalPlatformName, ENGINE_ENV_KEYS } from './platform-names.js';
 import type { PlatformAdapter, PlatformSupportTier, PlatformVisibilityLevel } from './types.js';
 import { DevinAdapter } from './devin-adapter.js';
@@ -114,6 +115,7 @@ export function createDefaultRegistry(): PlatformRegistry {
   registry.register(new KiroAdapter());
   registry.register(new DroidAdapter());
   registry.register(new GeminiCliAdapter());
+  registry.register(new QwenCodeAdapter());
   registry.register(new ClineAdapter());
   registry.register(new CodexAdapter());
   registry.register(new OpencodeAdapter());

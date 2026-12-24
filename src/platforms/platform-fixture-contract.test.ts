@@ -7,6 +7,7 @@ import {
 import { CopilotAdapter } from './copilot-adapter.js';
 import { DevinAdapter } from './devin-adapter.js';
 import { KiroAdapter } from './kiro-adapter.js';
+import { QwenCodeAdapter } from './qwen-code-adapter.js';
 import type { PlatformAdapter } from './types.js';
 
 /**
@@ -52,6 +53,15 @@ const EXPECTED_RECORDED_NAME: Record<string, Record<string, string>> = {
   // Devin CLI and Devin Desktop send the same lowercase names.
   'devin-cli': { read: 'Read', edit: 'Edit', exec: 'Bash', run_subagent: 'Agent' },
   'devin-desktop': { read: 'Read', edit: 'Edit', exec: 'Bash', run_subagent: 'Agent' },
+  'qwen-code': {
+    read_file: 'Read',
+    write_file: 'Write',
+    edit: 'Edit',
+    run_shell_command: 'Bash',
+    glob: 'Glob',
+    grep_search: 'Grep',
+    agent: 'Agent',
+  },
 };
 
 /**
@@ -83,6 +93,10 @@ const UNMAPPED_ON_PURPOSE: Record<string, Record<string, string>> = {
     mcp__echo__echo: 'MCP tool named mcp__<server>__<tool>',
     mcp_list_tools: "Devin meta tool that lists a server's tools, not a file or shell operation",
   },
+  'qwen-code': {
+    mcp__echo__echo: 'MCP tool named mcp__<server>__<tool>',
+    tool_search: 'Qwen meta tool that loads a deferred tool, not a file or shell operation',
+  },
 };
 
 /**
@@ -93,6 +107,7 @@ const UNMAPPED_ON_PURPOSE: Record<string, Record<string, string>> = {
 function adapterFor(platform: string): PlatformAdapter {
   if (platform.startsWith('kiro')) return new KiroAdapter();
   if (platform.startsWith('devin')) return new DevinAdapter();
+  if (platform === 'qwen-code') return new QwenCodeAdapter();
   return new CopilotAdapter();
 }
 

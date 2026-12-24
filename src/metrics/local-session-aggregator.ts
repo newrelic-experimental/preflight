@@ -90,7 +90,7 @@ export interface ModelBreakdownTally {
  * Platforms whose hooks never name a session the engine can resolve, so no
  * engine estimates their conversations: only this rollup can.
  */
-const ESTIMATED_PLATFORMS: ReadonlySet<string> = new Set(['cursor', 'devin']);
+const ESTIMATED_PLATFORMS: ReadonlySet<string> = new Set(['cursor', 'devin', 'qwen-code']);
 
 /** How the rollup prices and gates a byte-size estimate. */
 export interface ByteEstimator {
@@ -569,7 +569,7 @@ export class LocalSessionAggregator {
   }
 
   /**
-   * Estimates a Cursor or Devin call from its payload sizes, as the engine
+   * Estimates a Cursor, Devin or Qwen Code call from its payload sizes, as the engine
    * does for its own session before its first report. The estimate is
    * provisional in the ledger, so any writer's replaying report retires it.
    */
