@@ -21,6 +21,7 @@ import { HookEventProcessor } from './event-processor.js';
 import { LocalStore } from '../storage/local-store.js';
 import type { HookEvent } from '../storage/types.js';
 import { CostTracker } from '../metrics/cost-tracker.js';
+import { findLogLine } from '../__test-utils__/log-output.js';
 import { tokenUsageFromTokenEvent } from '../metrics/token-usage.js';
 import { TurnCostAttributor } from '../metrics/turn-cost-attributor.js';
 
@@ -252,6 +253,25 @@ describe('ParentTranscriptWatcher', () => {
     watcher.poll();
     watcher.poll();
     expect(readTokenEvents().map((e) => e.messageId)).toEqual(['msg_1']);
+  });
+
+  it('logs the cause of an error, not just the watcher name', () => {
+    const notADir = join(storagePath, 'projects-is-a-file');
+    writeFileSync(notADir, '');
+    const watcher = new ParentTranscriptWatcher({
+      storagePath,
+      projectsDir: notADir,
+      parentSessionId: SESSION_ID,
+    });
+    const logged = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      watcher.poll();
+      expect(findLogLine(logged, 'ParentTranscriptWatcher error')).toMatchObject({
+        error: expect.stringContaining('ENOTDIR'),
+      });
+    } finally {
+      logged.mockRestore();
+    }
   });
 
   it('warns once a minute, with a count, while the buffer stays unwritable', () => {

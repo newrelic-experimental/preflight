@@ -661,7 +661,7 @@ export class CopilotUsageWatcher {
 
   private recordError(err: unknown): void {
     const message = err instanceof Error ? err.message : String(err);
-    logger.warn('CopilotUsageWatcher error', { message: message.slice(0, 200) });
+    logger.warn('CopilotUsageWatcher error', { error: message.slice(0, 200) });
   }
 }
 

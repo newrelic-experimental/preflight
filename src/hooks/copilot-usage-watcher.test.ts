@@ -13,7 +13,7 @@ import {
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { getLogOutput } from '../__test-utils__/log-output.js';
+import { findLogLine, getLogOutput } from '../__test-utils__/log-output.js';
 import { LocalStore } from '../storage/local-store.js';
 import { CopilotUsageWatcher, defaultWorkspaceStorageRoots } from './copilot-usage-watcher.js';
 
@@ -662,6 +662,22 @@ describe('CopilotUsageWatcher', () => {
     } finally {
       errorSpy.mockRestore();
       rmSync(emptyRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('logs the cause of an error, not just the watcher name', () => {
+    if (process.getuid?.() === 0) return; // root bypasses permission checks
+    writeFileSync(logPath, makeLlmRequestLine({ responseId: 'resp_1' }) + '\n');
+    chmodSync(logPath, 0o000);
+    const logged = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      makeWatcher().poll();
+      expect(findLogLine(logged, 'CopilotUsageWatcher error')).toMatchObject({
+        error: expect.stringContaining('EACCES'),
+      });
+    } finally {
+      logged.mockRestore();
+      chmodSync(logPath, 0o600);
     }
   });
 

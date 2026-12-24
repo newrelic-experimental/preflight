@@ -46,3 +46,20 @@ interface StderrSpyShape {
 export function getLogOutput(stderrSpy: StderrSpyShape, separator: string = ''): string {
   return stderrSpy.mock.calls.map((c) => String(c[0])).join(separator);
 }
+
+/**
+ * Parse the captured log lines and return the first whose canonical
+ * `message` equals `message`, or `undefined` when none does. Use it to assert
+ * on a line's data fields, which `.toContain(...)` on raw text cannot tell
+ * apart from the message itself.
+ */
+export function findLogLine(
+  stderrSpy: StderrSpyShape,
+  message: string,
+): Record<string, unknown> | undefined {
+  return getLogOutput(stderrSpy, '\n')
+    .split('\n')
+    .filter((line) => line.trim() !== '')
+    .map((line) => JSON.parse(line) as Record<string, unknown>)
+    .find((entry) => entry.message === message);
+}

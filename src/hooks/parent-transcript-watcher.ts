@@ -708,7 +708,7 @@ export class ParentTranscriptWatcher {
 
   private recordError(err: unknown): void {
     const message = err instanceof Error ? err.message : String(err);
-    logger.warn('ParentTranscriptWatcher error', { message: message.slice(0, 200) });
+    logger.warn('ParentTranscriptWatcher error', { error: message.slice(0, 200) });
   }
 }
 

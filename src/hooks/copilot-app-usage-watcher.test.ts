@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { getLogOutput } from '../__test-utils__/log-output.js';
+import { findLogLine, getLogOutput } from '../__test-utils__/log-output.js';
 import { LocalStore } from '../storage/local-store.js';
 import { CopilotAppUsageWatcher } from './copilot-app-usage-watcher.js';
 
@@ -114,6 +114,23 @@ describe('CopilotAppUsageWatcher', () => {
       localStore: overrides?.localStore,
     });
   }
+
+  it('logs the cause of an error, not just the watcher name', () => {
+    createDb(dbPath);
+    upsertRow(dbPath, {
+      id: SESSION_ID,
+      model: 'claude-opus-4-7',
+      total_input_tokens: 100,
+      total_output_tokens: 10,
+      total_cached_tokens: 0,
+      total_reasoning_tokens: 0,
+    });
+    mkdirSync(join(storagePath, `.copilot-app-usage-pos-${SESSION_ID}`));
+    makeWatcher().poll();
+    expect(findLogLine(stderrSpy, 'CopilotAppUsageWatcher error')).toMatchObject({
+      error: expect.stringContaining('EISDIR'),
+    });
+  });
 
   it('emits one token event on the first poll with input/cache/output split from totals', () => {
     createDb(dbPath);
@@ -290,6 +307,9 @@ describe('CopilotAppUsageWatcher', () => {
       .split('\n')
       .filter((line) => line.includes('schema drift or lock'));
     expect(warnLines).toHaveLength(1);
+    expect(
+      findLogLine(stderrSpy, 'CopilotAppUsageWatcher: data.db read failed (schema drift or lock)'),
+    ).toMatchObject({ error: expect.stringContaining('total_cached_tokens') });
   });
 
   it('skips rows whose id is not a UUID', () => {

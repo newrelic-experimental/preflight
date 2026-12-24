@@ -505,6 +505,6 @@ export class WorkflowWatcher {
     const code = (err as { code?: string }).code ?? 'UNKNOWN';
     const cls = err instanceof Error ? err.constructor.name : 'Error';
     this.lastError = { code: String(code).slice(0, 80), class: String(cls).slice(0, 80) };
-    logger.warn('WorkflowWatcher error', { code, message: message.slice(0, 200) });
+    logger.warn('WorkflowWatcher error', { code, error: message.slice(0, 200) });
   }
 }

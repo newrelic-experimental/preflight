@@ -28,6 +28,7 @@ import { LocalStore } from '../storage/local-store.js';
 import { CostTracker } from '../metrics/cost-tracker.js';
 import { buildCostTrackerSeed } from '../metrics/cost-tracker-seed.js';
 import type { FullSessionSummary } from '../storage/session-store.js';
+import { findLogLine } from '../__test-utils__/log-output.js';
 
 // Only statSync, openSync, readdirSync and writeFileSync are wrapped as spies
 // (everything else delegates to the real implementation) — needed to prove the
@@ -2086,7 +2087,15 @@ describe('SubagentWatcher.readLiveTails (on-demand read at hook intake)', () => 
     watcher.poll();
     appendFileSync(agentJsonl, toolUseLine('msg_1', 'toolu_sub_1') + '\n');
 
-    expect(watcher.readLiveTails(PARENT_SESSION)).toBe(1);
+    const logged = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(watcher.readLiveTails(PARENT_SESSION)).toBe(1);
+      expect(findLogLine(logged, 'SubagentWatcher error')).toMatchObject({
+        error: 'consumer bug',
+      });
+    } finally {
+      logged.mockRestore();
+    }
     watcher.poll();
     expect(bufferedTurns().map((t) => t.messageId)).toEqual(['msg_1']);
   });

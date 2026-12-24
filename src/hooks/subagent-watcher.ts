@@ -1527,7 +1527,7 @@ export class SubagentWatcher {
     const cls = err instanceof Error ? err.constructor.name : 'Error';
     this.lastError = { code: String(code).slice(0, 80), class: String(cls).slice(0, 80) };
     if (throttle) throttle.warn(err, throttleKey);
-    else logger.warn('SubagentWatcher error', { code, message: message.slice(0, 200) });
+    else logger.warn('SubagentWatcher error', { code, error: message.slice(0, 200) });
   }
 }
 
