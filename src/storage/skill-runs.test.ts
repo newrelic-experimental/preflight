@@ -8,7 +8,9 @@ import {
   makePersistedRun as makeRun,
   SKILL_RUN_SESSION_ID as SESSION_ID,
 } from '../__test-utils__/skill-runs.js';
+import type { SessionTracker } from '../metrics/session-tracker.js';
 import {
+  buildSessionSummary,
   deserializeFullSessionSummary,
   mergeSummaries,
   SessionStore,
@@ -82,10 +84,7 @@ describe('unionSkillRuns', () => {
       [makeRun({ runId: 'b', endedAt: 30_000 }), makeRun({ runId: 'a', outcome: 'unknown' })],
       [makeRun({ runId: 'a', outcome: 'failed' })],
     );
-    expect(merged?.map((r) => [r.runId, r.outcome])).toEqual([
-      ['a', 'failed'],
-      ['b', 'succeeded'],
-    ]);
+    expect(merged?.map((r) => `${r.runId}:${r.outcome}`)).toEqual(['a:failed', 'b:succeeded']);
   });
 
   it('drops the oldest runs past the cap', () => {
@@ -96,15 +95,12 @@ describe('unionSkillRuns', () => {
     expect(kept).toHaveLength(MAX_PERSISTED_SKILL_RUNS);
     expect(kept[0]!.runId).toBe('r2');
   });
-
-  it('leaves both sides absent as absent', () => {
-    expect(unionSkillRuns(undefined, undefined)).toBeUndefined();
-  });
 });
 
 describe('parseSkillRuns', () => {
   it('reads a file without the field as absent', () => {
     expect(parseSkillRuns(undefined)).toBeUndefined();
+    expect(unionSkillRuns(undefined, undefined)).toBeUndefined();
     expect(makeSummary().skillRuns).toBeUndefined();
   });
 
@@ -149,6 +145,19 @@ describe('skill runs on a session file', () => {
     );
     const loaded = new SessionStore({ storagePath: dir }).loadSession(SESSION_ID);
     expect(loaded?.skillRuns?.map((r) => r.runId)).toEqual(['first', 'later']);
+  });
+
+  it('puts the given runs on the engine own session summary', () => {
+    const sessionTracker = {
+      getMetrics: () => ({ sessionId: SESSION_ID, sessionStartTime: 1_000, toolCallCount: 0 }),
+    } as unknown as SessionTracker;
+    const runs = [makeRun()];
+    expect(
+      buildSessionSummary({ sessionTracker, developer: 'dev', skillRuns: runs }).skillRuns,
+    ).toBe(runs);
+    expect(buildSessionSummary({ sessionTracker, developer: 'dev' })).not.toHaveProperty(
+      'skillRuns',
+    );
   });
 
   it('keeps runs from either side of a merge', () => {

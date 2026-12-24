@@ -86,12 +86,17 @@ describe('LocalSessionAggregator', () => {
       inferredOutcome: 'succeeded' as const,
     };
     agg.recordSkillRun(run, outcome);
+    agg.recordSkillRun(
+      { ...run, stamp: { ...run.stamp, runId: 'run-2' }, endedAt: 30_000 },
+      outcome,
+    );
     agg.recordSkillRun({ ...run, sessionId: 'b243754c-f742-40b7-bf1a-7dc01ad1932f' }, outcome);
 
     expect(agg.isUnsaved(REAL_ID)).toBe(true);
-    expect(agg.skillRunsOf(REAL_ID).map((r) => r.runId)).toEqual(['run-1']);
+    expect(agg.skillRunsOf(REAL_ID).map((r) => r.runId)).toEqual(['run-1', 'run-2']);
     const [summary] = summariesOf(agg);
-    expect((summary?.skillRuns as Array<{ runId: string }>).map((r) => r.runId)).toEqual(['run-1']);
+    const savedIds = (summary?.skillRuns as Array<{ runId: string }>).map((r) => r.runId);
+    expect(savedIds).toEqual(['run-1', 'run-2']);
     expect(summariesOf(agg)).toHaveLength(1);
   });
 
