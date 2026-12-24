@@ -164,7 +164,8 @@ describe('QwenCodeAdapter', () => {
     it('documents the settings file, every event the collector records, and the MCP_CLIENT stamp', () => {
       const instructions = adapter.getHookInstallInstructions();
       expect(instructions).toContain('~/.qwen/settings.json');
-      expect(instructions).toContain('MCP_CLIENT=qwen-code preflight-collector');
+      expect(instructions).toContain('"command": "preflight-collector"');
+      expect(instructions).toContain('"env": { "MCP_CLIENT": "qwen-code" }');
       expect(instructions).toContain('-e MCP_CLIENT=qwen-code');
       for (const event of [
         'SessionStart',
