@@ -60,6 +60,25 @@ describe('ThrottledWarning', () => {
     expect(warn).toHaveBeenCalledTimes(1);
   });
 
+  it('drops a key that has not logged for five minutes once a new key fails', () => {
+    throttle.warn(new Error('x'), '/gone.jsonl');
+    throttle.warn(new Error('x'), '/gone.jsonl');
+
+    jest.advanceTimersByTime(5 * 60_000);
+    throttle.warn(new Error('x'), '/new.jsonl');
+    throttle.warn(new Error('x'), '/gone.jsonl');
+    expect(warn).toHaveBeenLastCalledWith('read deferred', { error: 'x', suppressed: 0 });
+  });
+
+  it('keeps a stale key when no new key fails', () => {
+    throttle.warn(new Error('x'), '/a.jsonl');
+    throttle.warn(new Error('x'), '/a.jsonl');
+
+    jest.advanceTimersByTime(5 * 60_000);
+    throttle.warn(new Error('x'), '/a.jsonl');
+    expect(warn).toHaveBeenLastCalledWith('read deferred', { error: 'x', suppressed: 1 });
+  });
+
   it('throttles each key independently', () => {
     throttle.warn(new Error('x'), '/a.jsonl');
     throttle.warn(new Error('x'), '/b.jsonl');
