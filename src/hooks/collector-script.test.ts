@@ -3123,8 +3123,9 @@ describe('collector-script', () => {
           });
         });
 
-        // In process, not through a pipe: the point is the pattern's speed, and a
-        // payload this large reaches a piped hook in pieces on some hosts.
+        // In process, not through the built hook: the point is the pattern's speed,
+        // and on Linux a payload this large can make the hook's stdin read fail with
+        // EAGAIN, which the hook swallows.
         it('reads an exec result of a hundred thousand blank lines without stalling', () => {
           const previous = process.env.MCP_CLIENT;
           process.env.MCP_CLIENT = 'devin';
