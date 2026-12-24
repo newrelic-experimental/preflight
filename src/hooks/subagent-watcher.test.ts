@@ -28,6 +28,7 @@ import { LocalStore } from '../storage/local-store.js';
 import { CostTracker } from '../metrics/cost-tracker.js';
 import { buildCostTrackerSeed } from '../metrics/cost-tracker-seed.js';
 import type { FullSessionSummary } from '../storage/session-store.js';
+import { findLogLine, findLogLines } from '../__test-utils__/log-output.js';
 
 // Only statSync, openSync, readdirSync and writeFileSync are wrapped as spies
 // (everything else delegates to the real implementation) — needed to prove the
@@ -2074,6 +2075,28 @@ describe('SubagentWatcher.readLiveTails (on-demand read at hook intake)', () => 
     expect(watcher.readLiveTails(PARENT_SESSION)).toBe(0);
   });
 
+  it('logs a failure that repeats every poll once a minute, with a count', () => {
+    const notADir = join(storagePath, 'projects-is-a-file');
+    writeFileSync(notADir, '');
+    const watcher = new SubagentWatcher({ storagePath, projectsDir: notADir });
+    const logged = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const start = Date.now();
+    const now = jest.spyOn(Date, 'now').mockReturnValue(start);
+    try {
+      for (let i = 0; i < 3; i++) watcher.poll();
+      expect(findLogLines(logged, 'SubagentWatcher error')).toHaveLength(1);
+
+      now.mockReturnValue(start + 61_000);
+      watcher.poll();
+      const lines = findLogLines(logged, 'SubagentWatcher error');
+      expect(lines).toHaveLength(2);
+      expect(lines[1]).toMatchObject({ code: 'ENOTDIR', suppressed: 2 });
+    } finally {
+      now.mockRestore();
+      logged.mockRestore();
+    }
+  });
+
   it('keeps going when onTurnRead throws', () => {
     const watcher = new SubagentWatcher({
       storagePath,
@@ -2086,7 +2109,15 @@ describe('SubagentWatcher.readLiveTails (on-demand read at hook intake)', () => 
     watcher.poll();
     appendFileSync(agentJsonl, toolUseLine('msg_1', 'toolu_sub_1') + '\n');
 
-    expect(watcher.readLiveTails(PARENT_SESSION)).toBe(1);
+    const logged = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(watcher.readLiveTails(PARENT_SESSION)).toBe(1);
+      expect(findLogLine(logged, 'SubagentWatcher error')).toMatchObject({
+        error: 'consumer bug',
+      });
+    } finally {
+      logged.mockRestore();
+    }
     watcher.poll();
     expect(bufferedTurns().map((t) => t.messageId)).toEqual(['msg_1']);
   });

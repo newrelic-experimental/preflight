@@ -339,6 +339,7 @@ export class SubagentWatcher {
     logger,
     'SubagentWatcher read deferred to the next poll',
   );
+  private readonly errorWarning = new ThrottledWarning(logger, 'SubagentWatcher error');
 
   private intervalId: ReturnType<typeof setInterval> | null = null;
   private healthIntervalId: ReturnType<typeof setInterval> | null = null;
@@ -494,8 +495,9 @@ export class SubagentWatcher {
       }
       this.evictStalePartials(files);
       this.maybeRunCostSelfCheck();
+      this.errorWarning.succeeded('poll');
     } catch (err) {
-      this.recordError(err);
+      this.recordError(err, 'poll');
     }
   }
 
@@ -561,8 +563,9 @@ export class SubagentWatcher {
         turns += read.turns;
         byteBudget -= read.bytes;
       }
+      this.errorWarning.succeeded('readLiveTails');
     } catch (err) {
-      this.recordError(err);
+      this.recordError(err, 'readLiveTails');
     }
     return turns;
   }
@@ -713,9 +716,10 @@ export class SubagentWatcher {
     try {
       projectEntries = readdirSync(this.projectsDir);
     } catch (err) {
-      this.recordError(err);
+      this.recordError(err, this.projectsDir);
       return out;
     }
+    this.errorWarning.succeeded(this.projectsDir);
     for (const project of projectEntries) {
       const projectPath = join(this.projectsDir, project);
       let stat;
@@ -981,8 +985,9 @@ export class SubagentWatcher {
       fd = openSync(file.path, 'r');
       buf = Buffer.allocUnsafe(toRead);
       actuallyRead = readSync(fd, buf, 0, toRead, startCursor.bytePos);
+      this.errorWarning.succeeded(file.path);
     } catch (err) {
-      this.recordError(err);
+      this.recordError(err, file.path);
       this.consumedBytesByPath.delete(file.path);
       if (fd !== null) {
         try {
@@ -1102,7 +1107,7 @@ export class SubagentWatcher {
       );
       this.writeCursor(cursorPath, nextBytePos, newPartial, file.path);
     } catch (err) {
-      this.recordError(err, this.retryWarning, file.path);
+      this.recordError(err, file.path, this.retryWarning);
       this.decoderByPath.delete(file.path);
       this.consumedBytesByPath.delete(file.path);
       return nothingRead;
@@ -1156,8 +1161,9 @@ export class SubagentWatcher {
     if (this.onTurnRead === undefined) return;
     try {
       this.onTurnRead(event);
+      this.errorWarning.succeeded('onTurnRead');
     } catch (err) {
-      this.recordError(err);
+      this.recordError(err, 'onTurnRead');
     }
   }
 
@@ -1283,8 +1289,9 @@ export class SubagentWatcher {
       lines.pop();
       const lastLine = lastNonEmpty(lines);
       if (lastLine !== undefined) this.tailKindByPath.set(path, this.tailKind(lastLine));
+      this.errorWarning.succeeded(`probe:${path}`);
     } catch (err) {
-      this.recordError(err);
+      this.recordError(err, `probe:${path}`);
     } finally {
       if (fd !== null) {
         try {
@@ -1395,8 +1402,9 @@ export class SubagentWatcher {
     const sessionId = this.parentSessionFilter ?? 'health';
     try {
       this.appendToParentBuffer(sessionId, event);
+      this.errorWarning.succeeded('health');
     } catch (err) {
-      this.recordError(err);
+      this.recordError(err, 'health');
     }
   }
 
@@ -1466,8 +1474,9 @@ export class SubagentWatcher {
         if (now - v < SCHEMA_FINGERPRINT_REEMIT_MS * 24) out[k] = v;
       }
       writeFileSync(path, JSON.stringify(out), { mode: 0o600 });
+      this.errorWarning.succeeded(path);
     } catch (err) {
-      this.recordError(err);
+      this.recordError(err, path);
     }
   }
 
@@ -1499,8 +1508,9 @@ export class SubagentWatcher {
     let result: { trackedUsd: number; groundTruthUsd: number };
     try {
       result = this.costSelfCheck();
+      this.errorWarning.succeeded('costSelfCheck');
     } catch (err) {
-      this.recordError(err);
+      this.recordError(err, 'costSelfCheck');
       return;
     }
     const denom = Math.max(result.groundTruthUsd, 1e-9);
@@ -1521,13 +1531,12 @@ export class SubagentWatcher {
     });
   }
 
-  private recordError(err: unknown, throttle?: ThrottledWarning, throttleKey?: string): void {
-    const message = err instanceof Error ? err.message : String(err);
+  /** Logs through a per-key throttle, so a failure that repeats every poll logs once a minute. */
+  private recordError(err: unknown, key: string, throttle = this.errorWarning): void {
     const code = (err as { code?: string }).code ?? 'UNKNOWN';
     const cls = err instanceof Error ? err.constructor.name : 'Error';
     this.lastError = { code: String(code).slice(0, 80), class: String(cls).slice(0, 80) };
-    if (throttle) throttle.warn(err, throttleKey);
-    else logger.warn('SubagentWatcher error', { code, message: message.slice(0, 200) });
+    throttle.warn(err, key);
   }
 }
 

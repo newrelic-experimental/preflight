@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CostTracker } from '../metrics/cost-tracker.js';
+import { findLogLine, findLogLines } from '../__test-utils__/log-output.js';
 import { makeUsage } from '../__test-utils__/token-usage.js';
 import { WorkflowWatcher } from './workflow-watcher.js';
 import type {
@@ -107,6 +108,50 @@ describe('WorkflowWatcher', () => {
     expect(runs[0].observed_phases).toBe(2);
     expect(runs[0].incomplete).toBe(false);
     expect(health.some((h) => h.event === 'discovered_workflow')).toBe(true);
+  });
+
+  it('logs the cause and code of an error, not just the watcher name', () => {
+    writeFileSync(join(wfDir, 'wf_abc12345-6dd.json'), makeWfJson());
+    const watcher = new WorkflowWatcher({
+      storagePath,
+      projectsDir,
+      parentSessionId: PARENT_SESSION,
+    });
+    watcher.setOnRun(() => {
+      throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' });
+    });
+    const logged = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      watcher.poll();
+      expect(findLogLine(logged, 'WorkflowWatcher error')).toMatchObject({
+        code: 'SQLITE_BUSY',
+        error: 'database is locked',
+      });
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
+  it('logs a failure that repeats every poll once a minute, with a count', () => {
+    const notADir = join(storagePath, 'projects-is-a-file');
+    writeFileSync(notADir, '');
+    const watcher = new WorkflowWatcher({ storagePath, projectsDir: notADir });
+    const logged = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const start = Date.now();
+    const now = jest.spyOn(Date, 'now').mockReturnValue(start);
+    try {
+      for (let i = 0; i < 3; i++) watcher.poll();
+      expect(findLogLines(logged, 'WorkflowWatcher error')).toHaveLength(1);
+
+      now.mockReturnValue(start + 61_000);
+      watcher.poll();
+      const lines = findLogLines(logged, 'WorkflowWatcher error');
+      expect(lines).toHaveLength(2);
+      expect(lines[1]).toMatchObject({ code: 'ENOTDIR', suppressed: 2 });
+    } finally {
+      now.mockRestore();
+      logged.mockRestore();
+    }
   });
 
   it('does not re-emit on unchanged mtime', () => {
