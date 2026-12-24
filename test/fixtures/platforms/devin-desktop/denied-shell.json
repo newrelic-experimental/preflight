@@ -1,0 +1,72 @@
+{
+  "meta": {
+    "platform": "devin-desktop",
+    "surface": "app",
+    "toolVersion": "3.18.2",
+    "capturedOn": "2026-12-24",
+    "scenario": "denied-shell",
+    "description": "Run a shell command and deny the approval request",
+    "hookLabelSource": "payload"
+  },
+  "hookEnvNames": [
+    "DEVIN_COMPUTER_USE_HELPER",
+    "DEVIN_FD_PATH",
+    "DEVIN_PROJECT_DIR",
+    "DEVIN_RG_PATH",
+    "MCP_CLIENT",
+    "WINDSURF_CODEIUM_DIR",
+    "WINDSURF_EXT_HOST_PID",
+    "WINDSURF_HOST_API_SERVER_URL",
+    "WINDSURF_IDE_TYPE"
+  ],
+  "events": [
+    {
+      "hook": "UserPromptSubmit",
+      "payload": {
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": "Run the shell command: touch denied.txt.",
+        "source": "user",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "exec",
+        "tool_input": {
+          "command": "touch denied.txt",
+          "workdir": "/work/project"
+        },
+        "tool_use_id": "fixture-call-0001",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "PermissionRequest",
+      "payload": {
+        "hook_event_name": "PermissionRequest",
+        "tool_name": "exec",
+        "tool_input": {
+          "command": "touch denied.txt",
+          "workdir": "/work/project"
+        },
+        "tool_use_id": "fixture-call-0001",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "Stop",
+      "payload": {
+        "hook_event_name": "Stop",
+        "stop_hook_active": false,
+        "last_assistant_message": "The command was rejected, so `denied.txt` was not created.",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    }
+  ]
+}

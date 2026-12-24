@@ -3258,6 +3258,70 @@ describe('collector-script', () => {
       });
     });
 
+    describe('devin-desktop scenarios', () => {
+      const stamped = { MCP_CLIENT: 'devin', CLAUDECODE: undefined };
+
+      function processed(scenario: string, stop = false): ToolCallRecord[] {
+        replay('devin-desktop', stamped, scenario);
+        const out: ToolCallRecord[] = [];
+        const store = new LocalStore(tmpDir);
+        const processor = new HookEventProcessor({ store, onRecord: (r) => out.push(r) });
+        processor.processEvents(store.drainBuffer());
+        if (stop) processor.stop();
+        return out;
+      }
+
+      it('writes three overlapping calls in order, with a failed post for the missing-file read', () => {
+        const { lines } = replay('devin-desktop', stamped, 'failed-shell-missing-read');
+        expect(lines.map((l) => [l.mode, l.tool, l.success])).toEqual([
+          ['session_start', undefined, undefined],
+          ['user_prompt_submit', undefined, undefined],
+          ['pre', 'read', undefined],
+          ['pre', 'exec', undefined],
+          ['pre', 'read', undefined],
+          ['permission_request', 'exec', undefined],
+          ['post', 'read', false],
+          ['post', 'exec', false],
+          ['post', 'read', true],
+          ['stop', undefined, undefined],
+        ]);
+      });
+
+      it('records the missing read and the failed shell call as failures, and the existing read as a success', () => {
+        expect(
+          processed('failed-shell-missing-read').map((r) => [r.toolName, r.success, r.errorType]),
+        ).toEqual([
+          ['Read', false, undefined],
+          ['Bash', false, undefined],
+          ['Read', true, undefined],
+        ]);
+      });
+
+      it('records a subagent as an Agent call and its read as a Read', () => {
+        expect(
+          processed('subagent-read')
+            .map((r) => [r.toolName, r.success])
+            .sort(),
+        ).toEqual([
+          ['Agent', true],
+          ['Read', true],
+        ]);
+      });
+
+      it('records the MCP calls under the names Devin sent, though one asked for permission', () => {
+        expect(processed('mcp-tool').map((r) => [r.toolName, r.success])).toEqual([
+          ['mcp_list_tools', true],
+          ['mcp__echo__echo', true],
+        ]);
+      });
+
+      it('records a denied shell call as rejected once the processor stops', () => {
+        expect(
+          processed('denied-shell', true).map((r) => [r.toolName, r.success, r.errorType]),
+        ).toEqual([['Bash', false, 'rejected']]);
+      });
+    });
+
     describe.each(['devin-cli', 'devin-desktop'])('%s', (platform) => {
       const stamped = { MCP_CLIENT: 'devin', CLAUDECODE: undefined };
 
