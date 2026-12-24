@@ -1870,7 +1870,7 @@ export function createApiHandler(
     // this, /api/sessions returns ~90KB per session × N sessions; first
     // paint blocks on parsing 200KB+ of JSON the list never reads.
     // The detail endpoint /api/sessions/:id returns the full session.
-    const HEAVY_FIELDS = new Set(['timeline', 'filesRead', 'filesModified']);
+    const HEAVY_FIELDS = new Set(['timeline', 'filesRead', 'filesModified', 'skillRuns']);
     const slimmed = sliced.map((s) => {
       const o = s as Record<string, unknown>;
       const out: Record<string, unknown> = {};

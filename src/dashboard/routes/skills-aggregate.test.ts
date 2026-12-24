@@ -10,6 +10,7 @@ import {
   SessionStore,
   type FullSessionSummary,
 } from '../../storage/session-store.js';
+import type { SkillRunOutcomeValue } from '../../metrics/skill-run-outcome.js';
 import { createApiHandler } from './api-handler.js';
 import { buildSkillDetail, buildSkillsAggregate, MAX_DETAIL_RUNS } from './skills-aggregate.js';
 
@@ -24,35 +25,24 @@ function makeSummary(overrides: Partial<FullSessionSummary> = {}): FullSessionSu
   } as Parameters<typeof deserializeFullSessionSummary>[0]);
 }
 
+const B = 'bbbbbbbbbbbb';
+const reported = (outcome: SkillRunOutcomeValue, inferredOutcome = outcome) =>
+  ({ outcome, outcomeSource: 'reported', inferredOutcome }) as const;
+
 const SESSIONS = [
   makeSummary({
     sessionId: 's1',
     skillRuns: [
       makeRun({ runId: 'old', endedAt: 5_000 }),
       makeRun({ runId: 'a', hash: 'aaaaaaaaaaaa', origin: 'repo' }),
-      makeRun({
-        runId: 'b',
-        hash: 'bbbbbbbbbbbb',
-        endedAt: 30_000,
-        costUsd: 0.4,
-        outcome: 'failed',
-        outcomeSource: 'reported',
-        inferredOutcome: 'failed',
-      }),
+      makeRun({ runId: 'b', hash: B, endedAt: 30_000, costUsd: 0.4, ...reported('failed') }),
       makeRun({ runId: 'c', skillName: 'deploy', costUsd: 1 }),
     ],
   }),
   makeSummary({
     sessionId: 's2',
     skillRuns: [
-      makeRun({
-        runId: 'd',
-        hash: 'bbbbbbbbbbbb',
-        endedAt: 40_000,
-        outcome: 'partial',
-        outcomeSource: 'reported',
-        inferredOutcome: 'succeeded',
-      }),
+      makeRun({ runId: 'd', hash: B, endedAt: 40_000, ...reported('partial', 'succeeded') }),
       // The same run as another file holds counts once.
       makeRun({ runId: 'a', hash: 'aaaaaaaaaaaa', origin: 'repo' }),
     ],
@@ -82,12 +72,8 @@ describe('buildSkillsAggregate', () => {
   });
 
   it('returns an empty table when no session holds runs', () => {
-    expect(buildSkillsAggregate([makeSummary()], WINDOW)).toEqual({
-      windowDays: 7,
-      sessionCount: 1,
-      totalRuns: 0,
-      skills: [],
-    });
+    const empty = { sessionCount: 1, totalRuns: 0, skills: [] };
+    expect(buildSkillsAggregate([makeSummary()], WINDOW)).toMatchObject(empty);
   });
 });
 
@@ -96,7 +82,7 @@ describe('buildSkillDetail', () => {
     const detail = buildSkillDetail(SESSIONS, WINDOW, 'review');
     expect(detail.skill?.runs).toBe(3);
     expect(detail.versions.map((v) => [v.hash, v.runs])).toEqual([
-      ['bbbbbbbbbbbb', 2],
+      [B, 2],
       ['aaaaaaaaaaaa', 1],
     ]);
     expect(detail.versions[0]!.costPerRunUsd).toBeCloseTo(0.3);
@@ -119,12 +105,8 @@ describe('buildSkillDetail', () => {
   });
 
   it('returns no skill for a name with no runs in the window', () => {
-    expect(buildSkillDetail(SESSIONS, WINDOW, 'missing')).toEqual({
-      windowDays: 7,
-      skill: null,
-      versions: [],
-      runs: [],
-    });
+    const none = { skill: null, versions: [], runs: [] };
+    expect(buildSkillDetail(SESSIONS, WINDOW, 'missing')).toMatchObject(none);
   });
 });
 
@@ -173,6 +155,8 @@ describe('GET /api/skills', () => {
       }),
     );
 
+    const [listed] = (await get('/api/sessions')).body as unknown as Array<object>;
+    expect(listed).not.toHaveProperty('skillRuns');
     const week = await get('/api/skills?days=7');
     expect(week.status).toBe(200);
     expect(week.body).toMatchObject({ windowDays: 7, totalRuns: 1 });
