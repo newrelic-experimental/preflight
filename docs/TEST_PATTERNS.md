@@ -426,6 +426,17 @@ it('pairs pre + post events into a ToolCallRecord', () => {
 });
 ```
 
+### Platform payload tests
+
+Tests of a platform's hook payloads (adapters, the collector, the event processor) read real recorded payloads from `test/fixtures/platforms/` instead of writing payloads in the test, so a format change in the platform shows up as a test diff. `loadPlatformFixture(platform, scenario)` from `test/fixtures/platforms/platform-fixture.ts` returns a recording's ordered events, and `hookStdin(event)` returns the exact text the platform's hook runner pipes to the collector:
+
+```typescript
+const fixture = loadPlatformFixture('kiro-cli', 'read-shell-failed-read');
+for (const event of fixture.events) processHook(hookStdin(event));
+```
+
+When no recording has the case a test needs, record one rather than editing a fixture by hand. [`test/fixtures/platforms/README.md`](../test/fixtures/platforms/README.md) covers recording, the drift check and the live smoke test. Copilot token usage has its own recordings in `test/fixtures/agent-host/` and `test/fixtures/copilot-session-state/`, each with a README.
+
 ---
 
 ## Describe / Test Structure
@@ -500,19 +511,20 @@ The philosophy: mock at system boundaries (network, stdio), use real implementat
 
 These files demonstrate the patterns well and serve as templates for new tests:
 
-| File                                         | Demonstrates                                                                      |
-| -------------------------------------------- | --------------------------------------------------------------------------------- |
-| `src/core/harvest/harvest-scheduler.test.ts` | Fake timers, mock send functions, retry/requeue, concurrent stop, atomic snapshot |
-| `src/metrics/session-tracker.test.ts`        | Metric tracker pattern: record → getMetrics → assert                              |
-| `src/metrics/anti-patterns.test.ts`          | Sequence-based detection: build record arrays, analyze, filter results            |
-| `src/metrics/efficiency-score.test.ts`       | Task factory, component scoring, boundary conditions                              |
-| `src/hooks/event-processor.test.ts`          | Pre/post event pairing, temp directory, mock callback                             |
-| `src/storage/local-store.test.ts`            | Filesystem tests with temp directory cleanup, edge cases                          |
-| `src/tools/session-stats.test.ts`            | Tool handler pattern: real trackers → handler → JSON.parse                        |
-| `src/tools/cross-session-tools.test.ts`      | Cross-session tools with SessionStore, temp directory, rich factories             |
-| `src/core/transport/http-client.test.ts`     | fetch mocking, gzip verification, region detection, retry behavior                |
-| `src/security/audit-trail.test.ts`           | Security classification, regex pattern testing, false positive/negative coverage  |
-| `src/transport/nr-ingest.test.ts`            | Proxy event builders, session trace ID propagation, `makeProxyRecord` factory     |
+| File                                            | Demonstrates                                                                      |
+| ----------------------------------------------- | --------------------------------------------------------------------------------- |
+| `src/core/harvest/harvest-scheduler.test.ts`    | Fake timers, mock send functions, retry/requeue, concurrent stop, atomic snapshot |
+| `src/metrics/session-tracker.test.ts`           | Metric tracker pattern: record → getMetrics → assert                              |
+| `src/metrics/anti-patterns.test.ts`             | Sequence-based detection: build record arrays, analyze, filter results            |
+| `src/metrics/efficiency-score.test.ts`          | Task factory, component scoring, boundary conditions                              |
+| `src/hooks/event-processor.test.ts`             | Pre/post event pairing, temp directory, mock callback                             |
+| `src/hooks/collector-platform-fixtures.test.ts` | Recorded platform payloads replayed through the collector                         |
+| `src/storage/local-store.test.ts`               | Filesystem tests with temp directory cleanup, edge cases                          |
+| `src/tools/session-stats.test.ts`               | Tool handler pattern: real trackers → handler → JSON.parse                        |
+| `src/tools/cross-session-tools.test.ts`         | Cross-session tools with SessionStore, temp directory, rich factories             |
+| `src/core/transport/http-client.test.ts`        | fetch mocking, gzip verification, region detection, retry behavior                |
+| `src/security/audit-trail.test.ts`              | Security classification, regex pattern testing, false positive/negative coverage  |
+| `src/transport/nr-ingest.test.ts`               | Proxy event builders, session trace ID propagation, `makeProxyRecord` factory     |
 
 ---
 
