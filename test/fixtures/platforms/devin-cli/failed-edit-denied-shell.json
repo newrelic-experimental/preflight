@@ -1,0 +1,164 @@
+{
+  "meta": {
+    "platform": "devin-cli",
+    "surface": "cli",
+    "toolVersion": "3000.18.2",
+    "capturedOn": "2026-12-24",
+    "scenario": "failed-edit-denied-shell",
+    "description": "Edit a file with text that is not in it, then run a shell command that needs approval in non-interactive mode",
+    "hookLabelSource": "payload"
+  },
+  "hookEnvNames": ["DEVIN_PROJECT_DIR", "DEVIN_TRACEPARENT"],
+  "events": [
+    {
+      "hook": "SessionStart",
+      "payload": {
+        "hook_event_name": "SessionStart",
+        "source": "startup",
+        "session_id": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    {
+      "hook": "UserPromptSubmit",
+      "payload": {
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": "Edit notes.txt replacing the exact text 'zzz-not-there' with 'beta'. Then run the shell command: touch denied.txt. Report what happened to each in one sentence.",
+        "source": "user",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "exec",
+        "tool_input": {
+          "command": "ls -la /work/project"
+        },
+        "tool_use_id": "fixture-call-0001",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "SessionTitle",
+      "payload": {
+        "hook_event_name": "SessionTitle",
+        "title": "Edit notes.txt and touch denied.txt",
+        "prompt": "Edit notes.txt replacing the exact text 'zzz-not-there' with 'beta'. Then run the shell command: touch denied.txt. Report what happened to each in one sentence.",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "hook_event_name": "PostToolUse",
+        "tool_name": "exec",
+        "tool_input": {
+          "command": "ls -la /work/project"
+        },
+        "tool_use_id": "fixture-call-0001",
+        "tool_response": {
+          "success": true,
+          "output": "Output from command in shell f9d1b4:\ntotal 16\ndrwxr-xr-x@   6 user  wheel   192 Jan 15 08:00 .\ndrwxrwxrwt  215 root     wheel  6880 Jan 15 08:00 ..\ndrwxr-xr-x@   4 user  wheel   128 Jan 15 08:00 .devin\ndrwxr-xr-x@   6 user  wheel   192 Jan 15 08:00 cap\n-rw-r--r--@   1 user  wheel     6 Jan 15 08:00 notes.txt\n-rw-r--r--@   1 user  wheel   380 Jan 15 08:00 recorder.mjs\n\n\nExit code: 0",
+          "error": null
+        },
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "read",
+        "tool_input": {
+          "file_path": "/work/project/notes.txt"
+        },
+        "tool_use_id": "fixture-call-0002",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "hook_event_name": "PostToolUse",
+        "tool_name": "read",
+        "tool_input": {
+          "file_path": "/work/project/notes.txt"
+        },
+        "tool_use_id": "fixture-call-0002",
+        "tool_response": {
+          "success": true,
+          "output": "<file-view path=\"/work/project/notes.txt\" start_line=\"1\" end_line=\"1\" total_lines=\"1\">\n  1|alpha\n</file-view>",
+          "error": null
+        },
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "edit",
+        "tool_input": {
+          "file_path": "/work/project/notes.txt",
+          "new_string": "beta",
+          "old_string": "zzz-not-there"
+        },
+        "tool_use_id": "fixture-call-0003",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "exec",
+        "tool_input": {
+          "command": "touch denied.txt"
+        },
+        "tool_use_id": "fixture-call-0004",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "PermissionRequest",
+      "payload": {
+        "hook_event_name": "PermissionRequest",
+        "tool_name": "exec",
+        "tool_input": {
+          "command": "touch denied.txt"
+        },
+        "tool_use_id": "fixture-call-0004",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "Stop",
+      "payload": {
+        "hook_event_name": "Stop",
+        "stop_hook_active": false,
+        "last_assistant_message": "Both failed: the edit tool rejected the replacement because `notes.txt` contains only `alpha` with no occurrence of `zzz-not-there`, and the `touch denied.txt` command was denied by a user rejection (no file was created).",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "SessionEnd",
+      "payload": {
+        "hook_event_name": "SessionEnd",
+        "reason": "other",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    }
+  ]
+}

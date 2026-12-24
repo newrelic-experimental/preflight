@@ -3162,6 +3162,41 @@ describe('collector-script', () => {
       });
     });
 
+    describe('devin-cli failed-edit-denied-shell', () => {
+      const stamped = { MCP_CLIENT: 'devin', CLAUDECODE: undefined };
+
+      it('writes a permission request for the denied call and no post for it or the failed edit', () => {
+        const { lines } = replay('devin-cli', stamped, 'failed-edit-denied-shell');
+        expect(lines.map((l) => [l.mode, l.tool])).toEqual([
+          ['session_start', undefined],
+          ['user_prompt_submit', undefined],
+          ['pre', 'exec'],
+          ['post', 'exec'],
+          ['pre', 'read'],
+          ['post', 'read'],
+          ['pre', 'edit'],
+          ['pre', 'exec'],
+          ['permission_request', 'exec'],
+          ['stop', undefined],
+        ]);
+      });
+
+      it('records the failed edit as a timeout and the denied shell call as rejected', () => {
+        replay('devin-cli', stamped, 'failed-edit-denied-shell');
+        const out: ToolCallRecord[] = [];
+        const store = new LocalStore(tmpDir);
+        const processor = new HookEventProcessor({ store, onRecord: (r) => out.push(r) });
+        processor.processEvents(store.drainBuffer());
+        processor.stop();
+        expect(out.map((r) => [r.toolName, r.success, r.errorType])).toEqual([
+          ['Bash', true, undefined],
+          ['Read', true, undefined],
+          ['Edit', false, 'timeout'],
+          ['Bash', false, 'rejected'],
+        ]);
+      });
+    });
+
     describe('devin-cli subagent-read', () => {
       const stamped = { MCP_CLIENT: 'devin', CLAUDECODE: undefined };
 
