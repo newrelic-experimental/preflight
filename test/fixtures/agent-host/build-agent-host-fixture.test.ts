@@ -110,11 +110,14 @@ describe('buildAgentHostFixture', () => {
     );
   });
 
-  it('throws when a recorded id survives in text the builder keeps', () => {
+  // The hook sanitizer numbers a UUID it does not recognize on its own, apart
+  // from the builder's placeholders, so the builder refuses it instead of
+  // writing two names for one id.
+  it('throws when a recorded id appears in hook text the builder keeps', () => {
     const raw = makeRaw({
       hookCaptures: [hookCapture(REAL.sdk, { initialPrompt: `see ${REAL.agentHost}` })],
     });
-    expect(() => buildAgentHostFixture(raw)).toThrow(new RegExp(`id ${REAL.agentHost}`));
+    expect(() => buildAgentHostFixture(raw)).toThrow(/unplaceholdered uuid/);
   });
 
   it('throws when the usage rows name more than one session', () => {
