@@ -883,6 +883,26 @@ describe('collector-script', () => {
       expect(event.toolOutput).toEqual({ grepResultLines: 3 });
     });
 
+    it.each([
+      ['a\nb', 2],
+      ['a\nb\n', 2],
+      ['\n', 1],
+    ])('counts Grep result text %j as %i lines', (text, lines) => {
+      const response = { content: [{ type: 'text', text }] };
+      processHook(makePostToolUse({ tool_name: 'Grep', tool_response: response }));
+
+      const event = readBufferEvents()[0]!;
+      expect(event.toolOutput).toEqual({ grepResultLines: lines });
+    });
+
+    it('records no Grep result lines for empty result text', () => {
+      const response = { content: [{ type: 'text', text: '' }] };
+      processHook(makePostToolUse({ tool_name: 'Grep', tool_response: response }));
+
+      const event = readBufferEvents()[0]!;
+      expect(event.toolOutput).toBeUndefined();
+    });
+
     it('extracts Agent completed and result length', () => {
       const response = { completed: true, result: 'Task finished successfully' };
       processHook(makePostToolUse({ tool_name: 'Agent', tool_response: response }));

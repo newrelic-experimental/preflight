@@ -2318,7 +2318,7 @@ function extractOutputMeta(toolName, output, input) {
       let lineCount = 0;
       for (const block of obj.content) {
         if (hasStringText(block)) {
-          lineCount += block.text.split("\n").length;
+          lineCount += countLines(block.text);
         }
       }
       if (lineCount > 0) meta.grepResultLines = lineCount;
