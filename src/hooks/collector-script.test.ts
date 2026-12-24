@@ -3341,6 +3341,22 @@ describe('collector-script', () => {
         ]);
       });
 
+      it('writes a pre for an edit whose text is not in the file and no post, as the CLI does', () => {
+        const { lines } = replay('devin-desktop', stamped, 'failed-edit');
+        expect(lines.map((l) => [l.mode, l.tool])).toEqual([
+          ['session_start', undefined],
+          ['user_prompt_submit', undefined],
+          ['pre', 'edit'],
+          ['stop', undefined],
+        ]);
+      });
+
+      it('records that edit as a failed timeout once the processor stops', () => {
+        expect(
+          processed('failed-edit', true).map((r) => [r.toolName, r.success, r.errorType]),
+        ).toEqual([['Edit', false, 'timeout']]);
+      });
+
       it('records a denied shell call as rejected once the processor stops', () => {
         expect(
           processed('denied-shell', true).map((r) => [r.toolName, r.success, r.errorType]),
