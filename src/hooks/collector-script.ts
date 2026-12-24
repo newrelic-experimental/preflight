@@ -312,7 +312,8 @@ function hideArgs(value: unknown[], room: number): unknown[] {
 
 function countLines(text: string): number {
   if (text === '') return 0;
-  return (text.match(/\n/g) || []).length + 1;
+  const newlines = (text.match(/\n/g) || []).length;
+  return text.endsWith('\n') ? newlines : newlines + 1;
 }
 
 /** A content block carrying a `text` field — narrows before reading `.text`. */

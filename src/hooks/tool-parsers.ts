@@ -22,7 +22,8 @@ type ToolFields = Record<string, string | number | boolean>;
 
 function countLines(text: string): number {
   if (text === '') return 0;
-  return (text.match(/\n/g) || []).length + 1;
+  const newlines = (text.match(/\n/g) || []).length;
+  return text.endsWith('\n') ? newlines : newlines + 1;
 }
 
 // ---------------------------------------------------------------------------

@@ -409,6 +409,36 @@ describe('collector-script', () => {
       expect(toolInput.lineCount).toBe(3);
       expect(toolInput.file_path).toBe('/a.ts');
     });
+
+    it.each([
+      ['', 0],
+      ['a', 1],
+      ['a\n', 1],
+      ['a\nb', 2],
+      ['a\nb\n', 2],
+      ['\n', 1],
+      ['\n\n', 2],
+    ])('counts a Write of %j as %i lines', (content, lines) => {
+      processHook(
+        makePreToolUse({ tool_name: 'Write', tool_input: { file_path: '/a.ts', content } }),
+      );
+
+      const toolInput = readBufferEvents()[0]!.toolInput as Record<string, unknown>;
+      expect(toolInput.lineCount ?? 0).toBe(lines);
+    });
+
+    it('counts an Edit whose old and new text end in a newline by lines, not newlines', () => {
+      processHook(
+        makePreToolUse({
+          tool_name: 'Edit',
+          tool_input: { file_path: '/a.ts', old_string: 'a\nb\n', new_string: 'a\nb\nc\n' },
+        }),
+      );
+
+      const toolInput = readBufferEvents()[0]!.toolInput as Record<string, unknown>;
+      expect(toolInput.oldLineCount).toBe(2);
+      expect(toolInput.newLineCount).toBe(3);
+    });
   });
 
   describe('processHook() — secrets passed as Bash arguments', () => {

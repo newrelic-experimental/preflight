@@ -1872,7 +1872,8 @@ function hideArgs(value, room) {
 }
 function countLines(text) {
   if (text === "") return 0;
-  return (text.match(/\n/g) || []).length + 1;
+  const newlines = (text.match(/\n/g) || []).length;
+  return text.endsWith("\n") ? newlines : newlines + 1;
 }
 function hasStringText(block) {
   return typeof block === "object" && block !== null && "text" in block && typeof block.text === "string";
