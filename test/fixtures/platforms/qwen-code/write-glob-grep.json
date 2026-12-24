@@ -49,7 +49,7 @@
         "hook_event_name": "UserPromptSubmit",
         "timestamp": "2027-01-15T08:00:00.100Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "prompt": "Do exactly these three tool calls, one at a time: 1) use write_file to create created.txt containing the line: hello world 2) use glob with pattern \"*.txt\" 3) use grep_search to search for \"hello\" in the current directory.",
         "submitted_prompt": "Do exactly these three tool calls, one at a time: 1) use write_file to create created.txt containing the line: hello world 2) use glob with pattern \"*.txt\" 3) use grep_search to search for \"hello\" in the current directory."
       }
@@ -63,7 +63,7 @@
         "hook_event_name": "PreToolUse",
         "timestamp": "2027-01-15T08:00:00.200Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "tool_name": "write_file",
         "tool_input": {
           "file_path": "/work/project/created.txt",
@@ -82,7 +82,7 @@
         "hook_event_name": "PostToolUse",
         "timestamp": "2027-01-15T08:00:00.300Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "tool_name": "write_file",
         "tool_input": {
           "file_path": "/work/project/created.txt",
@@ -122,7 +122,7 @@
         "hook_event_name": "PreToolUse",
         "timestamp": "2027-01-15T08:00:00.400Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "tool_name": "glob",
         "tool_input": {
           "pattern": "*.txt"
@@ -140,7 +140,7 @@
         "hook_event_name": "PostToolUse",
         "timestamp": "2027-01-15T08:00:00.500Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "tool_name": "glob",
         "tool_input": {
           "pattern": "*.txt"
@@ -163,7 +163,7 @@
         "hook_event_name": "PreToolUse",
         "timestamp": "2027-01-15T08:00:00.600Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "tool_name": "grep_search",
         "tool_input": {
           "pattern": "hello",
@@ -182,7 +182,7 @@
         "hook_event_name": "PostToolUse",
         "timestamp": "2027-01-15T08:00:00.700Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "tool_name": "grep_search",
         "tool_input": {
           "pattern": "hello",
@@ -206,7 +206,7 @@
         "hook_event_name": "Stop",
         "timestamp": "2027-01-15T08:00:00.800Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "stop_hook_active": false,
         "last_assistant_message": "I've completed all three requested tool calls:\n\n1. Created a file named 'created.txt' containing the text \"hello world\"\n2. Used glob to find all .txt files in the current directory, which returned two files: 'created.txt' and 'notes.txt'\n3. Used grep_search to search for \"hello\" in the current directory, which found the match in 'created.txt'\n\nAll tool calls executed successfully.",
         "background_tasks": [],

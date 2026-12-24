@@ -18,6 +18,7 @@ import {
   HOOK_ENV_NAME_PATTERN,
   PROMPT_PLACEHOLDER_PATTERN,
   SESSION_PLACEHOLDER_PATTERN,
+  UUID_PATTERN,
 } from './sanitize-capture.js';
 
 describe('loadPlatformFixture', () => {
@@ -97,6 +98,13 @@ describe.each(listPlatformFixtures())('corpus fixture %s/%s', (platform, scenari
         expect(payload.timestamp).toBe(fixtureTimestampIso(index));
       }
     });
+  });
+
+  // A UUID anywhere, not only in an id key, such as another session's file name in a tool's output.
+  it('holds no UUID the capture script did not write', () => {
+    for (const uuid of text.match(UUID_PATTERN) ?? []) {
+      expect(uuid).toMatch(/^00000000-0000-4000-[89]000-\d{12}$/);
+    }
   });
 
   it('records only env names a platform detector could key on', () => {

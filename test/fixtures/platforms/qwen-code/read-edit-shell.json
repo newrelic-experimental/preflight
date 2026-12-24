@@ -49,7 +49,7 @@
         "hook_event_name": "UserPromptSubmit",
         "timestamp": "2027-01-15T08:00:00.100Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "prompt": "Do exactly these three steps with your tools, one at a time: 1) read the file notes.txt with read_file. 2) use the edit tool to replace the text \"alpha\" with \"beta\" in notes.txt. 3) run the shell command: cat notes.txt",
         "submitted_prompt": "Do exactly these three steps with your tools, one at a time: 1) read the file notes.txt with read_file. 2) use the edit tool to replace the text \"alpha\" with \"beta\" in notes.txt. 3) run the shell command: cat notes.txt"
       }
@@ -63,7 +63,7 @@
         "hook_event_name": "PreToolUse",
         "timestamp": "2027-01-15T08:00:00.200Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "tool_name": "read_file",
         "tool_input": {
           "file_path": "/work/project/notes.txt"
@@ -81,7 +81,7 @@
         "hook_event_name": "PostToolUse",
         "timestamp": "2027-01-15T08:00:00.300Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "tool_name": "read_file",
         "tool_input": {
           "file_path": "/work/project/notes.txt"
@@ -104,7 +104,7 @@
         "hook_event_name": "PreToolUse",
         "timestamp": "2027-01-15T08:00:00.400Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "tool_name": "edit",
         "tool_input": {
           "file_path": "/work/project/notes.txt",
@@ -124,7 +124,7 @@
         "hook_event_name": "PostToolUse",
         "timestamp": "2027-01-15T08:00:00.500Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "tool_name": "edit",
         "tool_input": {
           "file_path": "/work/project/notes.txt",
@@ -165,7 +165,7 @@
         "hook_event_name": "PreToolUse",
         "timestamp": "2027-01-15T08:00:00.600Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "tool_name": "run_shell_command",
         "tool_input": {
           "command": "cat notes.txt"
@@ -183,7 +183,7 @@
         "hook_event_name": "PostToolUse",
         "timestamp": "2027-01-15T08:00:00.700Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "tool_name": "run_shell_command",
         "tool_input": {
           "command": "cat notes.txt"
@@ -206,7 +206,7 @@
         "hook_event_name": "Stop",
         "timestamp": "2027-01-15T08:00:00.800Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "stop_hook_active": false,
         "last_assistant_message": "I've completed all three steps successfully:\n\n1) First, I read the file notes.txt which contained \"alpha\"\n2) Then I replaced \"alpha\" with \"beta\" in the file using the edit tool\n3) Finally, I ran the shell command `cat notes.txt` to display the updated content\n\nThe output shows that the file now contains \"beta\" as expected.",
         "background_tasks": [],

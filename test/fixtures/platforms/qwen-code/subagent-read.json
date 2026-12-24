@@ -49,7 +49,7 @@
         "hook_event_name": "UserPromptSubmit",
         "timestamp": "2027-01-15T08:00:00.100Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "prompt": "Use the agent tool to delegate this task to a subagent: \"Read the file notes.txt with read_file and report its contents.\" Do not read the file yourself.",
         "submitted_prompt": "Use the agent tool to delegate this task to a subagent: \"Read the file notes.txt with read_file and report its contents.\" Do not read the file yourself."
       }
@@ -63,7 +63,7 @@
         "hook_event_name": "PreToolUse",
         "timestamp": "2027-01-15T08:00:00.200Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "tool_name": "agent",
         "tool_input": {
           "subagent_type": "general-purpose",
@@ -82,7 +82,7 @@
         "hook_event_name": "PreToolUse",
         "timestamp": "2027-01-15T08:00:00.300Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "tool_name": "agent",
         "tool_input": {
           "subagent_type": "general-purpose",
@@ -102,7 +102,7 @@
         "hook_event_name": "SubagentStart",
         "timestamp": "2027-01-15T08:00:00.400Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "agent_id": "00000000-0000-4000-8000-000000000002",
         "agent_type": "general-purpose"
       }
@@ -116,7 +116,7 @@
         "hook_event_name": "PostToolUse",
         "timestamp": "2027-01-15T08:00:00.500Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "tool_name": "agent",
         "tool_input": {
           "subagent_type": "general-purpose",
@@ -150,7 +150,7 @@
         "timestamp": "2027-01-15T08:00:00.600Z",
         "permission_mode": "yolo",
         "agent_id": "00000000-0000-4000-8000-000000000002",
-        "prompt_id": "fixture-prompt-0002",
+        "prompt_id": "fixture-prompt-0002#00000000-0000-4000-8000-000000000002#0",
         "tool_name": "read_file",
         "tool_input": {
           "file_path": "/work/project/notes.txt"
@@ -169,7 +169,7 @@
         "timestamp": "2027-01-15T08:00:00.700Z",
         "permission_mode": "yolo",
         "agent_id": "00000000-0000-4000-8000-000000000002",
-        "prompt_id": "fixture-prompt-0002",
+        "prompt_id": "fixture-prompt-0002#00000000-0000-4000-8000-000000000002#0",
         "tool_name": "read_file",
         "tool_input": {
           "file_path": "/work/project/notes.txt"
@@ -192,7 +192,7 @@
         "hook_event_name": "Stop",
         "timestamp": "2027-01-15T08:00:00.800Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "stop_hook_active": false,
         "last_assistant_message": "The background agent has been launched successfully to read and report the contents of notes.txt. The result will arrive as a task-notification for the task_id \"00000000-0000-4000-8000-000000000002\" in a later turn. I cannot read or predict the findings before the notification arrives, but the agent is working on the requested task.",
         "background_tasks": [
@@ -219,7 +219,7 @@
         "hook_event_name": "SubagentStop",
         "timestamp": "2027-01-15T08:00:00.900Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "stop_hook_active": false,
         "agent_id": "00000000-0000-4000-8000-000000000002",
         "agent_type": "general-purpose",
@@ -246,7 +246,7 @@
         "hook_event_name": "PreToolUse",
         "timestamp": "2027-01-15T08:00:01.000Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0003",
+        "prompt_id": "fixture-prompt-0003#managed-auto-memory-dreamer-fd4546b7#0",
         "tool_name": "glob",
         "tool_input": {
           "pattern": "**",
@@ -265,7 +265,7 @@
         "hook_event_name": "PreToolUse",
         "timestamp": "2027-01-15T08:00:01.100Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0003",
+        "prompt_id": "fixture-prompt-0003#managed-auto-memory-dreamer-fd4546b7#0",
         "tool_name": "read_file",
         "tool_input": {
           "file_path": "/work/tool-home/projects/-work-project-c0f6368082fc1f22/memory/MEMORY.md"
@@ -283,7 +283,7 @@
         "hook_event_name": "PreToolUse",
         "timestamp": "2027-01-15T08:00:01.200Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0003",
+        "prompt_id": "fixture-prompt-0003#managed-auto-memory-dreamer-fd4546b7#0",
         "tool_name": "glob",
         "tool_input": {
           "pattern": "project/**/*.md",
@@ -302,7 +302,7 @@
         "hook_event_name": "PreToolUse",
         "timestamp": "2027-01-15T08:00:01.300Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0003",
+        "prompt_id": "fixture-prompt-0003#managed-auto-memory-dreamer-fd4546b7#0",
         "tool_name": "glob",
         "tool_input": {
           "pattern": "feedback/**/*.md",
@@ -321,7 +321,7 @@
         "hook_event_name": "PreToolUse",
         "timestamp": "2027-01-15T08:00:01.400Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0003",
+        "prompt_id": "fixture-prompt-0003#managed-auto-memory-dreamer-fd4546b7#0",
         "tool_name": "glob",
         "tool_input": {
           "pattern": "user/**/*.md",
@@ -340,7 +340,7 @@
         "hook_event_name": "PreToolUse",
         "timestamp": "2027-01-15T08:00:01.500Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0003",
+        "prompt_id": "fixture-prompt-0003#managed-auto-memory-dreamer-fd4546b7#0",
         "tool_name": "glob",
         "tool_input": {
           "pattern": "reference/**/*.md",
@@ -359,7 +359,7 @@
         "hook_event_name": "PostToolUse",
         "timestamp": "2027-01-15T08:00:01.600Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0003",
+        "prompt_id": "fixture-prompt-0003#managed-auto-memory-dreamer-fd4546b7#0",
         "tool_name": "read_file",
         "tool_input": {
           "file_path": "/work/tool-home/projects/-work-project-c0f6368082fc1f22/memory/MEMORY.md"
@@ -382,7 +382,7 @@
         "hook_event_name": "PostToolUse",
         "timestamp": "2027-01-15T08:00:01.700Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0003",
+        "prompt_id": "fixture-prompt-0003#managed-auto-memory-dreamer-fd4546b7#0",
         "tool_name": "glob",
         "tool_input": {
           "pattern": "project/**/*.md",
@@ -406,7 +406,7 @@
         "hook_event_name": "PostToolUse",
         "timestamp": "2027-01-15T08:00:01.800Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0003",
+        "prompt_id": "fixture-prompt-0003#managed-auto-memory-dreamer-fd4546b7#0",
         "tool_name": "glob",
         "tool_input": {
           "pattern": "feedback/**/*.md",
@@ -430,7 +430,7 @@
         "hook_event_name": "PostToolUse",
         "timestamp": "2027-01-15T08:00:01.900Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0003",
+        "prompt_id": "fixture-prompt-0003#managed-auto-memory-dreamer-fd4546b7#0",
         "tool_name": "glob",
         "tool_input": {
           "pattern": "**",
@@ -454,7 +454,7 @@
         "hook_event_name": "PostToolUse",
         "timestamp": "2027-01-15T08:00:02.000Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0003",
+        "prompt_id": "fixture-prompt-0003#managed-auto-memory-dreamer-fd4546b7#0",
         "tool_name": "glob",
         "tool_input": {
           "pattern": "user/**/*.md",
@@ -478,7 +478,7 @@
         "hook_event_name": "PostToolUse",
         "timestamp": "2027-01-15T08:00:02.100Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0003",
+        "prompt_id": "fixture-prompt-0003#managed-auto-memory-dreamer-fd4546b7#0",
         "tool_name": "glob",
         "tool_input": {
           "pattern": "reference/**/*.md",
@@ -502,7 +502,7 @@
         "hook_event_name": "Stop",
         "timestamp": "2027-01-15T08:00:02.200Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "stop_hook_active": false,
         "last_assistant_message": "I've read the file notes.txt and found it contains a single line with the text \"alpha\".\n\nThis is the complete content of the file. Is there anything specific you'd like me to do with this information or would you like me to look for additional files or information?",
         "background_tasks": [
@@ -529,7 +529,7 @@
         "hook_event_name": "PreToolUse",
         "timestamp": "2027-01-15T08:00:02.300Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0004",
+        "prompt_id": "fixture-prompt-0004#managed-auto-memory-dreamer-fd4546b7#1",
         "tool_name": "glob",
         "tool_input": {
           "path": "/work/tool-home/projects/-work-project/chats",
@@ -548,14 +548,14 @@
         "hook_event_name": "PostToolUse",
         "timestamp": "2027-01-15T08:00:02.400Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0004",
+        "prompt_id": "fixture-prompt-0004#managed-auto-memory-dreamer-fd4546b7#1",
         "tool_name": "glob",
         "tool_input": {
           "path": "/work/tool-home/projects/-work-project/chats",
           "pattern": "*.jsonl"
         },
         "tool_response": {
-          "llmContent": "Found 6 file(s) matching \"*.jsonl\" within /work/tool-home/projects/-work-project/chats, sorted by modification time (newest first):\n---\n/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl\n/work/tool-home/projects/-work-project/chats/eb8dd569-c828-4fac-a097-595b34c24f81.jsonl\n/work/tool-home/projects/-work-project/chats/53d05ad9-512e-4d2c-b366-6f7ce92c6ace.jsonl\n/work/tool-home/projects/-work-project/chats/85e05b93-7804-4a17-8aa2-5332db68d666.jsonl\n/work/tool-home/projects/-work-project/chats/f1653e6c-90a0-49d5-9dd2-a0e5e0044af2.jsonl\n/work/tool-home/projects/-work-project/chats/bb2456e9-2093-412a-9a4a-35170c760916.jsonl",
+          "llmContent": "Found 6 file(s) matching \"*.jsonl\" within /work/tool-home/projects/-work-project/chats, sorted by modification time (newest first):\n---\n/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl\n/work/tool-home/projects/-work-project/chats/00000000-0000-4000-9000-000000000001.jsonl\n/work/tool-home/projects/-work-project/chats/00000000-0000-4000-9000-000000000002.jsonl\n/work/tool-home/projects/-work-project/chats/00000000-0000-4000-9000-000000000003.jsonl\n/work/tool-home/projects/-work-project/chats/00000000-0000-4000-9000-000000000004.jsonl\n/work/tool-home/projects/-work-project/chats/00000000-0000-4000-9000-000000000005.jsonl",
           "returnDisplay": "Found 6 matching file(s)"
         },
         "tool_use_id": "toolu_fixture-call-0019",
@@ -572,7 +572,7 @@
         "hook_event_name": "PreToolUse",
         "timestamp": "2027-01-15T08:00:02.500Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0005",
+        "prompt_id": "fixture-prompt-0005#managed-auto-memory-dreamer-fd4546b7#2",
         "tool_name": "grep_search",
         "tool_input": {
           "pattern": "output language",
@@ -592,7 +592,7 @@
         "hook_event_name": "PreToolUse",
         "timestamp": "2027-01-15T08:00:02.600Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0005",
+        "prompt_id": "fixture-prompt-0005#managed-auto-memory-dreamer-fd4546b7#2",
         "tool_name": "grep_search",
         "tool_input": {
           "pattern": "language preference",
@@ -612,7 +612,7 @@
         "hook_event_name": "PostToolUse",
         "timestamp": "2027-01-15T08:00:02.700Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0005",
+        "prompt_id": "fixture-prompt-0005#managed-auto-memory-dreamer-fd4546b7#2",
         "tool_name": "grep_search",
         "tool_input": {
           "pattern": "output language",
@@ -637,7 +637,7 @@
         "hook_event_name": "PostToolUse",
         "timestamp": "2027-01-15T08:00:02.800Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0005",
+        "prompt_id": "fixture-prompt-0005#managed-auto-memory-dreamer-fd4546b7#2",
         "tool_name": "grep_search",
         "tool_input": {
           "pattern": "language preference",
@@ -662,7 +662,7 @@
         "hook_event_name": "PreToolUse",
         "timestamp": "2027-01-15T08:00:02.900Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0006",
+        "prompt_id": "fixture-prompt-0006#managed-auto-memory-dreamer-fd4546b7#3",
         "tool_name": "read_file",
         "tool_input": {
           "file_path": "/work/project/notes.txt"
@@ -680,7 +680,7 @@
         "hook_event_name": "PostToolUse",
         "timestamp": "2027-01-15T08:00:03.000Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0006",
+        "prompt_id": "fixture-prompt-0006#managed-auto-memory-dreamer-fd4546b7#3",
         "tool_name": "read_file",
         "tool_input": {
           "file_path": "/work/project/notes.txt"

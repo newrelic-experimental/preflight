@@ -100,7 +100,51 @@ describe('sanitizeCaptures', () => {
     );
     expect(events[0]!.payload).toMatchObject({
       session_id: '00000000-0000-4000-8000-000000000001',
-      prompt_id: 'fixture-prompt-0001',
+      prompt_id: 'fixture-prompt-0001########0',
+    });
+  });
+
+  it('keeps the agent part of a prompt id, with the ids inside it replaced', () => {
+    const { events } = sanitizeCaptures(
+      [
+        makeCapture({
+          hook_event_name: 'PreToolUse',
+          session_id: 'real-session-0001',
+          prompt_id: 'real-session-0001#managed-auto-memory-dreamer-fd45#2',
+        }),
+        makeCapture({
+          hook_event_name: 'PreToolUse',
+          session_id: 'real-session-0001',
+          agent_id: 'general-purpose-call_abc',
+          tool_call_id: 'call_abc',
+          prompt_id: 'real-session-0001#general-purpose-call_abc#0',
+        }),
+      ],
+      { platform: 'qwen-code', homeDir: HOME },
+    );
+    expect(events[0]!.payload.prompt_id).toBe(
+      'fixture-prompt-0001#managed-auto-memory-dreamer-fd45#2',
+    );
+    expect(events[1]!.payload.prompt_id).toBe(
+      'fixture-prompt-0002#00000000-0000-4000-8000-000000000002#0',
+    );
+  });
+
+  it('numbers a UUID that no id key names, the same wherever it appears', () => {
+    const other = 'eb8dd569-c828-4fac-a097-595b34c24f81';
+    const { events } = sanitizeCaptures(
+      [
+        makeCapture({
+          hook_event_name: 'PostToolUse',
+          session_id: 'real-session-0001',
+          tool_response: { llmContent: `chats/${other}.jsonl and ${other}` },
+        }),
+      ],
+      { platform: 'qwen-code', homeDir: HOME },
+    );
+    expect(events[0]!.payload.tool_response).toEqual({
+      llmContent:
+        'chats/00000000-0000-4000-9000-000000000001.jsonl and 00000000-0000-4000-9000-000000000001',
     });
   });
 
@@ -159,13 +203,15 @@ describe('sanitizeCaptures', () => {
     );
   });
 
-  it('keeps the QWEN, GEMINI and CLAUDE env names a Qwen Code hook process saw', () => {
+  it('keeps the project dir names a Qwen Code hook saw, but not a Claude Code shell’s own', () => {
     const { hookEnvNames } = sanitizeCaptures(
       [
         makeCapture({ hook_event_name: 'Stop' }, [
           'QWEN_CODE_CLI',
           'GEMINI_PROJECT_DIR',
           'CLAUDE_PROJECT_DIR',
+          'CLAUDECODE',
+          'CLAUDE_CODE_ENTRYPOINT',
           'PATH',
         ]),
       ],

@@ -49,7 +49,7 @@
         "hook_event_name": "UserPromptSubmit",
         "timestamp": "2027-01-15T08:00:00.100Z",
         "permission_mode": "auto",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "prompt": "Create a new file named created.txt containing the word hello, using write_file exactly once. If it is refused, do not retry and do not use any other tool.",
         "submitted_prompt": "Create a new file named created.txt containing the word hello, using write_file exactly once. If it is refused, do not retry and do not use any other tool."
       }
@@ -63,7 +63,7 @@
         "hook_event_name": "PreToolUse",
         "timestamp": "2027-01-15T08:00:00.200Z",
         "permission_mode": "auto",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "tool_name": "write_file",
         "tool_input": {
           "file_path": "/work/project/created.txt",
@@ -82,7 +82,7 @@
         "hook_event_name": "Stop",
         "timestamp": "2027-01-15T08:00:00.300Z",
         "permission_mode": "auto",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "stop_hook_active": false,
         "last_assistant_message": "I couldn't create the file `created.txt` containing the word \"hello\" because the `write_file` tool requires user confirmation, which cannot be provided in this non-interactive environment. If you'd like me to proceed with this action, please use an interactive session or confirm the action manually.<tool_call>",
         "background_tasks": [],

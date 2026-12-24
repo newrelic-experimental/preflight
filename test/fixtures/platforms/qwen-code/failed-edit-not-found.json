@@ -49,7 +49,7 @@
         "hook_event_name": "UserPromptSubmit",
         "timestamp": "2027-01-15T08:00:00.100Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "prompt": "Do exactly two tool calls and then stop: 1) read notes.txt with read_file. 2) use the edit tool once to replace the text \"gamma\" with \"delta\" in notes.txt. If the edit fails, do not retry; just report the error.",
         "submitted_prompt": "Do exactly two tool calls and then stop: 1) read notes.txt with read_file. 2) use the edit tool once to replace the text \"gamma\" with \"delta\" in notes.txt. If the edit fails, do not retry; just report the error."
       }
@@ -63,7 +63,7 @@
         "hook_event_name": "PreToolUse",
         "timestamp": "2027-01-15T08:00:00.200Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "tool_name": "read_file",
         "tool_input": {
           "file_path": "/work/project/notes.txt"
@@ -81,7 +81,7 @@
         "hook_event_name": "PostToolUse",
         "timestamp": "2027-01-15T08:00:00.300Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "tool_name": "read_file",
         "tool_input": {
           "file_path": "/work/project/notes.txt"
@@ -104,7 +104,7 @@
         "hook_event_name": "PreToolUse",
         "timestamp": "2027-01-15T08:00:00.400Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "tool_name": "edit",
         "tool_input": {
           "file_path": "/work/project/notes.txt",
@@ -124,7 +124,7 @@
         "hook_event_name": "PostToolUseFailure",
         "timestamp": "2027-01-15T08:00:00.500Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "tool_use_id": "toolu_fixture-call-0003",
         "tool_call_id": "call_fixture-call-0004",
         "tool_name": "edit",
@@ -147,7 +147,7 @@
         "hook_event_name": "Stop",
         "timestamp": "2027-01-15T08:00:00.600Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "stop_hook_active": false,
         "last_assistant_message": "I've completed both requested tasks:\n\n1. First, I read the contents of notes.txt using the read_file tool, which contained only \"alpha\".\n2. Then, I attempted to replace \"gamma\" with \"delta\" in notes.txt using the edit tool. However, since \"gamma\" doesn't exist in the file (only \"alpha\" is present), the edit failed as requested.\n\nThe edit tool reported: \"Failed to edit, 0 occurrences found for old_string in /work/project/notes.txt. No edits made. The exact text in old_string was not found. Ensure you're not escaping content incorrectly and check whitespace, indentation, and context. Use read_file tool to verify.\"\n\nThis is the expected outcome since there was no \"gamma\" text to replace with \"delta\".",
         "background_tasks": [],

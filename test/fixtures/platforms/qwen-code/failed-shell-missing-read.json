@@ -49,7 +49,7 @@
         "hook_event_name": "UserPromptSubmit",
         "timestamp": "2027-01-15T08:00:00.100Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "prompt": "Do exactly these two steps with your tools, one at a time, and do not retry anything: 1) run the shell command: ls does-not-exist-dir 2) read the file missing.txt with read_file (it may not exist; just try once).",
         "submitted_prompt": "Do exactly these two steps with your tools, one at a time, and do not retry anything: 1) run the shell command: ls does-not-exist-dir 2) read the file missing.txt with read_file (it may not exist; just try once)."
       }
@@ -63,7 +63,7 @@
         "hook_event_name": "PreToolUse",
         "timestamp": "2027-01-15T08:00:00.200Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "tool_name": "run_shell_command",
         "tool_input": {
           "command": "ls does-not-exist-dir"
@@ -81,7 +81,7 @@
         "hook_event_name": "PreToolUse",
         "timestamp": "2027-01-15T08:00:00.300Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "tool_name": "read_file",
         "tool_input": {
           "file_path": "/work/project/missing.txt"
@@ -99,7 +99,7 @@
         "hook_event_name": "PostToolUseFailure",
         "timestamp": "2027-01-15T08:00:00.400Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "tool_use_id": "toolu_fixture-call-0003",
         "tool_call_id": "call_fixture-call-0004",
         "tool_name": "read_file",
@@ -120,7 +120,7 @@
         "hook_event_name": "PostToolUseFailure",
         "timestamp": "2027-01-15T08:00:00.500Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "tool_use_id": "toolu_fixture-call-0001",
         "tool_call_id": "call_fixture-call-0002",
         "tool_name": "run_shell_command",
@@ -141,7 +141,7 @@
         "hook_event_name": "Stop",
         "timestamp": "2027-01-15T08:00:00.600Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "stop_hook_active": false,
         "last_assistant_message": "I've completed both tasks:\n\n1. First, I ran the shell command `ls does-not-exist-dir`, which resulted in an error because the directory doesn't exist.\n2. Then, I attempted to read the file `missing.txt` using `read_file`, but the file was not found.\n\nBoth operations behaved as expected.",
         "background_tasks": [],

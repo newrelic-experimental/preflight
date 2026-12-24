@@ -49,7 +49,7 @@
         "hook_event_name": "UserPromptSubmit",
         "timestamp": "2027-01-15T08:00:00.100Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "prompt": "Use the edit tool exactly once, without reading the file first: in notes.txt replace the text \"gamma\" with \"delta\". Do not retry and do not use any other tool.",
         "submitted_prompt": "Use the edit tool exactly once, without reading the file first: in notes.txt replace the text \"gamma\" with \"delta\". Do not retry and do not use any other tool."
       }
@@ -63,7 +63,7 @@
         "hook_event_name": "PreToolUse",
         "timestamp": "2027-01-15T08:00:00.200Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "tool_name": "edit",
         "tool_input": {
           "file_path": "/work/project/notes.txt",
@@ -83,7 +83,7 @@
         "hook_event_name": "PostToolUseFailure",
         "timestamp": "2027-01-15T08:00:00.300Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "tool_use_id": "toolu_fixture-call-0001",
         "tool_call_id": "call_fixture-call-0002",
         "tool_name": "edit",
@@ -106,7 +106,7 @@
         "hook_event_name": "PreToolUse",
         "timestamp": "2027-01-15T08:00:00.400Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "tool_name": "read_file",
         "tool_input": {
           "file_path": "/work/project/notes.txt"
@@ -124,7 +124,7 @@
         "hook_event_name": "PostToolUse",
         "timestamp": "2027-01-15T08:00:00.500Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "tool_name": "read_file",
         "tool_input": {
           "file_path": "/work/project/notes.txt"
@@ -147,7 +147,7 @@
         "hook_event_name": "PreToolUse",
         "timestamp": "2027-01-15T08:00:00.600Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "tool_name": "edit",
         "tool_input": {
           "file_path": "/work/project/notes.txt",
@@ -167,7 +167,7 @@
         "hook_event_name": "PostToolUse",
         "timestamp": "2027-01-15T08:00:00.700Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "tool_name": "edit",
         "tool_input": {
           "file_path": "/work/project/notes.txt",
@@ -208,7 +208,7 @@
         "hook_event_name": "Stop",
         "timestamp": "2027-01-15T08:00:00.800Z",
         "permission_mode": "yolo",
-        "prompt_id": "fixture-prompt-0001",
+        "prompt_id": "fixture-prompt-0001########0",
         "stop_hook_active": false,
         "last_assistant_message": "I've successfully updated the file. The content of notes.txt has been changed from \"alpha\" to \"delta\".",
         "background_tasks": [],
