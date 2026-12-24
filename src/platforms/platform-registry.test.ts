@@ -310,6 +310,12 @@ describe('PlatformRegistry', () => {
       expect(createDefaultRegistry().detect()?.platformName).toBe('qwen-code');
     });
 
+    it('detects Pi, not Qwen Code, for Pi started from Qwen Code’s shell', () => {
+      process.env.QWEN_CODE_CLI = '1';
+      process.env.PI_CODING_AGENT = 'true';
+      expect(createDefaultRegistry().detect()?.platformName).toBe('pi');
+    });
+
     it('does not detect Qwen Code from the project-dir names alone', () => {
       process.env.CLAUDE_PROJECT_DIR = '/p';
       process.env.GEMINI_PROJECT_DIR = '/p';
@@ -666,13 +672,13 @@ describe('createDefaultRegistry', () => {
     expect(registered[9]).toBeInstanceOf(KiroAdapter);
     expect(registered[10]).toBeInstanceOf(DroidAdapter);
     expect(registered[11]).toBeInstanceOf(GeminiCliAdapter);
-    expect(registered[12]).toBeInstanceOf(QwenCodeAdapter);
-    expect(registered[13]).toBeInstanceOf(ClineAdapter);
-    expect(registered[14]).toBeInstanceOf(CodexAdapter);
-    expect(registered[15]).toBeInstanceOf(OpencodeAdapter);
-    expect(registered[16]).toBeInstanceOf(KiloCodeAdapter);
-    expect(registered[17]).toBeInstanceOf(PiAdapter);
-    expect(registered[18]).toBeInstanceOf(AntigravityAdapter);
+    expect(registered[12]).toBeInstanceOf(ClineAdapter);
+    expect(registered[13]).toBeInstanceOf(CodexAdapter);
+    expect(registered[14]).toBeInstanceOf(OpencodeAdapter);
+    expect(registered[15]).toBeInstanceOf(KiloCodeAdapter);
+    expect(registered[16]).toBeInstanceOf(PiAdapter);
+    expect(registered[17]).toBeInstanceOf(AntigravityAdapter);
+    expect(registered[18]).toBeInstanceOf(QwenCodeAdapter);
     expect(registered[19]).toBeInstanceOf(GenericMcpAdapter);
   });
 

@@ -115,13 +115,15 @@ export function createDefaultRegistry(): PlatformRegistry {
   registry.register(new KiroAdapter());
   registry.register(new DroidAdapter());
   registry.register(new GeminiCliAdapter());
-  registry.register(new QwenCodeAdapter());
   registry.register(new ClineAdapter());
   registry.register(new CodexAdapter());
   registry.register(new OpencodeAdapter());
   registry.register(new KiloCodeAdapter());
   registry.register(new PiAdapter());
   registry.register(new AntigravityAdapter());
+  // Last before the fallback: anything started from Qwen Code's shell inherits
+  // QWEN_CODE_CLI, so the ambient signal claims only what no other engine does.
+  registry.register(new QwenCodeAdapter());
   registry.register(new GenericMcpAdapter()); // always last
   return registry;
 }
