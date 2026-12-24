@@ -10,7 +10,8 @@
  *
  *   tsx scripts/capture-agent-host-fixture.ts --session <agent-host session id> \
  *     --hooks <recorder dir> --vscode-version 1.146.0 --cli-version 1.0.128 \
- *     --scenario agent-two-turns --description "..."
+ *     --scenario agent-two-turns --description "..." \
+ *     [--vscode-user-data-dir <dir>] [--copilot-home <dir>]
  */
 import { copyFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -24,6 +25,12 @@ import { readCaptures } from './platform-drift-check.js';
 
 const OUT_DIR = resolve(import.meta.dirname, '../test/fixtures/agent-host');
 const SESSION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * VS Code's user data directory on macOS, the one holding `User/` and `agentSessionData/`.
+ * Pass `--vscode-user-data-dir` elsewhere.
+ */
+const DEFAULT_VSCODE_USER_DATA_DIR = join(homedir(), 'Library/Application Support/Code');
 
 type Row = Record<string, unknown>;
 
@@ -50,6 +57,8 @@ function main(): void {
       'cli-version': { type: 'string' },
       scenario: { type: 'string' },
       description: { type: 'string' },
+      'vscode-user-data-dir': { type: 'string', default: DEFAULT_VSCODE_USER_DATA_DIR },
+      'copilot-home': { type: 'string', default: join(homedir(), '.copilot') },
       'captured-on': { type: 'string', default: new Date().toISOString().slice(0, 10) },
     },
   });
@@ -65,7 +74,7 @@ function main(): void {
   const sessionId = values.session as string;
   if (!SESSION_ID_PATTERN.test(sessionId)) throw new Error('--session must be a lowercase uuid');
 
-  const code = join(homedir(), 'Library/Application Support/Code');
+  const code = values['vscode-user-data-dir'];
   const tmp = mkdtempSync(join(tmpdir(), 'agent-host-capture-'));
   try {
     const host = openCopy(join(code, 'User/globalStorage/agent-host.db'), tmp, 'agent-host.db');
@@ -98,7 +107,7 @@ function main(): void {
       )._meta?.['vscode.modelCall']?.sdkSessionId,
     );
     if (!SESSION_ID_PATTERN.test(sdkSessionId)) throw new Error('turn_usage holds no sdkSessionId');
-    const cli = openCopy(join(homedir(), '.copilot/session-store.db'), tmp, 'session-store.db');
+    const cli = openCopy(join(values['copilot-home'], 'session-store.db'), tmp, 'session-store.db');
     const cliEvents = cli
       .prepare(
         `SELECT turn_index, event_id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
