@@ -3049,33 +3049,116 @@ describe('collector-script', () => {
         ]);
       });
 
-      it('reads a shell command that exited 1 as a success, because the payload says so', () => {
+      it('reads the exit code from the end of a shell result that says success', () => {
         const { lines } = replay('devin-cli', stamped, 'failed-shell-missing-read');
         const post = lines.find((l) => l.mode === 'post' && l.tool === 'exec')!;
-        expect(post.success).toBe(true);
-        expect(post.exitCode).toBeUndefined();
+        expect(post.success).toBe(false);
+        expect(post.toolOutput).toMatchObject({ exitCode: 1 });
       });
 
-      // Known gaps, pinned so a fix shows up as a deliberate test change: the
-      // read of a missing file never gets a post, so the processor records it as a
-      // failed timeout once it stops, and the failed shell call is a success.
-      it('records the unpaired read as a failed timeout and the failed shell call as a success', () => {
+      it('keeps a successful shell result a success and records its exit code 0', () => {
+        const { lines } = replay('devin-cli', stamped, 'read-edit-shell');
+        const post = lines.find((l) => l.mode === 'post' && l.tool === 'exec')!;
+        expect(post.success).toBe(true);
+        expect(post.toolOutput).toMatchObject({ exitCode: 0 });
+      });
+
+      // The read of a missing file never gets a post, so the processor records
+      // it as a failed timeout once it stops, with no duration.
+      it('records the failed shell call as a failure and the unpaired read as a timeout', () => {
         replay('devin-cli', stamped, 'failed-shell-missing-read');
         const out: ToolCallRecord[] = [];
         const store = new LocalStore(tmpDir);
         const processor = new HookEventProcessor({ store, onRecord: (r) => out.push(r) });
         processor.processEvents(store.drainBuffer());
         expect(out.map((r) => [r.toolName, r.success])).toEqual([
-          ['Bash', true],
+          ['Bash', false],
           ['Read', true],
         ]);
         processor.stop();
         expect(out.map((r) => [r.toolName, r.success, r.errorType])).toEqual([
-          ['Bash', true, undefined],
+          ['Bash', false, undefined],
           ['Read', true, undefined],
           ['Read', false, 'timeout'],
         ]);
         expect(out[2]!.durationMs).toBeNull();
+      });
+
+      describe('reading the exit code from hand-made posts', () => {
+        function post(tool: string, output: string) {
+          execFileSync(process.execPath, [hookScript], {
+            input: JSON.stringify({
+              hook_event_name: 'PostToolUse',
+              session_id: 'sess-devin-exit',
+              tool_name: tool,
+              tool_input: { command: 'echo hi' },
+              tool_use_id: 'call-exit',
+              tool_response: { success: true, output, error: null },
+            }),
+            cwd: tmpDir,
+            env: {
+              ...process.env,
+              NEW_RELIC_AI_MCP_BUFFER_PATH: bufferPath,
+              NEW_RELIC_AI_MCP_STORAGE_PATH: tmpDir,
+              MCP_CLIENT: 'devin',
+              CLAUDECODE: undefined,
+            },
+            timeout: 5000,
+          });
+          return readBufferEvents().find((l) => l.mode === 'post')!;
+        }
+
+        it('reads only the last line, so a command that prints an exit code is not misread', () => {
+          const line = post(
+            'exec',
+            'Output from command in shell a1:\nExit code: 1\n\n\nExit code: 0',
+          );
+          expect(line.success).toBe(true);
+          expect(line.toolOutput).toMatchObject({ exitCode: 0 });
+        });
+
+        it('reads the code from a result with CRLF line endings or trailing blank lines', () => {
+          expect(post('exec', 'out\r\n\r\nExit code: 7\r\n').toolOutput).toMatchObject({
+            exitCode: 7,
+          });
+        });
+
+        // In process, not through the built hook: the point is the pattern's speed,
+        // and on Linux a payload this large can make the hook's stdin read fail with
+        // EAGAIN, which the hook swallows.
+        it('reads an exec result of a hundred thousand blank lines without stalling', () => {
+          const previous = process.env.MCP_CLIENT;
+          process.env.MCP_CLIENT = 'devin';
+          try {
+            const start = Date.now();
+            processHook(
+              JSON.stringify({
+                hook_event_name: 'PostToolUse',
+                session_id: 'sess-devin-blank',
+                tool_name: 'exec',
+                tool_input: { command: 'echo hi' },
+                tool_use_id: 'call-blank',
+                tool_response: {
+                  success: true,
+                  output: `x${'\n'.repeat(100_000)}done\n\n\nExit code: 1`,
+                  error: null,
+                },
+              }),
+            );
+            const line = readBufferEvents().find((l) => l.mode === 'post')!;
+            expect(line.success).toBe(false);
+            expect(Date.now() - start).toBeLessThan(3000);
+          } finally {
+            if (previous === undefined) delete process.env.MCP_CLIENT;
+            else process.env.MCP_CLIENT = previous;
+          }
+        });
+
+        it('reads the code only from an exec call', () => {
+          const line = post('read', 'file text\n\n\nExit code: 1');
+          expect(line.success).toBe(true);
+          expect(line.toolOutput).toBeUndefined();
+        });
       });
     });
 
