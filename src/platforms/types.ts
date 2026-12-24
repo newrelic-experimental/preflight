@@ -32,7 +32,7 @@ export interface PlatformSessionMetadata {
  * How much of a platform's built-in tool activity Preflight can actually see,
  * independent of whether the platform is otherwise "supported":
  * - `full-hooks` — a real hook/callback mechanism fires automatically on every
- *   built-in tool call (Claude Code, Kiro, Amazon Q, Cursor, Devin).
+ *   built-in tool call (Claude Code, Kiro, Amazon Q, Cursor, Devin, Qwen Code).
  * - `self-reported` — built-in-tool-shaped events are observable in principle,
  *   but only when an external party (a third-party extension, or the calling
  *   MCP client itself) actually reports them; there is no automatic capture

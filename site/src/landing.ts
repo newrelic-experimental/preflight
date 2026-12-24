@@ -106,6 +106,7 @@ export const PLATFORMS: readonly Platform[] = [
     anchor: 'google-gemini-cli-gemini-cli',
     logo: 'gemini-cli',
   },
+  { name: 'Qwen Code', coverage: 'full-hooks', anchor: 'qwen-code-qwen-code' },
   { name: 'Cursor', coverage: 'full-hooks', anchor: 'cursor-cursor', logo: 'cursor' },
   { name: 'Devin', coverage: 'full-hooks', anchor: 'devin-devin', logo: 'devin' },
   {

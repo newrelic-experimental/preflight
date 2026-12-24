@@ -92,10 +92,10 @@ function load(dir: string): FullSessionSummary {
   return saved;
 }
 
-describe('LocalSessionAggregator byte estimates for Cursor and Devin', () => {
+describe('LocalSessionAggregator byte estimates for Cursor, Devin and Qwen Code', () => {
   const t0 = Date.now() - 60_000;
 
-  it.each(['cursor', 'devin'])(
+  it.each(['cursor', 'devin', 'qwen-code'])(
     'saves a %s conversation with its tool calls estimated at 4 characters a token',
     (platform) => {
       const dir = storageDir();

@@ -16,6 +16,7 @@ import { KiloCodeAdapter } from './kilo-code-adapter.js';
 import { KiroAdapter } from './kiro-adapter.js';
 import { OpencodeAdapter } from './opencode-adapter.js';
 import { PiAdapter } from './pi-adapter.js';
+import { QwenCodeAdapter } from './qwen-code-adapter.js';
 import { canonicalPlatformName, ENGINE_ENV_KEYS } from './platform-names.js';
 import type { PlatformAdapter, PlatformSupportTier, PlatformVisibilityLevel } from './types.js';
 import { DevinAdapter } from './devin-adapter.js';
@@ -120,6 +121,9 @@ export function createDefaultRegistry(): PlatformRegistry {
   registry.register(new KiloCodeAdapter());
   registry.register(new PiAdapter());
   registry.register(new AntigravityAdapter());
+  // Last before the fallback: anything started from Qwen Code's shell inherits
+  // QWEN_CODE_CLI, so the ambient signal claims only what no other engine does.
+  registry.register(new QwenCodeAdapter());
   registry.register(new GenericMcpAdapter()); // always last
   return registry;
 }
