@@ -751,6 +751,7 @@ describe('collector replaying Kiro IDE file tools that send the file as path', (
     expect(pre.find((l) => l.tool === 'str_replace')!.toolInput).toMatchObject({
       newStringLength: 0,
       isDelete: true,
+      oldLineCount: 1,
     });
   });
 
@@ -769,7 +770,7 @@ describe('collector replaying Kiro IDE file tools that send the file as path', (
 
 describe.each([
   ['kiro-ide', 'hello world', 1],
-  ['kiro-cli', 'hello world\n', 2],
+  ['kiro-cli', 'hello world\n', 1],
 ])('collector replaying %s file creation', (platform, text, lineCount) => {
   const lines = (): BufferLine[] =>
     replay(loadPlatformFixture(platform, 'write-edit-list'), 'kiro');
@@ -820,7 +821,7 @@ describe('collector replaying an Amazon Q fs_write create', () => {
     expect(pre.toolInput).toEqual({
       file_path: '/work/project/greeting.txt',
       contentLength: 12,
-      lineCount: 2,
+      lineCount: 1,
     });
     expect(JSON.stringify(pre)).not.toContain('hello world');
   });

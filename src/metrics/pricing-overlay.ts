@@ -53,9 +53,18 @@ function lookupAlias(id: string): string | undefined {
   return pricingAliases.get(id) ?? pricingAliases.get(stripTrailingTag(id));
 }
 
+// The Copilot CLI and its SDK extension write Claude versions with a dot (`claude-opus-5.5`);
+// the table keys them with a hyphen.
+const DOTTED_CLAUDE_VERSION_RE = /^(claude-[a-z]+-\d+)\.(\d+)(?=$|-)/;
+
+function hyphenateClaudeVersion(id: string): string {
+  const hyphenated = id.replace(DOTTED_CLAUDE_VERSION_RE, '$1-$2');
+  return hyphenated !== id && resolveModelPricing(hyphenated) !== null ? hyphenated : id;
+}
+
 function canonicalModelId(raw: string): string {
   const normalized = normalizeModelId(raw);
-  return lookupAlias(raw.trim()) ?? lookupAlias(normalized) ?? normalized;
+  return hyphenateClaudeVersion(lookupAlias(raw.trim()) ?? lookupAlias(normalized) ?? normalized);
 }
 
 // Model ids arrive from transcripts and MCP tool input, so the memo is capped

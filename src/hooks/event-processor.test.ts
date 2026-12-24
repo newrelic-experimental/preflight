@@ -6,6 +6,12 @@ import { MAX_AGENT_TYPE_LENGTH } from '../lib/agent-id.js';
 import { appendToHookBuffer } from '../storage/hook-buffer.js';
 import { LocalStore } from '../storage/local-store.js';
 import { DEFAULT_MAX_PENDING, HookEventProcessor } from './event-processor.js';
+import { mapAssistantUsageEvent } from './copilot-sdk-usage-mapper.js';
+import { parseSessionUsageRecord, toSessionUsageLine } from './copilot-session-usage-mapper.js';
+import {
+  loadSessionStateFixture,
+  usageRecordsOf,
+} from '../../test/fixtures/copilot-session-state/session-state-fixture.js';
 import { LocalSessionAggregator, RepoNameResolver } from '../metrics/local-session-aggregator.js';
 import { SessionTracker } from '../metrics/session-tracker.js';
 import { SkillActivationTracker } from '../metrics/skill-activation-tracker.js';
@@ -1999,11 +2005,46 @@ describe('HookEventProcessor', () => {
       expect(records).toHaveLength(0);
     });
 
+    // The extension reports the SDK's apiCallId; the session watcher reads the same id from the log.
+    it.each([[[0, 1]], [[1, 0]]])(
+      'counts a call once when the SDK extension and the session watcher both report it %j',
+      (order) => {
+        const tokenEvents: unknown[] = [];
+        const processor = new HookEventProcessor({
+          store,
+          onRecord,
+          onTokenEvent: (event) => {
+            tokenEvents.push(event);
+          },
+        });
+        const [record] = usageRecordsOf(loadSessionStateFixture('terminal-single-call'));
+        const { usage } = record!.data;
+        const lines = [
+          mapAssistantUsageEvent(
+            { ...usage, apiCallId: usage.accounting.usageId },
+            'sess-001',
+            5000,
+          )!,
+          toSessionUsageLine(parseSessionUsageRecord(record)!, 'sess-001'),
+        ];
+
+        processor.processEvents(order!.map((i) => lines[i]!) as unknown as HookEvent[]);
+
+        expect(tokenEvents).toHaveLength(1);
+        expect(tokenEvents[0]).toMatchObject({
+          inputTokens: 4,
+          cacheReadTokens: 17201,
+          cacheCreationTokens: 9382,
+        });
+      },
+    );
+
     it.each([
       ['transcript', undefined, 'claude-code'],
       ['copilot-usage', undefined, 'copilot'],
       ['copilot-sdk-usage', undefined, 'copilot'],
       ['copilot-app-usage', undefined, 'copilot-app'],
+      ['copilot-session-usage', undefined, 'copilot'],
       ['copilot-usage', 'cursor', 'cursor'],
       ['unknown-source', undefined, undefined],
       ['constructor', undefined, undefined],

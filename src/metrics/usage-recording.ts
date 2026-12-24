@@ -61,6 +61,7 @@ export function recordTokenEventUsage(
     timestamp: event.timestamp,
     costUsd: wholePrice.totalUsd,
     ...(event.usageId !== undefined && { usageId: event.usageId }),
+    ...(event.platform !== undefined && { platform: event.platform }),
     model: event.model,
     inputTokens: event.inputTokens,
     outputTokens: event.outputTokens,
