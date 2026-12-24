@@ -99,11 +99,10 @@ export const LOGOS = {
     license: 'Cursor brand asset (unwritten terms)',
     treatment: 'as-is',
   },
-  windsurf: {
-    file: 'windsurf.svg',
-    source:
-      'https://exafunction.github.io/public/brand/windsurf-black-symbol.svg (windsurf.com/brand)',
-    license: 'Windsurf brand guidelines (windsurf.com/brand)',
+  devin: {
+    file: 'devin.svg',
+    source: 'https://devin.ai/assets/brand/logos/devin/Devin_Symbol.svg (devin.ai/brand)',
+    license: 'Devin brand asset (unwritten terms; devin.ai/brand)',
     treatment: 'current-color',
   },
   antigravity: {
