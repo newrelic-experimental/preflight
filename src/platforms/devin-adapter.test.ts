@@ -164,6 +164,7 @@ describe('DevinAdapter', () => {
       const instructions = adapter.getHookInstallInstructions();
       expect(instructions).toContain('.devin/hooks.v1.json');
       expect(instructions).toContain('MCP_CLIENT=devin preflight-collector');
+      expect(instructions).toContain('PermissionRequest');
       expect(instructions).not.toContain('Cascade');
     });
   });

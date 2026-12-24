@@ -3212,6 +3212,41 @@ describe('collector-script', () => {
       });
     });
 
+    describe('devin-cli failed-edit-denied-shell', () => {
+      const stamped = { MCP_CLIENT: 'devin', CLAUDECODE: undefined };
+
+      it('writes a permission request for the denied call and no post for it or the failed edit', () => {
+        const { lines } = replay('devin-cli', stamped, 'failed-edit-denied-shell');
+        expect(lines.map((l) => [l.mode, l.tool])).toEqual([
+          ['session_start', undefined],
+          ['user_prompt_submit', undefined],
+          ['pre', 'exec'],
+          ['post', 'exec'],
+          ['pre', 'read'],
+          ['post', 'read'],
+          ['pre', 'edit'],
+          ['pre', 'exec'],
+          ['permission_request', 'exec'],
+          ['stop', undefined],
+        ]);
+      });
+
+      it('records the failed edit as a timeout and the denied shell call as rejected', () => {
+        replay('devin-cli', stamped, 'failed-edit-denied-shell');
+        const out: ToolCallRecord[] = [];
+        const store = new LocalStore(tmpDir);
+        const processor = new HookEventProcessor({ store, onRecord: (r) => out.push(r) });
+        processor.processEvents(store.drainBuffer());
+        processor.stop();
+        expect(out.map((r) => [r.toolName, r.success, r.errorType])).toEqual([
+          ['Bash', true, undefined],
+          ['Read', true, undefined],
+          ['Edit', false, 'timeout'],
+          ['Bash', false, 'rejected'],
+        ]);
+      });
+    });
+
     describe('devin-cli subagent-read', () => {
       const stamped = { MCP_CLIENT: 'devin', CLAUDECODE: undefined };
 
@@ -3270,6 +3305,174 @@ describe('collector-script', () => {
           ['mcp_list_tools', true],
           ['mcp__echo__echo', true],
         ]);
+      });
+    });
+
+    describe('a Devin run that two hooks files both register', () => {
+      // With the default `read_config_from.claude`, Devin also runs the hooks of a
+      // project `.claude/settings.json`. That hook has no `MCP_CLIENT=devin` prefix.
+      // Devin runs both hooks on each event, so both pres arrive before both posts:
+      // the buffer holds every event twice, and each tool call is still one record.
+      function runBoth(order: 'stamped-first' | 'unstamped-first') {
+        const fixture = loadPlatformFixture('devin-cli', 'read-edit-shell');
+        const hooks = [
+          { MCP_CLIENT: 'devin', CLAUDECODE: undefined },
+          { MCP_CLIENT: undefined, CLAUDECODE: undefined },
+        ];
+        if (order === 'unstamped-first') hooks.reverse();
+        for (const event of fixture.events) {
+          for (const env of hooks) {
+            execFileSync(process.execPath, [hookScript], {
+              input: hookStdin(event),
+              cwd: tmpDir,
+              env: {
+                ...process.env,
+                NEW_RELIC_AI_MCP_BUFFER_PATH: bufferPath,
+                NEW_RELIC_AI_MCP_STORAGE_PATH: tmpDir,
+                ...env,
+              },
+              timeout: 5000,
+            });
+          }
+        }
+        const written = fixture.events.filter((e) => !NOT_WRITTEN.has(e.hook)).length;
+        const lines = readBufferEvents();
+        const out: ToolCallRecord[] = [];
+        const store = new LocalStore(tmpDir);
+        const processor = new HookEventProcessor({ store, onRecord: (r) => out.push(r) });
+        processor.processEvents(store.drainBuffer());
+        processor.stop();
+        return { written, lines, out };
+      }
+
+      it.each(['stamped-first', 'unstamped-first'] as const)(
+        'writes every event twice but records each call once, %s',
+        (order) => {
+          const { written, lines, out } = runBoth(order);
+          expect(lines).toHaveLength(written * 2);
+          expect(out.map((r) => [r.toolName, r.success, r.platform])).toEqual([
+            ['Read', true, 'devin'],
+            ['Edit', true, 'devin'],
+            ['Bash', true, 'devin'],
+          ]);
+        },
+      );
+    });
+
+    describe('devin-desktop scenarios', () => {
+      const stamped = { MCP_CLIENT: 'devin', CLAUDECODE: undefined };
+
+      function processed(scenario: string, stop = false): ToolCallRecord[] {
+        replay('devin-desktop', stamped, scenario);
+        const out: ToolCallRecord[] = [];
+        const store = new LocalStore(tmpDir);
+        const processor = new HookEventProcessor({ store, onRecord: (r) => out.push(r) });
+        processor.processEvents(store.drainBuffer());
+        if (stop) processor.stop();
+        return out;
+      }
+
+      it('writes three overlapping calls in order, with a failed post for the missing-file read', () => {
+        const { lines } = replay('devin-desktop', stamped, 'failed-shell-missing-read');
+        expect(lines.map((l) => [l.mode, l.tool, l.success])).toEqual([
+          ['session_start', undefined, undefined],
+          ['user_prompt_submit', undefined, undefined],
+          ['pre', 'read', undefined],
+          ['pre', 'exec', undefined],
+          ['pre', 'read', undefined],
+          ['permission_request', 'exec', undefined],
+          ['post', 'read', false],
+          ['post', 'exec', false],
+          ['post', 'read', true],
+          ['stop', undefined, undefined],
+        ]);
+      });
+
+      it('records the missing read and the failed shell call as failures, and the existing read as a success', () => {
+        expect(
+          processed('failed-shell-missing-read').map((r) => [r.toolName, r.success, r.errorType]),
+        ).toEqual([
+          ['Read', false, undefined],
+          ['Bash', false, undefined],
+          ['Read', true, undefined],
+        ]);
+      });
+
+      it('records a subagent as an Agent call and its read as a Read', () => {
+        expect(
+          processed('subagent-read')
+            .map((r) => [r.toolName, r.success])
+            .sort(),
+        ).toEqual([
+          ['Agent', true],
+          ['Read', true],
+        ]);
+      });
+
+      it('records the MCP calls under the names Devin sent, though one asked for permission', () => {
+        expect(processed('mcp-tool').map((r) => [r.toolName, r.success])).toEqual([
+          ['mcp_list_tools', true],
+          ['mcp__echo__echo', true],
+        ]);
+      });
+
+      it('writes a pre for an edit whose text is not in the file and no post, as the CLI does', () => {
+        const { lines } = replay('devin-desktop', stamped, 'failed-edit');
+        expect(lines.map((l) => [l.mode, l.tool])).toEqual([
+          ['session_start', undefined],
+          ['user_prompt_submit', undefined],
+          ['pre', 'edit'],
+          ['stop', undefined],
+        ]);
+      });
+
+      it('records that edit as a failed timeout once the processor stops', () => {
+        expect(
+          processed('failed-edit', true).map((r) => [r.toolName, r.success, r.errorType]),
+        ).toEqual([['Edit', false, 'timeout']]);
+      });
+
+      it('pairs overlapping calls by tool_use_id, not by tool name and arrival order', () => {
+        const fixture = loadPlatformFixture('devin-desktop', 'failed-shell-missing-read');
+        const post = (id: string) =>
+          fixture.events.findIndex((e) => e.hook === 'PostToolUse' && e.payload.tool_use_id === id);
+        const events = [...fixture.events];
+        // The two read posts swap places: the existing read's post arrives first.
+        const first = post('fixture-call-0001');
+        const third = post('fixture-call-0003');
+        [events[first], events[third]] = [events[third]!, events[first]!];
+        for (const event of events) {
+          execFileSync(process.execPath, [hookScript], {
+            input: hookStdin(event),
+            cwd: tmpDir,
+            env: {
+              ...process.env,
+              NEW_RELIC_AI_MCP_BUFFER_PATH: bufferPath,
+              NEW_RELIC_AI_MCP_STORAGE_PATH: tmpDir,
+              ...stamped,
+            },
+            timeout: 5000,
+          });
+        }
+        const out: ToolCallRecord[] = [];
+        const store = new LocalStore(tmpDir);
+        new HookEventProcessor({ store, onRecord: (r) => out.push(r) }).processEvents(
+          store.drainBuffer(),
+        );
+        // The path comes from the paired pre, so a post matched to the wrong pre
+        // would carry the other read's path.
+        const reads = out.filter((r) => r.toolName === 'Read');
+        expect(reads.map((r) => [r.success, String(r.filePath).split('/').pop()]).sort()).toEqual([
+          [false, 'missing.txt'],
+          [true, 'notes.txt'],
+        ]);
+        expect(out.filter((r) => r.toolName === 'Bash')).toHaveLength(1);
+      });
+
+      it('records a denied shell call as rejected once the processor stops', () => {
+        expect(
+          processed('denied-shell', true).map((r) => [r.toolName, r.success, r.errorType]),
+        ).toEqual([['Bash', false, 'rejected']]);
       });
     });
 

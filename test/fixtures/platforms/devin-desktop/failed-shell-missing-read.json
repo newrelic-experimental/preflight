@@ -1,0 +1,168 @@
+{
+  "meta": {
+    "platform": "devin-desktop",
+    "surface": "app",
+    "toolVersion": "3.18.2",
+    "capturedOn": "2026-12-24",
+    "scenario": "failed-shell-missing-read",
+    "description": "Read a missing file, run a shell command that exits 1, then read an existing file",
+    "hookLabelSource": "payload"
+  },
+  "hookEnvNames": [
+    "DEVIN_COMPUTER_USE_HELPER",
+    "DEVIN_FD_PATH",
+    "DEVIN_PROJECT_DIR",
+    "DEVIN_RG_PATH",
+    "MCP_CLIENT",
+    "WINDSURF_CODEIUM_DIR",
+    "WINDSURF_EXT_HOST_PID",
+    "WINDSURF_HOST_API_SERVER_URL",
+    "WINDSURF_IDE_TYPE"
+  ],
+  "events": [
+    {
+      "hook": "SessionStart",
+      "payload": {
+        "hook_event_name": "SessionStart",
+        "source": "startup",
+        "session_id": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    {
+      "hook": "UserPromptSubmit",
+      "payload": {
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": "Read the file missing.txt. Then run the shell command: ls /nonexistent-dir-xyz. Then read notes.txt.",
+        "source": "user",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "read",
+        "tool_input": {
+          "file_path": "/work/project/missing.txt"
+        },
+        "tool_use_id": "fixture-call-0001",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "exec",
+        "tool_input": {
+          "command": "ls /nonexistent-dir-xyz"
+        },
+        "tool_use_id": "fixture-call-0002",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "read",
+        "tool_input": {
+          "file_path": "/work/project/notes.txt"
+        },
+        "tool_use_id": "fixture-call-0003",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "PermissionRequest",
+      "payload": {
+        "hook_event_name": "PermissionRequest",
+        "tool_name": "exec",
+        "tool_input": {
+          "command": "ls /nonexistent-dir-xyz"
+        },
+        "tool_use_id": "fixture-call-0002",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "hook_event_name": "PostToolUse",
+        "tool_name": "read",
+        "tool_input": {
+          "file_path": "/work/project/missing.txt"
+        },
+        "tool_use_id": "fixture-call-0001",
+        "tool_response": {
+          "success": false,
+          "output": null,
+          "error": "Failed to read file '/work/project/missing.txt': Internal error: Failed to read ACP file file:///work/project/missing.txt: Unable to read file '/work/project/missing.txt' (Error: Unable to resolve nonexistent file '/work/project/missing.txt')"
+        },
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "SessionTitle",
+      "payload": {
+        "hook_event_name": "SessionTitle",
+        "title": "Read files and run",
+        "prompt": "Read the file missing.txt. Then run the shell command: ls /nonexistent-dir-xyz. Then read notes.txt.",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "hook_event_name": "PostToolUse",
+        "tool_name": "exec",
+        "tool_input": {
+          "command": "ls /nonexistent-dir-xyz"
+        },
+        "tool_use_id": "fixture-call-0002",
+        "tool_response": {
+          "success": true,
+          "output": "Output from command in shell d95024:\nls: /nonexistent-dir-xyz: No such file or directory\n\n\nExit code: 1",
+          "error": null
+        },
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "hook_event_name": "PostToolUse",
+        "tool_name": "read",
+        "tool_input": {
+          "file_path": "/work/project/notes.txt"
+        },
+        "tool_use_id": "fixture-call-0003",
+        "tool_response": {
+          "success": true,
+          "output": "<file-view path=\"/work/project/notes.txt\" start_line=\"1\" end_line=\"1\">\n  1|alpha\n</file-view>",
+          "error": null
+        },
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    },
+    {
+      "hook": "Stop",
+      "payload": {
+        "hook_event_name": "Stop",
+        "stop_hook_active": false,
+        "last_assistant_message": "Results:\n\n- `missing.txt` — failed to read: file does not exist.\n- `ls /nonexistent-dir-xyz` — failed: `No such file or directory`.\n- `notes.txt` — read successfully: `alpha`",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "prompt_id": "fixture-prompt-0001"
+      }
+    }
+  ]
+}
