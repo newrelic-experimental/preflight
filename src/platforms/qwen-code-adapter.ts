@@ -37,9 +37,10 @@ const QWEN_CODE_TOOL_MAP: Record<string, string> = {
 };
 
 /**
- * Set in the environment of every hook command and MCP server Qwen Code
- * starts (recorded on 0.31.1). Claude Code's and Gemini CLI's project-dir
- * names are set for hooks too, so they cannot tell Qwen apart.
+ * Set for every hook command Qwen Code 0.31.1 runs (recorded in
+ * test/fixtures/platforms/qwen-code) and for the MCP servers it starts
+ * (checked by hand). Claude Code's and Gemini CLI's project-dir names are set
+ * for hooks too, so they cannot tell Qwen apart.
  */
 export const QWEN_CODE_ENV_SIGNAL = 'QWEN_CODE_CLI';
 
@@ -114,8 +115,9 @@ export class QwenCodeAdapter implements PlatformAdapter {
     return [
       'Qwen Code Setup:',
       '1. Register the MCP server (writes ~/.qwen/settings.json):',
-      '   qwen mcp add preflight -e MCP_CLIENT=qwen-code -e NEW_RELIC_LICENSE_KEY=<your-key> \\',
-      '     -e NEW_RELIC_ACCOUNT_ID=<your-account-id> npx preflight --stdio',
+      '   qwen mcp add preflight -e MCP_CLIENT=qwen-code -e NR_AI_MODE=cloud \\',
+      '     -e NEW_RELIC_LICENSE_KEY=<your-key> -e NEW_RELIC_ACCOUNT_ID=<your-account-id> \\',
+      '     npx preflight --stdio',
       '2. Built-in tool calls (read_file, edit, run_shell_command) require hooks. Add a "hooks" key to',
       '   ~/.qwen/settings.json registering SessionStart, UserPromptSubmit, PreToolUse, PostToolUse,',
       '   PostToolUseFailure and Stop, each as:',

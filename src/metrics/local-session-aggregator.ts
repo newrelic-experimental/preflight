@@ -87,8 +87,8 @@ export interface ModelBreakdownTally {
 }
 
 /**
- * Platforms whose hooks never name a session the engine can resolve, so no
- * engine estimates their conversations: only this rollup can.
+ * Platforms whose hooks carry no token counts, so this rollup estimates their
+ * conversations from payload sizes until a token report arrives.
  */
 const ESTIMATED_PLATFORMS: ReadonlySet<string> = new Set(['cursor', 'devin', 'qwen-code']);
 
