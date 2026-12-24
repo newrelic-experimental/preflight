@@ -1,0 +1,220 @@
+{
+  "meta": {
+    "platform": "qwen-code",
+    "surface": "cli",
+    "toolVersion": "0.31.1",
+    "capturedOn": "2026-12-24",
+    "scenario": "read-edit-shell",
+    "description": "Read a file with read_file, change it with edit, then run cat with run_shell_command (YOLO mode)",
+    "hookLabelSource": "payload"
+  },
+  "hookEnvNames": [
+    "CLAUDE_PROJECT_DIR",
+    "GEMINI_PROJECT_DIR",
+    "QWEN_CODE_AGENT_ID",
+    "QWEN_CODE_CLI",
+    "QWEN_CODE_MANAGED_NPM_PIN",
+    "QWEN_CODE_MANAGED_NPM_ROOT",
+    "QWEN_CODE_MODEL",
+    "QWEN_CODE_MODEL_IDENTITY",
+    "QWEN_CODE_PRIVATE_RELAUNCH_ENV_PROVENANCE",
+    "QWEN_CODE_PROJECT_DIR",
+    "QWEN_CODE_PROMPT_ID",
+    "QWEN_CODE_SESSION_ID",
+    "QWEN_CODE_STARTUP_VERSION",
+    "QWEN_CODE_TOOL_CALL_ID",
+    "QWEN_HOME",
+    "QWEN_PROJECT_DIR"
+  ],
+  "events": [
+    {
+      "hook": "SessionStart",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "SessionStart",
+        "timestamp": "2027-01-15T08:00:00.000Z",
+        "permission_mode": "yolo",
+        "source": "startup",
+        "model": "qwen3-coder:30b"
+      }
+    },
+    {
+      "hook": "UserPromptSubmit",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "UserPromptSubmit",
+        "timestamp": "2027-01-15T08:00:00.100Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0001",
+        "prompt": "Do exactly these three steps with your tools, one at a time: 1) read the file notes.txt with read_file. 2) use the edit tool to replace the text \"alpha\" with \"beta\" in notes.txt. 3) run the shell command: cat notes.txt",
+        "submitted_prompt": "Do exactly these three steps with your tools, one at a time: 1) read the file notes.txt with read_file. 2) use the edit tool to replace the text \"alpha\" with \"beta\" in notes.txt. 3) run the shell command: cat notes.txt"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "PreToolUse",
+        "timestamp": "2027-01-15T08:00:00.200Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0001",
+        "tool_name": "read_file",
+        "tool_input": {
+          "file_path": "/work/project/notes.txt"
+        },
+        "tool_use_id": "toolu_fixture-call-0001",
+        "tool_call_id": "call_fixture-call-0002"
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "PostToolUse",
+        "timestamp": "2027-01-15T08:00:00.300Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0001",
+        "tool_name": "read_file",
+        "tool_input": {
+          "file_path": "/work/project/notes.txt"
+        },
+        "tool_response": {
+          "llmContent": "alpha\n",
+          "returnDisplay": ""
+        },
+        "tool_use_id": "toolu_fixture-call-0001",
+        "tool_call_id": "call_fixture-call-0002",
+        "duration_ms": 3
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "PreToolUse",
+        "timestamp": "2027-01-15T08:00:00.400Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0001",
+        "tool_name": "edit",
+        "tool_input": {
+          "file_path": "/work/project/notes.txt",
+          "old_string": "alpha",
+          "new_string": "beta"
+        },
+        "tool_use_id": "toolu_fixture-call-0003",
+        "tool_call_id": "call_fixture-call-0004"
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "PostToolUse",
+        "timestamp": "2027-01-15T08:00:00.500Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0001",
+        "tool_name": "edit",
+        "tool_input": {
+          "file_path": "/work/project/notes.txt",
+          "old_string": "alpha",
+          "new_string": "beta"
+        },
+        "tool_response": {
+          "llmContent": "The file: /work/project/notes.txt has been updated.",
+          "returnDisplay": {
+            "fileDiff": "Index: notes.txt\n===================================================================\n--- notes.txt\tCurrent\n+++ notes.txt\tProposed\n@@ -1,1 +1,1 @@\n-alpha\n+beta\n",
+            "fileName": "notes.txt",
+            "filePath": "/work/project/notes.txt",
+            "originalContent": "alpha\n",
+            "newContent": "beta\n",
+            "diffStat": {
+              "model_added_lines": 1,
+              "model_removed_lines": 1,
+              "model_added_chars": 4,
+              "model_removed_chars": 5,
+              "user_added_lines": 0,
+              "user_removed_lines": 0,
+              "user_added_chars": 0,
+              "user_removed_chars": 0
+            }
+          }
+        },
+        "tool_use_id": "toolu_fixture-call-0003",
+        "tool_call_id": "call_fixture-call-0004",
+        "duration_ms": 12
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "PreToolUse",
+        "timestamp": "2027-01-15T08:00:00.600Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0001",
+        "tool_name": "run_shell_command",
+        "tool_input": {
+          "command": "cat notes.txt"
+        },
+        "tool_use_id": "toolu_fixture-call-0005",
+        "tool_call_id": "call_fixture-call-0006"
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "PostToolUse",
+        "timestamp": "2027-01-15T08:00:00.700Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0001",
+        "tool_name": "run_shell_command",
+        "tool_input": {
+          "command": "cat notes.txt"
+        },
+        "tool_response": {
+          "llmContent": "Directory: (root)\nOutput (stdout and stderr combined): beta\nExecution Error: (none)\nExit Code: 0\nSignal: (none)\nProcess Group PGID: (none)",
+          "returnDisplay": "beta"
+        },
+        "tool_use_id": "toolu_fixture-call-0005",
+        "tool_call_id": "call_fixture-call-0006",
+        "duration_ms": 31
+      }
+    },
+    {
+      "hook": "Stop",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "Stop",
+        "timestamp": "2027-01-15T08:00:00.800Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0001",
+        "stop_hook_active": false,
+        "last_assistant_message": "I've completed all three steps successfully:\n\n1) First, I read the file notes.txt which contained \"alpha\"\n2) Then I replaced \"alpha\" with \"beta\" in the file using the edit tool\n3) Finally, I ran the shell command `cat notes.txt` to display the updated content\n\nThe output shows that the file now contains \"beta\" as expected.",
+        "background_tasks": [],
+        "crons": [],
+        "context_usage": 0.298583984375,
+        "context_limit": 32768,
+        "input_tokens": 9784
+      }
+    }
+  ]
+}

@@ -1,0 +1,698 @@
+{
+  "meta": {
+    "platform": "qwen-code",
+    "surface": "cli",
+    "toolVersion": "0.31.1",
+    "capturedOn": "2026-12-24",
+    "scenario": "subagent-read",
+    "description": "An agent call that runs a background subagent's read_file, followed by the auto-memory dream task's own glob, grep_search and read_file calls (YOLO mode)",
+    "hookLabelSource": "payload"
+  },
+  "hookEnvNames": [
+    "CLAUDE_PROJECT_DIR",
+    "GEMINI_PROJECT_DIR",
+    "QWEN_CODE_AGENT_ID",
+    "QWEN_CODE_CLI",
+    "QWEN_CODE_MANAGED_NPM_PIN",
+    "QWEN_CODE_MANAGED_NPM_ROOT",
+    "QWEN_CODE_MODEL",
+    "QWEN_CODE_MODEL_IDENTITY",
+    "QWEN_CODE_PRIVATE_RELAUNCH_ENV_PROVENANCE",
+    "QWEN_CODE_PROJECT_DIR",
+    "QWEN_CODE_PROMPT_ID",
+    "QWEN_CODE_SESSION_ID",
+    "QWEN_CODE_STARTUP_VERSION",
+    "QWEN_CODE_TOOL_CALL_ID",
+    "QWEN_HOME",
+    "QWEN_PROJECT_DIR"
+  ],
+  "events": [
+    {
+      "hook": "SessionStart",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "SessionStart",
+        "timestamp": "2027-01-15T08:00:00.000Z",
+        "permission_mode": "yolo",
+        "source": "startup",
+        "model": "qwen3-coder:30b"
+      }
+    },
+    {
+      "hook": "UserPromptSubmit",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "UserPromptSubmit",
+        "timestamp": "2027-01-15T08:00:00.100Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0001",
+        "prompt": "Use the agent tool to delegate this task to a subagent: \"Read the file notes.txt with read_file and report its contents.\" Do not read the file yourself.",
+        "submitted_prompt": "Use the agent tool to delegate this task to a subagent: \"Read the file notes.txt with read_file and report its contents.\" Do not read the file yourself."
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "PreToolUse",
+        "timestamp": "2027-01-15T08:00:00.200Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0001",
+        "tool_name": "agent",
+        "tool_input": {
+          "subagent_type": "general-purpose",
+          "prompt": "Read the file notes.txt with read_file and report its contents."
+        },
+        "tool_use_id": "toolu_fixture-call-0001",
+        "tool_call_id": "call_fixture-call-0002"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "PreToolUse",
+        "timestamp": "2027-01-15T08:00:00.300Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0001",
+        "tool_name": "agent",
+        "tool_input": {
+          "subagent_type": "general-purpose",
+          "prompt": "Read the file notes.txt with read_file and report its contents.",
+          "description": "Read and report contents of notes.txt"
+        },
+        "tool_use_id": "toolu_fixture-call-0003",
+        "tool_call_id": "call_fixture-call-0004"
+      }
+    },
+    {
+      "hook": "SubagentStart",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "SubagentStart",
+        "timestamp": "2027-01-15T08:00:00.400Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0001",
+        "agent_id": "00000000-0000-4000-8000-000000000002",
+        "agent_type": "general-purpose"
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "PostToolUse",
+        "timestamp": "2027-01-15T08:00:00.500Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0001",
+        "tool_name": "agent",
+        "tool_input": {
+          "subagent_type": "general-purpose",
+          "prompt": "Read the file notes.txt with read_file and report its contents.",
+          "description": "Read and report contents of notes.txt"
+        },
+        "tool_response": {
+          "llmContent": "Background agent launched successfully.\ntask_id: 00000000-0000-4000-8000-000000000002 (internal ID — do not mention to the user. Use send_message to continue this agent, or task_stop to cancel.)\nThe agent is working in the background. Its result arrives as a <task-notification> for this task_id in a later turn; you will not see it in this turn.\nDo not treat the agent as cancelled or relaunch it because the notification has not arrived yet — the result comes under the original task_id.\nDo not duplicate this agent's work — avoid working with the same files or topics it is using. Work on non-overlapping tasks, or briefly tell the user what you launched and end your response.\nDo not read or tail its output file while it runs, and never predict its findings. If the user asks about progress before the notification lands, say the agent is still running and report only the status you know.\noutput_file: /work/tool-home/projects/-work-project/subagents/00000000-0000-4000-8000-000000000001/agent-00000000-0000-4000-8000-000000000002.jsonl (for review after the completion notification, not for polling)",
+          "returnDisplay": {
+            "type": "task_execution",
+            "subagentName": "general-purpose",
+            "taskDescription": "Read and report contents of notes.txt",
+            "taskPrompt": "Read the file notes.txt with read_file and report its contents.",
+            "executionMode": "background",
+            "subagentSessionReady": true,
+            "status": "background"
+          }
+        },
+        "tool_use_id": "toolu_fixture-call-0003",
+        "tool_call_id": "call_fixture-call-0004",
+        "duration_ms": 54
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "PreToolUse",
+        "timestamp": "2027-01-15T08:00:00.600Z",
+        "permission_mode": "yolo",
+        "agent_id": "00000000-0000-4000-8000-000000000002",
+        "prompt_id": "fixture-prompt-0002",
+        "tool_name": "read_file",
+        "tool_input": {
+          "file_path": "/work/project/notes.txt"
+        },
+        "tool_use_id": "toolu_fixture-call-0005",
+        "tool_call_id": "call_fixture-call-0006"
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "PostToolUse",
+        "timestamp": "2027-01-15T08:00:00.700Z",
+        "permission_mode": "yolo",
+        "agent_id": "00000000-0000-4000-8000-000000000002",
+        "prompt_id": "fixture-prompt-0002",
+        "tool_name": "read_file",
+        "tool_input": {
+          "file_path": "/work/project/notes.txt"
+        },
+        "tool_response": {
+          "llmContent": "alpha\n",
+          "returnDisplay": ""
+        },
+        "tool_use_id": "toolu_fixture-call-0005",
+        "tool_call_id": "call_fixture-call-0006",
+        "duration_ms": 7
+      }
+    },
+    {
+      "hook": "Stop",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "Stop",
+        "timestamp": "2027-01-15T08:00:00.800Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0001",
+        "stop_hook_active": false,
+        "last_assistant_message": "The background agent has been launched successfully to read and report the contents of notes.txt. The result will arrive as a task-notification for the task_id \"00000000-0000-4000-8000-000000000002\" in a later turn. I cannot read or predict the findings before the notification arrives, but the agent is working on the requested task.",
+        "background_tasks": [
+          {
+            "id": "00000000-0000-4000-8000-000000000002",
+            "status": "running",
+            "agent_type": "general-purpose",
+            "started_at": "2027-01-15T08:00:00.000Z",
+            "description": "Read and report contents of notes.txt"
+          }
+        ],
+        "crons": [],
+        "context_usage": 0.375579833984375,
+        "context_limit": 32768,
+        "input_tokens": 12307
+      }
+    },
+    {
+      "hook": "SubagentStop",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "SubagentStop",
+        "timestamp": "2027-01-15T08:00:00.900Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0001",
+        "stop_hook_active": false,
+        "agent_id": "00000000-0000-4000-8000-000000000002",
+        "agent_type": "general-purpose",
+        "agent_transcript_path": "/work/tool-home/projects/-work-project/subagents/00000000-0000-4000-8000-000000000001/agent-00000000-0000-4000-8000-000000000002.jsonl",
+        "last_assistant_message": "I've read the file notes.txt and found it contains a single line with the text \"alpha\".\n\nThis is the complete content of the file. Is there anything specific you'd like me to do with this information or would you like me to look for additional files or information?",
+        "background_tasks": [
+          {
+            "id": "00000000-0000-4000-8000-000000000002",
+            "status": "running",
+            "agent_type": "general-purpose",
+            "started_at": "2027-01-15T08:00:00.000Z",
+            "description": "Read and report contents of notes.txt"
+          }
+        ],
+        "crons": []
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "PreToolUse",
+        "timestamp": "2027-01-15T08:00:01.000Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0003",
+        "tool_name": "glob",
+        "tool_input": {
+          "pattern": "**",
+          "path": "/work/tool-home/projects/-work-project-c0f6368082fc1f22/memory"
+        },
+        "tool_use_id": "toolu_fixture-call-0007",
+        "tool_call_id": "call_fixture-call-0008"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "PreToolUse",
+        "timestamp": "2027-01-15T08:00:01.100Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0003",
+        "tool_name": "read_file",
+        "tool_input": {
+          "file_path": "/work/tool-home/projects/-work-project-c0f6368082fc1f22/memory/MEMORY.md"
+        },
+        "tool_use_id": "toolu_fixture-call-0009",
+        "tool_call_id": "call_fixture-call-0010"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "PreToolUse",
+        "timestamp": "2027-01-15T08:00:01.200Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0003",
+        "tool_name": "glob",
+        "tool_input": {
+          "pattern": "project/**/*.md",
+          "path": "/work/tool-home/projects/-work-project-c0f6368082fc1f22/memory"
+        },
+        "tool_use_id": "toolu_fixture-call-0011",
+        "tool_call_id": "call_fixture-call-0012"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "PreToolUse",
+        "timestamp": "2027-01-15T08:00:01.300Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0003",
+        "tool_name": "glob",
+        "tool_input": {
+          "pattern": "feedback/**/*.md",
+          "path": "/work/tool-home/projects/-work-project-c0f6368082fc1f22/memory"
+        },
+        "tool_use_id": "toolu_fixture-call-0013",
+        "tool_call_id": "call_fixture-call-0014"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "PreToolUse",
+        "timestamp": "2027-01-15T08:00:01.400Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0003",
+        "tool_name": "glob",
+        "tool_input": {
+          "pattern": "user/**/*.md",
+          "path": "/work/tool-home/projects/-work-project-c0f6368082fc1f22/memory"
+        },
+        "tool_use_id": "toolu_fixture-call-0015",
+        "tool_call_id": "call_fixture-call-0016"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "PreToolUse",
+        "timestamp": "2027-01-15T08:00:01.500Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0003",
+        "tool_name": "glob",
+        "tool_input": {
+          "pattern": "reference/**/*.md",
+          "path": "/work/tool-home/projects/-work-project-c0f6368082fc1f22/memory"
+        },
+        "tool_use_id": "toolu_fixture-call-0017",
+        "tool_call_id": "call_fixture-call-0018"
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "PostToolUse",
+        "timestamp": "2027-01-15T08:00:01.600Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0003",
+        "tool_name": "read_file",
+        "tool_input": {
+          "file_path": "/work/tool-home/projects/-work-project-c0f6368082fc1f22/memory/MEMORY.md"
+        },
+        "tool_response": {
+          "llmContent": "",
+          "returnDisplay": ""
+        },
+        "tool_use_id": "toolu_fixture-call-0009",
+        "tool_call_id": "call_fixture-call-0010",
+        "duration_ms": 23
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "PostToolUse",
+        "timestamp": "2027-01-15T08:00:01.700Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0003",
+        "tool_name": "glob",
+        "tool_input": {
+          "pattern": "project/**/*.md",
+          "path": "/work/tool-home/projects/-work-project-c0f6368082fc1f22/memory"
+        },
+        "tool_response": {
+          "llmContent": "No files found matching pattern \"project/**/*.md\" within /work/tool-home/projects/-work-project-c0f6368082fc1f22/memory",
+          "returnDisplay": "No files found"
+        },
+        "tool_use_id": "toolu_fixture-call-0011",
+        "tool_call_id": "call_fixture-call-0012",
+        "duration_ms": 85
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "PostToolUse",
+        "timestamp": "2027-01-15T08:00:01.800Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0003",
+        "tool_name": "glob",
+        "tool_input": {
+          "pattern": "feedback/**/*.md",
+          "path": "/work/tool-home/projects/-work-project-c0f6368082fc1f22/memory"
+        },
+        "tool_response": {
+          "llmContent": "No files found matching pattern \"feedback/**/*.md\" within /work/tool-home/projects/-work-project-c0f6368082fc1f22/memory",
+          "returnDisplay": "No files found"
+        },
+        "tool_use_id": "toolu_fixture-call-0013",
+        "tool_call_id": "call_fixture-call-0014",
+        "duration_ms": 88
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "PostToolUse",
+        "timestamp": "2027-01-15T08:00:01.900Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0003",
+        "tool_name": "glob",
+        "tool_input": {
+          "pattern": "**",
+          "path": "/work/tool-home/projects/-work-project-c0f6368082fc1f22/memory"
+        },
+        "tool_response": {
+          "llmContent": "Found 1 file(s) matching \"**\" within /work/tool-home/projects/-work-project-c0f6368082fc1f22/memory, sorted by modification time (newest first):\n---\n/work/tool-home/projects/-work-project-c0f6368082fc1f22/memory/MEMORY.md",
+          "returnDisplay": "Found 1 matching file(s)"
+        },
+        "tool_use_id": "toolu_fixture-call-0007",
+        "tool_call_id": "call_fixture-call-0008",
+        "duration_ms": 109
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "PostToolUse",
+        "timestamp": "2027-01-15T08:00:02.000Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0003",
+        "tool_name": "glob",
+        "tool_input": {
+          "pattern": "user/**/*.md",
+          "path": "/work/tool-home/projects/-work-project-c0f6368082fc1f22/memory"
+        },
+        "tool_response": {
+          "llmContent": "No files found matching pattern \"user/**/*.md\" within /work/tool-home/projects/-work-project-c0f6368082fc1f22/memory",
+          "returnDisplay": "No files found"
+        },
+        "tool_use_id": "toolu_fixture-call-0015",
+        "tool_call_id": "call_fixture-call-0016",
+        "duration_ms": 95
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "PostToolUse",
+        "timestamp": "2027-01-15T08:00:02.100Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0003",
+        "tool_name": "glob",
+        "tool_input": {
+          "pattern": "reference/**/*.md",
+          "path": "/work/tool-home/projects/-work-project-c0f6368082fc1f22/memory"
+        },
+        "tool_response": {
+          "llmContent": "No files found matching pattern \"reference/**/*.md\" within /work/tool-home/projects/-work-project-c0f6368082fc1f22/memory",
+          "returnDisplay": "No files found"
+        },
+        "tool_use_id": "toolu_fixture-call-0017",
+        "tool_call_id": "call_fixture-call-0018",
+        "duration_ms": 97
+      }
+    },
+    {
+      "hook": "Stop",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "Stop",
+        "timestamp": "2027-01-15T08:00:02.200Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0001",
+        "stop_hook_active": false,
+        "last_assistant_message": "I've read the file notes.txt and found it contains a single line with the text \"alpha\".\n\nThis is the complete content of the file. Is there anything specific you'd like me to do with this information or would you like me to look for additional files or information?",
+        "background_tasks": [
+          {
+            "id": "00000000-0000-4000-8000-000000000002",
+            "status": "completed",
+            "agent_type": "general-purpose",
+            "started_at": "2027-01-15T08:00:00.000Z",
+            "description": "Read and report contents of notes.txt"
+          }
+        ],
+        "crons": [],
+        "context_usage": 0.3858642578125,
+        "context_limit": 32768,
+        "input_tokens": 12644
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "PreToolUse",
+        "timestamp": "2027-01-15T08:00:02.300Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0004",
+        "tool_name": "glob",
+        "tool_input": {
+          "path": "/work/tool-home/projects/-work-project/chats",
+          "pattern": "*.jsonl"
+        },
+        "tool_use_id": "toolu_fixture-call-0019",
+        "tool_call_id": "call_fixture-call-0020"
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "PostToolUse",
+        "timestamp": "2027-01-15T08:00:02.400Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0004",
+        "tool_name": "glob",
+        "tool_input": {
+          "path": "/work/tool-home/projects/-work-project/chats",
+          "pattern": "*.jsonl"
+        },
+        "tool_response": {
+          "llmContent": "Found 6 file(s) matching \"*.jsonl\" within /work/tool-home/projects/-work-project/chats, sorted by modification time (newest first):\n---\n/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl\n/work/tool-home/projects/-work-project/chats/eb8dd569-c828-4fac-a097-595b34c24f81.jsonl\n/work/tool-home/projects/-work-project/chats/53d05ad9-512e-4d2c-b366-6f7ce92c6ace.jsonl\n/work/tool-home/projects/-work-project/chats/85e05b93-7804-4a17-8aa2-5332db68d666.jsonl\n/work/tool-home/projects/-work-project/chats/f1653e6c-90a0-49d5-9dd2-a0e5e0044af2.jsonl\n/work/tool-home/projects/-work-project/chats/bb2456e9-2093-412a-9a4a-35170c760916.jsonl",
+          "returnDisplay": "Found 6 matching file(s)"
+        },
+        "tool_use_id": "toolu_fixture-call-0019",
+        "tool_call_id": "call_fixture-call-0020",
+        "duration_ms": 15
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "PreToolUse",
+        "timestamp": "2027-01-15T08:00:02.500Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0005",
+        "tool_name": "grep_search",
+        "tool_input": {
+          "pattern": "output language",
+          "path": "/work/tool-home/projects/-work-project/chats",
+          "glob": "*.jsonl"
+        },
+        "tool_use_id": "toolu_fixture-call-0021",
+        "tool_call_id": "call_fixture-call-0022"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "PreToolUse",
+        "timestamp": "2027-01-15T08:00:02.600Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0005",
+        "tool_name": "grep_search",
+        "tool_input": {
+          "pattern": "language preference",
+          "path": "/work/tool-home/projects/-work-project/chats",
+          "glob": "*.jsonl"
+        },
+        "tool_use_id": "toolu_fixture-call-0023",
+        "tool_call_id": "call_fixture-call-0024"
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "PostToolUse",
+        "timestamp": "2027-01-15T08:00:02.700Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0005",
+        "tool_name": "grep_search",
+        "tool_input": {
+          "pattern": "output language",
+          "path": "/work/tool-home/projects/-work-project/chats",
+          "glob": "*.jsonl"
+        },
+        "tool_response": {
+          "llmContent": "No matches found for pattern \"output language\" in path \"/work/tool-home/projects/-work-project/chats\" (filter: \"*.jsonl\").",
+          "returnDisplay": "No matches found"
+        },
+        "tool_use_id": "toolu_fixture-call-0021",
+        "tool_call_id": "call_fixture-call-0022",
+        "duration_ms": 21
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "PostToolUse",
+        "timestamp": "2027-01-15T08:00:02.800Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0005",
+        "tool_name": "grep_search",
+        "tool_input": {
+          "pattern": "language preference",
+          "path": "/work/tool-home/projects/-work-project/chats",
+          "glob": "*.jsonl"
+        },
+        "tool_response": {
+          "llmContent": "No matches found for pattern \"language preference\" in path \"/work/tool-home/projects/-work-project/chats\" (filter: \"*.jsonl\").",
+          "returnDisplay": "No matches found"
+        },
+        "tool_use_id": "toolu_fixture-call-0023",
+        "tool_call_id": "call_fixture-call-0024",
+        "duration_ms": 28
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "PreToolUse",
+        "timestamp": "2027-01-15T08:00:02.900Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0006",
+        "tool_name": "read_file",
+        "tool_input": {
+          "file_path": "/work/project/notes.txt"
+        },
+        "tool_use_id": "toolu_fixture-call-0025",
+        "tool_call_id": "call_fixture-call-0026"
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "PostToolUse",
+        "timestamp": "2027-01-15T08:00:03.000Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0006",
+        "tool_name": "read_file",
+        "tool_input": {
+          "file_path": "/work/project/notes.txt"
+        },
+        "tool_response": {
+          "llmContent": "alpha\n",
+          "returnDisplay": ""
+        },
+        "tool_use_id": "toolu_fixture-call-0025",
+        "tool_call_id": "call_fixture-call-0026",
+        "duration_ms": 1
+      }
+    }
+  ]
+}

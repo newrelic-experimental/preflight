@@ -1,0 +1,155 @@
+{
+  "meta": {
+    "platform": "qwen-code",
+    "surface": "cli",
+    "toolVersion": "0.31.1",
+    "capturedOn": "2026-12-24",
+    "scenario": "failed-shell-missing-read",
+    "description": "A shell command that exits 1 and a read of a missing file, started in parallel; both end in PostToolUseFailure (YOLO mode)",
+    "hookLabelSource": "payload"
+  },
+  "hookEnvNames": [
+    "CLAUDE_PROJECT_DIR",
+    "GEMINI_PROJECT_DIR",
+    "QWEN_CODE_AGENT_ID",
+    "QWEN_CODE_CLI",
+    "QWEN_CODE_MANAGED_NPM_PIN",
+    "QWEN_CODE_MANAGED_NPM_ROOT",
+    "QWEN_CODE_MODEL",
+    "QWEN_CODE_MODEL_IDENTITY",
+    "QWEN_CODE_PRIVATE_RELAUNCH_ENV_PROVENANCE",
+    "QWEN_CODE_PROJECT_DIR",
+    "QWEN_CODE_PROMPT_ID",
+    "QWEN_CODE_SESSION_ID",
+    "QWEN_CODE_STARTUP_VERSION",
+    "QWEN_CODE_TOOL_CALL_ID",
+    "QWEN_HOME",
+    "QWEN_PROJECT_DIR"
+  ],
+  "events": [
+    {
+      "hook": "SessionStart",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "SessionStart",
+        "timestamp": "2027-01-15T08:00:00.000Z",
+        "permission_mode": "yolo",
+        "source": "startup",
+        "model": "qwen3-coder:30b"
+      }
+    },
+    {
+      "hook": "UserPromptSubmit",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "UserPromptSubmit",
+        "timestamp": "2027-01-15T08:00:00.100Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0001",
+        "prompt": "Do exactly these two steps with your tools, one at a time, and do not retry anything: 1) run the shell command: ls does-not-exist-dir 2) read the file missing.txt with read_file (it may not exist; just try once).",
+        "submitted_prompt": "Do exactly these two steps with your tools, one at a time, and do not retry anything: 1) run the shell command: ls does-not-exist-dir 2) read the file missing.txt with read_file (it may not exist; just try once)."
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "PreToolUse",
+        "timestamp": "2027-01-15T08:00:00.200Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0001",
+        "tool_name": "run_shell_command",
+        "tool_input": {
+          "command": "ls does-not-exist-dir"
+        },
+        "tool_use_id": "toolu_fixture-call-0001",
+        "tool_call_id": "call_fixture-call-0002"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "PreToolUse",
+        "timestamp": "2027-01-15T08:00:00.300Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0001",
+        "tool_name": "read_file",
+        "tool_input": {
+          "file_path": "/work/project/missing.txt"
+        },
+        "tool_use_id": "toolu_fixture-call-0003",
+        "tool_call_id": "call_fixture-call-0004"
+      }
+    },
+    {
+      "hook": "PostToolUseFailure",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "PostToolUseFailure",
+        "timestamp": "2027-01-15T08:00:00.400Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0001",
+        "tool_use_id": "toolu_fixture-call-0003",
+        "tool_call_id": "call_fixture-call-0004",
+        "tool_name": "read_file",
+        "tool_input": {
+          "file_path": "/work/project/missing.txt"
+        },
+        "error": "File not found: /work/project/missing.txt",
+        "is_interrupt": false,
+        "duration_ms": 1
+      }
+    },
+    {
+      "hook": "PostToolUseFailure",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "PostToolUseFailure",
+        "timestamp": "2027-01-15T08:00:00.500Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0001",
+        "tool_use_id": "toolu_fixture-call-0001",
+        "tool_call_id": "call_fixture-call-0002",
+        "tool_name": "run_shell_command",
+        "tool_input": {
+          "command": "ls does-not-exist-dir"
+        },
+        "error": "Directory: (root)\nOutput (stdout and stderr combined): ls: does-not-exist-dir: No such file or directory\nExecution Error: (none)\nExit Code: 1\nSignal: (none)\nProcess Group PGID: (none)",
+        "is_interrupt": false,
+        "duration_ms": 25
+      }
+    },
+    {
+      "hook": "Stop",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "Stop",
+        "timestamp": "2027-01-15T08:00:00.600Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0001",
+        "stop_hook_active": false,
+        "last_assistant_message": "I've completed both tasks:\n\n1. First, I ran the shell command `ls does-not-exist-dir`, which resulted in an error because the directory doesn't exist.\n2. Then, I attempted to read the file `missing.txt` using `read_file`, but the file was not found.\n\nBoth operations behaved as expected.",
+        "background_tasks": [],
+        "crons": [],
+        "context_usage": 0.293701171875,
+        "context_limit": 32768,
+        "input_tokens": 9624
+      }
+    }
+  ]
+}

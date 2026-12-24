@@ -1,0 +1,57 @@
+{
+  "meta": {
+    "platform": "qwen-code",
+    "surface": "cli",
+    "toolVersion": "0.31.1",
+    "capturedOn": "2026-12-24",
+    "scenario": "session-end-quit",
+    "description": "An interactive session opened and closed with /quit, which fires SessionStart and SessionEnd",
+    "hookLabelSource": "payload"
+  },
+  "hookEnvNames": [
+    "CLAUDE_PROJECT_DIR",
+    "GEMINI_PROJECT_DIR",
+    "QWEN_CODE_AGENT_ID",
+    "QWEN_CODE_CLI",
+    "QWEN_CODE_MANAGED_NPM_PIN",
+    "QWEN_CODE_MANAGED_NPM_ROOT",
+    "QWEN_CODE_MESSAGING_SOCKET",
+    "QWEN_CODE_MESSAGING_TOKEN",
+    "QWEN_CODE_MODEL",
+    "QWEN_CODE_MODEL_IDENTITY",
+    "QWEN_CODE_PRIVATE_RELAUNCH_ENV_PROVENANCE",
+    "QWEN_CODE_PROJECT_DIR",
+    "QWEN_CODE_PROMPT_ID",
+    "QWEN_CODE_SESSION_ID",
+    "QWEN_CODE_STARTUP_VERSION",
+    "QWEN_HOME",
+    "QWEN_PROJECT_DIR"
+  ],
+  "events": [
+    {
+      "hook": "SessionStart",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "SessionStart",
+        "timestamp": "2027-01-15T08:00:00.000Z",
+        "permission_mode": "auto",
+        "source": "startup",
+        "model": "qwen3-coder:30b"
+      }
+    },
+    {
+      "hook": "SessionEnd",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "SessionEnd",
+        "timestamp": "2027-01-15T08:00:00.100Z",
+        "permission_mode": "auto",
+        "reason": "prompt_input_exit"
+      }
+    }
+  ]
+}
