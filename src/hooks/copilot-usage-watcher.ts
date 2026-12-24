@@ -195,6 +195,7 @@ export class CopilotUsageWatcher {
     logger,
     'CopilotUsageWatcher read deferred to the next poll',
   );
+  private readonly errorWarning = new ThrottledWarning(logger, 'CopilotUsageWatcher error');
 
   private intervalId: ReturnType<typeof setInterval> | null = null;
   private readonly bytePosBySession = new Map<string, number>();
@@ -224,8 +225,9 @@ export class CopilotUsageWatcher {
     this.intervalId = setInterval(() => {
       try {
         this.poll();
+        this.errorWarning.succeeded('poll');
       } catch (err) {
-        this.recordError(err);
+        this.recordError(err, 'poll');
       }
     }, this.pollIntervalMs);
     this.intervalId.unref?.();
@@ -256,8 +258,9 @@ export class CopilotUsageWatcher {
     for (const file of files) {
       try {
         this.tailFile(file.path, file.sessionId);
+        this.errorWarning.succeeded(`tail:${file.path}`);
       } catch (err) {
-        this.recordError(err);
+        this.recordError(err, `tail:${file.path}`);
       }
     }
   }
@@ -360,9 +363,10 @@ export class CopilotUsageWatcher {
     try {
       fd = openSync(path, 'r');
     } catch (err) {
-      this.recordError(err);
+      this.recordError(err, `open:${path}`);
       return;
     }
+    this.errorWarning.succeeded(`open:${path}`);
     let fingerprint: string;
     let fromPos: number;
     let buf: Buffer;
@@ -390,8 +394,9 @@ export class CopilotUsageWatcher {
         return;
       }
       buf = readAt(fd, fromPos, Math.min(size - fromPos, MAX_BYTES_PER_POLL));
+      this.errorWarning.succeeded(`read:${path}`);
     } catch (err) {
-      this.recordError(err);
+      this.recordError(err, `read:${path}`);
       return;
     } finally {
       closeSync(fd);
@@ -659,9 +664,9 @@ export class CopilotUsageWatcher {
     );
   }
 
-  private recordError(err: unknown): void {
-    const message = err instanceof Error ? err.message : String(err);
-    logger.warn('CopilotUsageWatcher error', { error: message.slice(0, 200) });
+  /** Logs through a per-key throttle, so a failure that repeats every poll logs once a minute. */
+  private recordError(err: unknown, key: string): void {
+    this.errorWarning.warn(err, key);
   }
 }
 

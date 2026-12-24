@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { findLogLine, getLogOutput } from '../__test-utils__/log-output.js';
+import { findLogLine, findLogLines, getLogOutput } from '../__test-utils__/log-output.js';
 import { LocalStore } from '../storage/local-store.js';
 import { CopilotAppUsageWatcher } from './copilot-app-usage-watcher.js';
 
@@ -130,6 +130,39 @@ describe('CopilotAppUsageWatcher', () => {
     expect(findLogLine(stderrSpy, 'CopilotAppUsageWatcher error')).toMatchObject({
       error: expect.stringContaining('EISDIR'),
     });
+  });
+
+  it('logs a failure that repeats every poll once a minute, with a count', () => {
+    createDb(dbPath);
+    mkdirSync(join(storagePath, `.copilot-app-usage-pos-${SESSION_ID}`));
+    const watcher = makeWatcher();
+    let inputTokens = 0;
+    const pollAfterMoreUsage = () => {
+      inputTokens += 100;
+      upsertRow(dbPath, {
+        id: SESSION_ID,
+        model: 'claude-opus-4-7',
+        total_input_tokens: inputTokens,
+        total_output_tokens: 10,
+        total_cached_tokens: 0,
+        total_reasoning_tokens: 0,
+      });
+      watcher.poll();
+    };
+    const start = Date.now();
+    const now = jest.spyOn(Date, 'now').mockReturnValue(start);
+    try {
+      for (let i = 0; i < 3; i++) pollAfterMoreUsage();
+      expect(findLogLines(stderrSpy, 'CopilotAppUsageWatcher error')).toHaveLength(1);
+
+      now.mockReturnValue(start + 61_000);
+      pollAfterMoreUsage();
+      const lines = findLogLines(stderrSpy, 'CopilotAppUsageWatcher error');
+      expect(lines).toHaveLength(2);
+      expect(lines[1]).toMatchObject({ code: 'EISDIR', suppressed: 2 });
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it('emits one token event on the first poll with input/cache/output split from totals', () => {

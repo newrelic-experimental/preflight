@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CostTracker } from '../metrics/cost-tracker.js';
-import { findLogLine } from '../__test-utils__/log-output.js';
+import { findLogLine, findLogLines } from '../__test-utils__/log-output.js';
 import { makeUsage } from '../__test-utils__/token-usage.js';
 import { WorkflowWatcher } from './workflow-watcher.js';
 import type {
@@ -128,6 +128,28 @@ describe('WorkflowWatcher', () => {
         error: 'database is locked',
       });
     } finally {
+      logged.mockRestore();
+    }
+  });
+
+  it('logs a failure that repeats every poll once a minute, with a count', () => {
+    const notADir = join(storagePath, 'projects-is-a-file');
+    writeFileSync(notADir, '');
+    const watcher = new WorkflowWatcher({ storagePath, projectsDir: notADir });
+    const logged = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const start = Date.now();
+    const now = jest.spyOn(Date, 'now').mockReturnValue(start);
+    try {
+      for (let i = 0; i < 3; i++) watcher.poll();
+      expect(findLogLines(logged, 'WorkflowWatcher error')).toHaveLength(1);
+
+      now.mockReturnValue(start + 61_000);
+      watcher.poll();
+      const lines = findLogLines(logged, 'WorkflowWatcher error');
+      expect(lines).toHaveLength(2);
+      expect(lines[1]).toMatchObject({ code: 'ENOTDIR', suppressed: 2 });
+    } finally {
+      now.mockRestore();
       logged.mockRestore();
     }
   });

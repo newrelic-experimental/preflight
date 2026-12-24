@@ -13,7 +13,7 @@ import {
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { findLogLine, getLogOutput } from '../__test-utils__/log-output.js';
+import { findLogLine, findLogLines, getLogOutput } from '../__test-utils__/log-output.js';
 import { LocalStore } from '../storage/local-store.js';
 import { CopilotUsageWatcher, defaultWorkspaceStorageRoots } from './copilot-usage-watcher.js';
 
@@ -676,6 +676,30 @@ describe('CopilotUsageWatcher', () => {
         error: expect.stringContaining('EACCES'),
       });
     } finally {
+      logged.mockRestore();
+      chmodSync(logPath, 0o600);
+    }
+  });
+
+  it('logs a failure that repeats every poll once a minute, with a count', () => {
+    if (process.getuid?.() === 0) return; // root bypasses permission checks
+    writeFileSync(logPath, makeLlmRequestLine({ responseId: 'resp_1' }) + '\n');
+    chmodSync(logPath, 0o000);
+    const watcher = makeWatcher();
+    const logged = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const start = Date.now();
+    const now = jest.spyOn(Date, 'now').mockReturnValue(start);
+    try {
+      for (let i = 0; i < 3; i++) watcher.poll();
+      expect(findLogLines(logged, 'CopilotUsageWatcher error')).toHaveLength(1);
+
+      now.mockReturnValue(start + 61_000);
+      watcher.poll();
+      const lines = findLogLines(logged, 'CopilotUsageWatcher error');
+      expect(lines).toHaveLength(2);
+      expect(lines[1]).toMatchObject({ code: 'EACCES', suppressed: 2 });
+    } finally {
+      now.mockRestore();
       logged.mockRestore();
       chmodSync(logPath, 0o600);
     }

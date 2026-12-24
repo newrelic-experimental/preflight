@@ -52,6 +52,7 @@ import type { CopilotAppCounters } from '../metrics/usage-ledger.js';
 import { getCopilotAppDir } from '../platforms/copilot-app-adapter.js';
 import { appendToHookBuffer } from '../storage/hook-buffer.js';
 import type { LocalStore } from '../storage/local-store.js';
+import { ThrottledWarning } from './throttled-warning.js';
 
 const logger = createLogger('copilot-app-usage-watcher');
 
@@ -149,6 +150,7 @@ export class CopilotAppUsageWatcher {
   private schemaDrifts = 0;
   private dbMissing = false;
   private warnedSchemaDrift = false;
+  private readonly errorWarning = new ThrottledWarning(logger, 'CopilotAppUsageWatcher error');
 
   constructor(options: CopilotAppUsageWatcherOptions = {}) {
     this.storagePath = options.storagePath ?? join(homedir(), '.newrelic-preflight');
@@ -164,8 +166,9 @@ export class CopilotAppUsageWatcher {
     this.intervalId = setInterval(() => {
       try {
         this.poll();
+        this.errorWarning.succeeded('poll');
       } catch (err) {
-        this.recordError(err);
+        this.recordError(err, 'poll');
       }
     }, this.pollIntervalMs);
     this.intervalId.unref?.();
@@ -206,9 +209,10 @@ export class CopilotAppUsageWatcher {
       for (const row of rows) {
         try {
           this.processRow(row);
+          this.errorWarning.succeeded(`row:${row.id}`);
         } catch (err) {
           this.parseErrors += 1;
-          this.recordError(err);
+          this.recordError(err, `row:${row.id}`);
         }
       }
     } catch (err) {
@@ -391,8 +395,9 @@ export class CopilotAppUsageWatcher {
     try {
       this.ensureStorageDir();
       writeFileSync(this.cursorPath(sessionId), JSON.stringify(totals), { mode: 0o600 });
+      this.errorWarning.succeeded(`cursor:${sessionId}`);
     } catch (err) {
-      this.recordError(err);
+      this.recordError(err, `cursor:${sessionId}`);
     }
   }
 
@@ -404,14 +409,15 @@ export class CopilotAppUsageWatcher {
         join(this.storagePath, `buffer-${sessionId}.jsonl`),
         JSON.stringify(event) + '\n',
       );
+      this.errorWarning.succeeded(`append:${sessionId}`);
     } catch (err) {
-      this.recordError(err);
+      this.recordError(err, `append:${sessionId}`);
     }
   }
 
-  private recordError(err: unknown): void {
-    const message = err instanceof Error ? err.message : String(err);
-    logger.warn('CopilotAppUsageWatcher error', { error: message.slice(0, 200) });
+  /** Logs through a per-key throttle, so a failure that repeats every poll logs once a minute. */
+  private recordError(err: unknown, key: string): void {
+    this.errorWarning.warn(err, key);
   }
 }
 

@@ -29,6 +29,15 @@ describe('ThrottledWarning', () => {
     expect(warn).toHaveBeenLastCalledWith('read deferred', { error: 'disk full', suppressed: 2 });
   });
 
+  it("logs the error's code when it has one", () => {
+    throttle.warn(Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' }));
+    expect(warn).toHaveBeenLastCalledWith('read deferred', {
+      code: 'SQLITE_BUSY',
+      error: 'database is locked',
+      suppressed: 0,
+    });
+  });
+
   it('logs again at once after a success', () => {
     throttle.warn(new Error('x'));
     throttle.succeeded();

@@ -29,7 +29,9 @@ export class ThrottledWarning {
       return;
     }
     const error = err instanceof Error ? err.message : String(err);
+    const code = (err as { code?: unknown } | null)?.code;
     this.logger.warn(this.message, {
+      ...(typeof code === 'string' ? { code: code.slice(0, 80) } : {}),
       error: error.slice(0, 200),
       suppressed: state?.suppressed ?? 0,
     });

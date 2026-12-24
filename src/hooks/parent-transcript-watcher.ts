@@ -193,6 +193,7 @@ export class ParentTranscriptWatcher {
     logger,
     'ParentTranscriptWatcher read deferred to the next poll',
   );
+  private readonly errorWarning = new ThrottledWarning(logger, 'ParentTranscriptWatcher error');
 
   private intervalId: ReturnType<typeof setInterval> | null = null;
   private running = false;
@@ -273,8 +274,9 @@ export class ParentTranscriptWatcher {
         this.processFile(file.path, file.sessionId);
       }
       this.evictStalePartials(files);
+      this.errorWarning.succeeded('poll');
     } catch (err) {
-      this.recordError(err);
+      this.recordError(err, 'poll');
     }
   }
 
@@ -328,9 +330,10 @@ export class ParentTranscriptWatcher {
     try {
       entries = readdirSync(this.projectsDir);
     } catch (err) {
-      this.recordError(err);
+      this.recordError(err, 'find-transcript');
       return null;
     }
+    this.errorWarning.succeeded('find-transcript');
     let best: { path: string; mtimeMs: number } | null = null;
     for (const project of entries) {
       const candidate = join(this.projectsDir, project, `${sessionId}.jsonl`);
@@ -369,9 +372,10 @@ export class ParentTranscriptWatcher {
     try {
       projectEntries = readdirSync(this.projectsDir);
     } catch (err) {
-      this.recordError(err);
+      this.recordError(err, 'discover');
       return [];
     }
+    this.errorWarning.succeeded('discover');
     // The same sessionId can exist under MORE THAN ONE project dir — Claude Code
     // creates a new project-slug directory when a repo is renamed/moved, and the
     // old dir's `<sessionId>.jsonl` lingers with divergent content. Since the
@@ -438,9 +442,10 @@ export class ParentTranscriptWatcher {
     try {
       size = statSync(path).size;
     } catch (err) {
-      this.recordError(err);
+      this.recordError(err, `stat:${path}`);
       return;
     }
+    this.errorWarning.succeeded(`stat:${path}`);
 
     const cursorPath = this.cursorPath(sessionId);
     const persisted = this.readCursor(cursorPath);
@@ -467,8 +472,9 @@ export class ParentTranscriptWatcher {
       fd = openSync(path, 'r');
       buf = Buffer.allocUnsafe(toRead);
       actuallyRead = readSync(fd, buf, 0, toRead, startCursor.bytePos);
+      this.errorWarning.succeeded(`read:${path}`);
     } catch (err) {
-      this.recordError(err);
+      this.recordError(err, `read:${path}`);
       if (fd !== null) {
         try {
           closeSync(fd);
@@ -706,9 +712,9 @@ export class ParentTranscriptWatcher {
     appendToHookBuffer(path, JSON.stringify(event) + '\n');
   }
 
-  private recordError(err: unknown): void {
-    const message = err instanceof Error ? err.message : String(err);
-    logger.warn('ParentTranscriptWatcher error', { error: message.slice(0, 200) });
+  /** Logs through a per-key throttle, so a failure that repeats every poll logs once a minute. */
+  private recordError(err: unknown, key: string): void {
+    this.errorWarning.warn(err, key);
   }
 }
 

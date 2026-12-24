@@ -24,6 +24,7 @@ import type {
   ScriptWorkflowRunMetrics,
 } from '../transport/nr-ingest.js';
 import { parseWorkflowScript, type DeclaredTopology } from './workflow-script-parser.js';
+import { ThrottledWarning } from './throttled-warning.js';
 
 const logger = createLogger('workflow-watcher');
 
@@ -109,6 +110,7 @@ export class WorkflowWatcher {
   private parseErrors = 0;
   private schemaDrifts = 0;
   private lastError: { code: string; class: string } | null = null;
+  private readonly errorWarning = new ThrottledWarning(logger, 'WorkflowWatcher error');
 
   // Callback wires (set after construction to avoid circular imports)
   private onRun: ((run: ScriptWorkflowRunMetrics) => void) | null = null;
@@ -177,8 +179,9 @@ export class WorkflowWatcher {
         this.processFile(file, st.mtimeMs);
       }
       this.evictStale(currentPaths, currentRunIds);
+      this.errorWarning.succeeded('poll');
     } catch (err) {
-      this.recordError(err);
+      this.recordError(err, 'poll');
     }
   }
 
@@ -222,9 +225,10 @@ export class WorkflowWatcher {
     try {
       projectEntries = readdirSync(this.projectsDir);
     } catch (err) {
-      this.recordError(err);
+      this.recordError(err, this.projectsDir);
       return out;
     }
+    this.errorWarning.succeeded(this.projectsDir);
     for (const project of projectEntries) {
       const projectPath = join(this.projectsDir, project);
       let st;
@@ -300,9 +304,10 @@ export class WorkflowWatcher {
     try {
       raw = readFileSync(file.path, 'utf-8');
     } catch (err) {
-      this.recordError(err);
+      this.recordError(err, file.path);
       return;
     }
+    this.errorWarning.succeeded(file.path);
     this.bytesRead += raw.length;
     let parsed: WorkflowJsonShape;
     try {
@@ -462,8 +467,9 @@ export class WorkflowWatcher {
     if (this.onRun) {
       try {
         this.onRun(metrics);
+        this.errorWarning.succeeded('onRun');
       } catch (err) {
-        this.recordError(err);
+        this.recordError(err, 'onRun');
       }
     }
     // Keyed on file.runId (filename stem), matching exactly what
@@ -495,16 +501,17 @@ export class WorkflowWatcher {
         last_error: this.lastError,
         ...extra,
       });
+      this.errorWarning.succeeded('onHealth');
     } catch (err) {
-      this.recordError(err);
+      this.recordError(err, 'onHealth');
     }
   }
 
-  private recordError(err: unknown): void {
-    const message = err instanceof Error ? err.message : String(err);
+  /** Logs through a per-key throttle, so a failure that repeats every poll logs once a minute. */
+  private recordError(err: unknown, key: string): void {
     const code = (err as { code?: string }).code ?? 'UNKNOWN';
     const cls = err instanceof Error ? err.constructor.name : 'Error';
     this.lastError = { code: String(code).slice(0, 80), class: String(cls).slice(0, 80) };
-    logger.warn('WorkflowWatcher error', { code, error: message.slice(0, 200) });
+    this.errorWarning.warn(err, key);
   }
 }
