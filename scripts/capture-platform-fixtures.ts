@@ -33,6 +33,7 @@ function main(): void {
       platform: { type: 'string' },
       surface: { type: 'string' },
       'project-dir': { type: 'string' },
+      'tool-home': { type: 'string' },
       'tool-version': { type: 'string' },
       scenario: { type: 'string' },
       description: { type: 'string' },
@@ -53,6 +54,7 @@ function main(): void {
     platform,
     homeDir: homedir(),
     projectDir: values['project-dir'],
+    toolHome: values['tool-home'],
   });
   const fixture = parsePlatformFixture({
     meta: {

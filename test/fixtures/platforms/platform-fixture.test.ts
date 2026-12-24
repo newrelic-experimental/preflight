@@ -11,6 +11,7 @@ import {
   parsePlatformFixture,
 } from './platform-fixture.js';
 import {
+  CALL_ID_KEYS,
   CALL_PLACEHOLDER_PATTERN,
   fixtureTimestamp,
   fixtureTimestampIso,
@@ -85,7 +86,7 @@ describe.each(listPlatformFixtures())('corpus fixture %s/%s', (platform, scenari
       for (const key of ['session_id', 'sessionId', 'agent_id', 'parent_agent_id']) {
         if (key in payload) expect(String(payload[key])).toMatch(SESSION_PLACEHOLDER_PATTERN);
       }
-      for (const key of ['tool_use_id', 'toolCallId']) {
+      for (const key of CALL_ID_KEYS) {
         if (key in payload) expect(String(payload[key])).toMatch(CALL_PLACEHOLDER_PATTERN);
       }
       if ('prompt_id' in payload)

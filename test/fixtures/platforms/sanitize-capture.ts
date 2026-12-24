@@ -32,6 +32,8 @@ export interface SanitizeOptions {
   readonly homeDir: string;
   /** The directory the capture ran in, for a platform whose payloads carry no `cwd`. */
   readonly projectDir?: string;
+  /** The tool's own config home (such as `QWEN_HOME`), for a capture whose payloads point into it. */
+  readonly toolHome?: string;
 }
 
 export interface SanitizedCapture {
@@ -43,6 +45,7 @@ export interface SanitizedCapture {
 export const FIXTURE_PROJECT_DIR = '/work/project';
 export const FIXTURE_HOME_DIR = '/home/user';
 export const FIXTURE_SCRATCH_DIR = '/work/scratch';
+export const FIXTURE_TOOL_HOME = '/work/tool-home';
 export const FIXTURE_EPOCH_MS = 1_800_000_000_000;
 export const FIXTURE_TIMESTAMP_STEP_MS = 100;
 
@@ -62,10 +65,14 @@ export const CALL_PLACEHOLDER_PATTERN = /^(?:[a-z]+_)?fixture-call-\d{4}$/;
 export const PROMPT_PLACEHOLDER_PATTERN = /^fixture-prompt-\d{4}$/;
 
 const SESSION_ID_KEYS = ['session_id', 'sessionId', 'agent_id', 'parent_agent_id'] as const;
-const CALL_ID_KEYS = ['tool_use_id', 'toolCallId'] as const;
+export const CALL_ID_KEYS = ['tool_use_id', 'tool_call_id', 'toolCallId'] as const;
 const PROMPT_ID_KEYS = ['prompt_id'] as const;
-/** Only env names a platform detector could key on survive; the capturing shell's own variables do not. */
-export const HOOK_ENV_NAME_PATTERN = /^(KIRO|COPILOT|DEVIN|WINDSURF|MCP_CLIENT|NEW_RELIC_AI)/;
+/**
+ * Only env names a platform detector could key on survive; the capturing shell's own variables do not.
+ * `CLAUDE` and `GEMINI` are kept because a host can set those detectors' names for a hook it runs.
+ */
+export const HOOK_ENV_NAME_PATTERN =
+  /^(KIRO|COPILOT|DEVIN|WINDSURF|QWEN|GEMINI|CLAUDE|MCP_CLIENT|NEW_RELIC_AI)/;
 
 type Payload = Record<string, unknown>;
 
@@ -118,12 +125,22 @@ function promptPlaceholder(n: number): string {
   return `fixture-prompt-${String(n).padStart(4, '0')}`;
 }
 
-/** A root directory and its macOS `/private`-less spelling, longest first so the longer one replaces first. */
+function dashed(path: string): string {
+  return path.split('/').join('-');
+}
+
+function trimDir(dir: string | undefined): string[] {
+  const trimmed = dir?.replace(/\/+$/, '');
+  return trimmed !== undefined && trimmed.length > 1 ? [trimmed] : [];
+}
+
 function projectRoots(payloads: readonly Payload[], projectDir?: string): string[] {
+  return withPrivateSpellings([...collectValues(payloads, ['cwd']), ...trimDir(projectDir)]);
+}
+
+/** Each directory and its macOS `/private`-less (or `/private`) spelling, longest first so the longer one replaces first. */
+function withPrivateSpellings(dirs: readonly string[]): string[] {
   const roots = new Set<string>();
-  const dirs = collectValues(payloads, ['cwd']);
-  const trimmed = projectDir?.replace(/\/+$/, '');
-  if (trimmed !== undefined && trimmed.length > 1) dirs.push(trimmed);
   for (const cwd of dirs) {
     roots.add(cwd);
     if (cwd.startsWith('/private/')) roots.add(cwd.slice('/private'.length));
@@ -179,18 +196,28 @@ export function sanitizeCaptures(
   const sessionIds = collectValues(parsed, SESSION_ID_KEYS);
   const callIds = collectValues(parsed, CALL_ID_KEYS);
   const promptIds = collectValues(parsed, PROMPT_ID_KEYS);
-  const idReplacements = new Map<string, string>([
-    ...sessionIds.map((id, i) => [id, sessionPlaceholder(id, i + 1)] as const),
-    ...callIds.map((id, i) => [id, callPlaceholder(id, i + 1)] as const),
-    ...promptIds.map((id, i) => [id, promptPlaceholder(i + 1)] as const),
-  ]);
+  // Longest first: an id can embed another (a prompt id that starts with the
+  // session id, an agent id that ends with a call id), and the outer one must
+  // be replaced whole before the inner one is replaced inside it.
+  const idReplacements = new Map<string, string>(
+    [
+      ...sessionIds.map((id, i) => [id, sessionPlaceholder(id, i + 1)] as const),
+      ...callIds.map((id, i) => [id, callPlaceholder(id, i + 1)] as const),
+      ...promptIds.map((id, i) => [id, promptPlaceholder(i + 1)] as const),
+    ].sort(([a], [b]) => b.length - a.length),
+  );
   const originalIds = [...idReplacements.keys()];
 
   const scratchRoots = scratchParentRoots(parsed);
+  const toolHomeRoots = withPrivateSpellings(trimDir(options.toolHome));
   const accountName = accountNamePattern(options.homeDir, 'gi');
   const scrub = (s: string): string => {
     let out = s;
+    for (const root of toolHomeRoots) out = out.split(root).join(FIXTURE_TOOL_HOME);
     for (const root of roots) out = out.split(root).join(FIXTURE_PROJECT_DIR);
+    // A tool that names a per-project directory after the project path, with
+    // each `/` turned into `-` (Qwen Code's `projects/-tmp-work/chats`).
+    for (const root of roots) out = out.split(dashed(root)).join(dashed(FIXTURE_PROJECT_DIR));
     for (const root of scratchRoots) out = out.split(root).join(FIXTURE_SCRATCH_DIR);
     if (options.homeDir.length > 1) out = out.split(options.homeDir).join(FIXTURE_HOME_DIR);
     if (accountName !== undefined) out = out.replace(accountName, FIXTURE_ACCOUNT_NAME);
