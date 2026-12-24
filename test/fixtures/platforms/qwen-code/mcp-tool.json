@@ -1,0 +1,163 @@
+{
+  "meta": {
+    "platform": "qwen-code",
+    "surface": "cli",
+    "toolVersion": "0.31.1",
+    "capturedOn": "2026-12-24",
+    "scenario": "mcp-tool",
+    "description": "A tool_search for the echo tool, then a call to a stdio MCP echo server's tool (YOLO mode)",
+    "hookLabelSource": "payload"
+  },
+  "hookEnvNames": [
+    "CLAUDE_PROJECT_DIR",
+    "GEMINI_PROJECT_DIR",
+    "QWEN_CODE_AGENT_ID",
+    "QWEN_CODE_CLI",
+    "QWEN_CODE_MANAGED_NPM_PIN",
+    "QWEN_CODE_MANAGED_NPM_ROOT",
+    "QWEN_CODE_MODEL",
+    "QWEN_CODE_MODEL_IDENTITY",
+    "QWEN_CODE_PRIVATE_RELAUNCH_ENV_PROVENANCE",
+    "QWEN_CODE_PROJECT_DIR",
+    "QWEN_CODE_PROMPT_ID",
+    "QWEN_CODE_SESSION_ID",
+    "QWEN_CODE_STARTUP_VERSION",
+    "QWEN_CODE_TOOL_CALL_ID",
+    "QWEN_HOME",
+    "QWEN_PROJECT_DIR"
+  ],
+  "events": [
+    {
+      "hook": "SessionStart",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "SessionStart",
+        "timestamp": "2027-01-15T08:00:00.000Z",
+        "permission_mode": "yolo",
+        "source": "startup",
+        "model": "qwen3-coder:30b"
+      }
+    },
+    {
+      "hook": "UserPromptSubmit",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "UserPromptSubmit",
+        "timestamp": "2027-01-15T08:00:00.100Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0001########0",
+        "prompt": "Call the echo tool from the echo MCP server exactly once with text \"hello\". Do not use any other tool.",
+        "submitted_prompt": "Call the echo tool from the echo MCP server exactly once with text \"hello\". Do not use any other tool."
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "PreToolUse",
+        "timestamp": "2027-01-15T08:00:00.200Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0001########0",
+        "tool_name": "tool_search",
+        "tool_input": {
+          "query": "select:mcp__echo__echo"
+        },
+        "tool_use_id": "toolu_fixture-call-0001",
+        "tool_call_id": "call_fixture-call-0002"
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "PostToolUse",
+        "timestamp": "2027-01-15T08:00:00.300Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0001########0",
+        "tool_name": "tool_search",
+        "tool_input": {
+          "query": "select:mcp__echo__echo"
+        },
+        "tool_response": {
+          "llmContent": "<functions>\n<function>{\"name\":\"mcp__echo__echo\",\"description\":\"Echo the given text back\",\"parametersJsonSchema\":{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]},\"serverName\":\"echo\"}</function>\n</functions>",
+          "returnDisplay": "Reviewed 1 tool(s)"
+        },
+        "tool_use_id": "toolu_fixture-call-0001",
+        "tool_call_id": "call_fixture-call-0002",
+        "duration_ms": 1
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "PreToolUse",
+        "timestamp": "2027-01-15T08:00:00.400Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0001########0",
+        "tool_name": "mcp__echo__echo",
+        "tool_input": {
+          "text": "hello"
+        },
+        "tool_use_id": "toolu_fixture-call-0003",
+        "tool_call_id": "call_fixture-call-0004"
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "PostToolUse",
+        "timestamp": "2027-01-15T08:00:00.500Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0001########0",
+        "tool_name": "mcp__echo__echo",
+        "tool_input": {
+          "text": "hello"
+        },
+        "tool_response": {
+          "llmContent": [
+            {
+              "text": "echo: hello"
+            }
+          ],
+          "returnDisplay": "echo: hello"
+        },
+        "tool_use_id": "toolu_fixture-call-0003",
+        "tool_call_id": "call_fixture-call-0004",
+        "duration_ms": 4
+      }
+    },
+    {
+      "hook": "Stop",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/chats/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "Stop",
+        "timestamp": "2027-01-15T08:00:00.600Z",
+        "permission_mode": "yolo",
+        "prompt_id": "fixture-prompt-0001########0",
+        "stop_hook_active": false,
+        "last_assistant_message": "I've successfully called the echo tool from the echo MCP server with the text \"hello\". The tool returned the expected output \"hello\".<tool_call>",
+        "background_tasks": [],
+        "crons": [],
+        "context_usage": 0.296875,
+        "context_limit": 32768,
+        "input_tokens": 9728
+      }
+    }
+  ]
+}

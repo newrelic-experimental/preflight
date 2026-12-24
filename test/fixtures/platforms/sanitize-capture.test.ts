@@ -1,6 +1,7 @@
 import {
   FIXTURE_HOME_DIR,
   FIXTURE_PROJECT_DIR,
+  FIXTURE_TOOL_HOME,
   sanitizeCaptures,
   type RawCapture,
 } from './sanitize-capture.js';
@@ -84,6 +85,139 @@ describe('sanitizeCaptures', () => {
       'fixture-prompt-0001',
       'fixture-prompt-0002',
     ]);
+  });
+
+  it('replaces a prompt id that embeds the session id with one prompt placeholder', () => {
+    const { events } = sanitizeCaptures(
+      [
+        makeCapture({
+          hook_event_name: 'UserPromptSubmit',
+          session_id: 'real-session-0001',
+          prompt_id: 'real-session-0001########0',
+        }),
+      ],
+      { platform: 'qwen-code', homeDir: HOME },
+    );
+    expect(events[0]!.payload).toMatchObject({
+      session_id: '00000000-0000-4000-8000-000000000001',
+      prompt_id: 'fixture-prompt-0001########0',
+    });
+  });
+
+  it('keeps the agent part of a prompt id, with the ids inside it replaced', () => {
+    const { events } = sanitizeCaptures(
+      [
+        makeCapture({
+          hook_event_name: 'PreToolUse',
+          session_id: 'real-session-0001',
+          prompt_id: 'real-session-0001#managed-auto-memory-dreamer-fd45#2',
+        }),
+        makeCapture({
+          hook_event_name: 'PreToolUse',
+          session_id: 'real-session-0001',
+          agent_id: 'general-purpose-call_abc',
+          tool_call_id: 'call_abc',
+          prompt_id: 'real-session-0001#general-purpose-call_abc#0',
+        }),
+      ],
+      { platform: 'qwen-code', homeDir: HOME },
+    );
+    expect(events[0]!.payload.prompt_id).toBe(
+      'fixture-prompt-0001#managed-auto-memory-dreamer-fd45#2',
+    );
+    expect(events[1]!.payload.prompt_id).toBe(
+      'fixture-prompt-0002#00000000-0000-4000-8000-000000000002#0',
+    );
+  });
+
+  it('numbers a UUID that no id key names, the same wherever it appears', () => {
+    const other = 'eb8dd569-c828-4fac-a097-595b34c24f81';
+    const { events } = sanitizeCaptures(
+      [
+        makeCapture({
+          hook_event_name: 'PostToolUse',
+          session_id: 'real-session-0001',
+          tool_response: { llmContent: `chats/${other}.jsonl and ${other}` },
+        }),
+      ],
+      { platform: 'qwen-code', homeDir: HOME },
+    );
+    expect(events[0]!.payload.tool_response).toEqual({
+      llmContent:
+        'chats/00000000-0000-4000-9000-000000000001.jsonl and 00000000-0000-4000-9000-000000000001',
+    });
+  });
+
+  it('replaces an agent id that ends with a call id with one placeholder', () => {
+    const { events } = sanitizeCaptures(
+      [
+        makeCapture({
+          hook_event_name: 'PreToolUse',
+          session_id: 'real-session-0001',
+          tool_use_id: 'toolu_1',
+          tool_call_id: 'call_abc',
+        }),
+        makeCapture({
+          hook_event_name: 'SubagentStart',
+          session_id: 'real-session-0001',
+          agent_id: 'general-purpose-call_abc',
+        }),
+      ],
+      { platform: 'qwen-code', homeDir: HOME },
+    );
+    expect(events[0]!.payload.tool_call_id).toMatch(/^call_fixture-call-\d{4}$/);
+    expect(events[1]!.payload.agent_id).toBe('00000000-0000-4000-8000-000000000002');
+  });
+
+  it('replaces the tool home a payload points into, in either /private spelling', () => {
+    const { events } = sanitizeCaptures(
+      [
+        makeCapture({
+          hook_event_name: 'Stop',
+          cwd: '/opt/proj',
+          transcript_path: '/tmp/tool-home/chats/a.jsonl',
+          agent_transcript_path: '/private/tmp/tool-home/chats/b.jsonl',
+        }),
+      ],
+      { platform: 'qwen-code', homeDir: HOME, toolHome: '/tmp/tool-home/' },
+    );
+    expect(events[0]!.payload).toMatchObject({
+      transcript_path: `${FIXTURE_TOOL_HOME}/chats/a.jsonl`,
+      agent_transcript_path: `${FIXTURE_TOOL_HOME}/chats/b.jsonl`,
+    });
+  });
+
+  it('replaces a directory name spelled from the project path with dashes', () => {
+    const { events } = sanitizeCaptures(
+      [
+        makeCapture({
+          hook_event_name: 'Stop',
+          cwd: '/private/tmp/work',
+          transcript_path: '/opt/qwen/projects/-private-tmp-work/chats/a.jsonl',
+        }),
+      ],
+      { platform: 'qwen-code', homeDir: HOME },
+    );
+    expect(events[0]!.payload.transcript_path).toBe(
+      '/opt/qwen/projects/-work-project/chats/a.jsonl',
+    );
+  });
+
+  it('keeps the project dir names a Qwen Code hook saw, but not a Claude Code shell’s own', () => {
+    const { hookEnvNames } = sanitizeCaptures(
+      [
+        makeCapture({ hook_event_name: 'Stop' }, [
+          'QWEN_CODE_CLI',
+          'GEMINI_PROJECT_DIR',
+          'CLAUDE_PROJECT_DIR',
+          'CLAUDECODE',
+          'CLAUDE_CODE_ENTRYPOINT',
+          'PATH',
+        ]),
+      ],
+      { platform: 'qwen-code', homeDir: HOME },
+    );
+    expect(hookEnvNames).toEqual(['CLAUDE_PROJECT_DIR', 'GEMINI_PROJECT_DIR', 'QWEN_CODE_CLI']);
   });
 
   it('keeps the DEVIN env names a hook process saw and drops the rest', () => {

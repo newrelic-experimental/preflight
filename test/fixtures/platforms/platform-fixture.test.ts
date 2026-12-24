@@ -11,12 +11,14 @@ import {
   parsePlatformFixture,
 } from './platform-fixture.js';
 import {
+  CALL_ID_KEYS,
   CALL_PLACEHOLDER_PATTERN,
   fixtureTimestamp,
   fixtureTimestampIso,
   HOOK_ENV_NAME_PATTERN,
   PROMPT_PLACEHOLDER_PATTERN,
   SESSION_PLACEHOLDER_PATTERN,
+  UUID_PATTERN,
 } from './sanitize-capture.js';
 
 describe('loadPlatformFixture', () => {
@@ -85,7 +87,7 @@ describe.each(listPlatformFixtures())('corpus fixture %s/%s', (platform, scenari
       for (const key of ['session_id', 'sessionId', 'agent_id', 'parent_agent_id']) {
         if (key in payload) expect(String(payload[key])).toMatch(SESSION_PLACEHOLDER_PATTERN);
       }
-      for (const key of ['tool_use_id', 'toolCallId']) {
+      for (const key of CALL_ID_KEYS) {
         if (key in payload) expect(String(payload[key])).toMatch(CALL_PLACEHOLDER_PATTERN);
       }
       if ('prompt_id' in payload)
@@ -96,6 +98,13 @@ describe.each(listPlatformFixtures())('corpus fixture %s/%s', (platform, scenari
         expect(payload.timestamp).toBe(fixtureTimestampIso(index));
       }
     });
+  });
+
+  // A UUID anywhere, not only in an id key, such as another session's file name in a tool's output.
+  it('holds no UUID the capture script did not write', () => {
+    for (const uuid of text.match(UUID_PATTERN) ?? []) {
+      expect(uuid).toMatch(/^00000000-0000-4000-[89]000-\d{12}$/);
+    }
   });
 
   it('records only env names a platform detector could key on', () => {
