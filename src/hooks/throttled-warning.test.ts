@@ -38,6 +38,14 @@ describe('ThrottledWarning', () => {
     });
   });
 
+  it('caps the logged error text at 200 characters', () => {
+    throttle.warn(new Error('x'.repeat(300)));
+    expect(warn).toHaveBeenLastCalledWith('read deferred', {
+      error: 'x'.repeat(200),
+      suppressed: 0,
+    });
+  });
+
   it('logs again at once after a success', () => {
     throttle.warn(new Error('x'));
     throttle.succeeded();

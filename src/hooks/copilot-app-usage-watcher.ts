@@ -223,7 +223,7 @@ export class CopilotAppUsageWatcher {
       if (!this.warnedSchemaDrift) {
         this.warnedSchemaDrift = true;
         logger.warn('CopilotAppUsageWatcher: data.db read failed (schema drift or lock)', {
-          error: err instanceof Error ? err.message : String(err),
+          error: (err instanceof Error ? err.message : String(err)).slice(0, 200),
         });
       }
     } finally {
