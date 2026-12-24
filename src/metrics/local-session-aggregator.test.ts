@@ -27,6 +27,7 @@ import {
 import { backfillAgentId } from './agent-partition.js';
 import { ToolSelectionScorer } from './tool-selection-scorer.js';
 import { saveAsWriter } from '../__test-utils__/save-as-writer.js';
+import { makeClosedRun } from '../__test-utils__/skill-runs.js';
 
 // git sets GIT_DIR/GIT_WORK_TREE for hook subprocesses, which override `-C
 // <dir>` and would silently redirect these calls to the real repo instead of
@@ -72,6 +73,26 @@ function summariesOf(agg: LocalSessionAggregator, outcome = 'in progress') {
 describe('LocalSessionAggregator', () => {
   afterEach(() => {
     jest.restoreAllMocks();
+  });
+
+  it('keeps a closed skill run on its session and marks the session unsaved', () => {
+    const agg = new LocalSessionAggregator();
+    agg.recordToolCall({ sessionId: REAL_ID, toolName: 'Read', timestamp: 1000 });
+    agg.markSaved(REAL_ID);
+    const run = makeClosedRun({ sessionId: REAL_ID });
+    const outcome = {
+      outcome: 'succeeded' as const,
+      outcomeSource: 'inferred' as const,
+      inferredOutcome: 'succeeded' as const,
+    };
+    agg.recordSkillRun(run, outcome);
+    agg.recordSkillRun({ ...run, sessionId: 'b243754c-f742-40b7-bf1a-7dc01ad1932f' }, outcome);
+
+    expect(agg.isUnsaved(REAL_ID)).toBe(true);
+    expect(agg.skillRunsOf(REAL_ID).map((r) => r.runId)).toEqual(['run-1']);
+    const [summary] = summariesOf(agg);
+    expect((summary?.skillRuns as Array<{ runId: string }>).map((r) => r.runId)).toEqual(['run-1']);
+    expect(summariesOf(agg)).toHaveLength(1);
   });
 
   it('applies the outcome of a late post once, to the timeout record it replaces', () => {

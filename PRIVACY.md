@@ -14,6 +14,7 @@ The following is written to `~/.newrelic-preflight/` on the developer's machine 
 - File paths accessed by Read, Write, and Edit operations.
 - Bash commands executed, after credential-pattern redaction.
 - Session-level counts: tool calls, files touched, session duration, token usage (counts only — not message text).
+- Each skill run's outcome, whether the model reported it or Preflight inferred it, its short reason code, the skill identity described below, and the run's cost and token counts. Outcome notes are never written here.
 - An audit log of every tool invocation, including flags for sensitive file access (`.env`, `.pem`, SSH keys) and destructive commands.
 - A per-developer collaboration profile — behavioral scores (specificity, autonomy, correction rate, task complexity) and a classification label (`"Power User"`, `"Delegator"`, `"Learning"`, or `"Collaborative"`) — computed on demand from local session history. Returned only to your own AI assistant when it calls the `nr_observe_get_collaboration_profile` MCP tool. This is never transmitted to New Relic, in any mode.
 

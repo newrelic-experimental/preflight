@@ -1466,9 +1466,14 @@ async function main(): Promise<void> {
     const resolveSkillIdentity = createSkillIdentityResolver({
       isHighSecurity: () => skillIdentityBlocked(config),
     });
+    const emitSkillRunSummary = createSkillRunSummaryEmitter(skillRunEmitterOptions);
     const skillRunLedger = new SkillRunLedger(
       createWorkUnitEmitter(skillRunEmitterOptions),
-      createSkillRunSummaryEmitter(skillRunEmitterOptions),
+      (run, outcome) => {
+        emitSkillRunSummary(run, outcome);
+        // Any drained session's runs, saved with that session's own file.
+        localSessionAggregator.recordSkillRun(run, outcome);
+      },
     );
     flushSkillRuns = () => skillRunLedger.flush();
     const emitSkillRunOpened = createSkillRunEmitter(skillRunEmitterOptions);
@@ -3121,6 +3126,7 @@ async function main(): Promise<void> {
           instructionPromptHash: instructionDriftTracker.promptHash,
           teamName: team?.teamName,
           teammateName: team?.teammateName,
+          skillRuns: localSessionAggregator.skillRunsOf(sessionTraceId),
           backfillRecord: (record) => subagentAttribution.backfill(record),
         };
         const builtSummary = buildSessionSummary(sources);
