@@ -207,6 +207,26 @@ describe('Skills', () => {
     expect(await screen.findByText('No runs of gone in this window.')).toBeInTheDocument();
   });
 
+  it('opens a linked skill whose name holds an escape sequence as written', async () => {
+    const name = 'x%20y';
+    window.history.replaceState(null, '', `/skills?skill=${encodeURIComponent(name)}`);
+    const requests = renderSkills(() => ({ ...AGGREGATE, skills: [makeRow({ skillName: name })] }));
+    await screen.findByRole('table', { name: 'Versions' });
+    expect(screen.getByRole('button', { name })).toHaveAttribute('aria-pressed', 'true');
+    expect(requests).toContain('/api/skills?days=30&skill=x%2520y');
+  });
+
+  it('says a linked skill has no runs when the window has no runs at all', async () => {
+    window.history.replaceState(null, '', '/skills?skill=gone');
+    renderSkills(
+      (days) => ({ windowDays: days, sessionCount: 1, totalRuns: 0, skills: [] }),
+      undefined,
+      (_name, days) => ({ windowDays: days, skill: null, versions: [], runs: [] }),
+    );
+    expect(await screen.findByText('No runs of gone in this window.')).toBeInTheDocument();
+    expect(screen.getByText('No skill runs in the last 30 days.')).toBeInTheDocument();
+  });
+
   it('offers a retry when the list fails to load', async () => {
     let failures = 1;
     renderSkills(undefined, () =>

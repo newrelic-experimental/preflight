@@ -1,7 +1,10 @@
 import { useState } from 'react';
 import type { JSX, ReactNode } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { useLocation, useSearch } from 'wouter';
+import { useLocation } from 'wouter';
+// The raw query: wouter's own useSearch runs decodeURI first, so a name holding "%20" would
+// be decoded twice.
+import { useSearch } from 'wouter/use-browser-location';
 import {
   fetchSkillDetail,
   fetchSkills,
@@ -254,6 +257,11 @@ export function Skills(): JSX.Element {
           title={`No skill runs in the last ${data.windowDays} days.`}
           subtitle="A run appears here once its outcome is known and its session is next saved."
         />
+      )}
+      {data && data.totalRuns === 0 && selected && (
+        <div className="mt-3">
+          <SkillDetailPanels name={selected} days={days} />
+        </div>
       )}
 
       {data && data.totalRuns > 0 && (
