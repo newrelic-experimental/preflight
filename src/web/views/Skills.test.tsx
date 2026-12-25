@@ -196,6 +196,16 @@ describe('Skills', () => {
     expect(screen.queryByRole('table', { name: 'Versions' })).toBeNull();
   });
 
+  it('opens and closes a skill without adding history entries', async () => {
+    const before = window.history.length;
+    renderSkills();
+    await userEvent.click(await screen.findByRole('button', { name: 'deploy' }));
+    await screen.findByRole('table', { name: 'Versions' });
+    await userEvent.click(screen.getByRole('button', { name: 'deploy' }));
+    expect(window.location.search).toBe('');
+    expect(window.history.length).toBe(before);
+  });
+
   it('says a linked skill has no runs when the window has none of it', async () => {
     window.history.replaceState(null, '', '/skills?skill=gone');
     renderSkills(undefined, undefined, (_name, days) => ({
