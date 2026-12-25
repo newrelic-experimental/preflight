@@ -3001,6 +3001,7 @@ async function main(): Promise<void> {
         backfillRecord: (record) => subagentAttribution.backfill(record),
         repoResolver: repoNameResolver,
         savesSession: (id) => !sessionsInEngineShare.has(id) && savesSession(id),
+        ...(!options.stdio && { turnAttributionOf: (id) => turnCostAttributor.getMetrics(id) }),
       });
     };
 

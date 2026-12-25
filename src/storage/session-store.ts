@@ -2532,7 +2532,7 @@ export interface BuildSessionSummarySources {
   ) => import('../storage/types.js').ToolCallRecord;
 }
 
-function skillInvocationCounts(
+export function skillInvocationCounts(
   metrics: CostAttributionMetrics | undefined,
 ): Record<string, number> {
   if (!metrics) return {};
@@ -2548,9 +2548,12 @@ function skillInvocationCounts(
  * buckets and the cost tracker's subagent/high-context/API-duration fields.
  * Facets with no entries are omitted entirely rather than persisted as `{}`.
  */
-function buildAttribution(
+export function buildAttribution(
   turnMetrics: CostAttributionMetrics | null,
-  costMetrics: CostMetrics | null,
+  costMetrics: Pick<
+    CostMetrics,
+    'subagentByAgentType' | 'highContextCostUsd' | 'apiDurationMs'
+  > | null,
 ): SessionAttribution {
   const buckets: Partial<Record<AttributionFacet, Record<string, AttributionBucket>>> = {};
 

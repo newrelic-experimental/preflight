@@ -36,8 +36,10 @@ import {
   type PersistedSkillRun,
 } from '../storage/skill-runs.js';
 import {
+  buildAttribution,
   costFieldsOfLedger,
   hasRecordedUsage,
+  skillInvocationCounts,
   usageLedgerOf,
   type FullSessionSummary,
   type SessionStore,
@@ -55,6 +57,7 @@ import {
 import type { PricingMark } from './usage-ledger.js';
 import type { ClosedSkillRun } from './skill-run-ledger.js';
 import type { SkillRunOutcome } from './skill-run-outcome.js';
+import type { CostAttributionMetrics } from './turn-cost-attributor.js';
 import type { ModelBreakdownEntry } from './model-usage-tracker.js';
 import { parsePrRepo } from './pr-ref.js';
 import { resolvePricingDetail } from './pricing-overlay.js';
@@ -659,6 +662,12 @@ export class LocalSessionAggregator {
      */
     backfillRecord?: (record: ToolCallRecord) => ToolCallRecord;
     savesSession?: (sessionId: string) => boolean;
+    /**
+     * The tool and skill cost buckets this process attributed to one session.
+     * Without it the summaries carry no `attribution`. An engine leaves it out:
+     * its own contribution already holds the turns of the session it adopts.
+     */
+    turnAttributionOf?: (sessionId: string) => CostAttributionMetrics;
   }): Array<Record<string, unknown>> {
     const out: Array<Record<string, unknown>> = [];
     for (const rollup of this.sessions.values()) {
@@ -677,6 +686,14 @@ export class LocalSessionAggregator {
       )
         continue;
       const models = [...rollup.models];
+      const turnAttribution = context.turnAttributionOf?.(rollup.sessionId);
+      const attribution =
+        turnAttribution && buildAttribution(turnAttribution, rollup.ledger.fold());
+      // Omitted when empty: a present attribution counts the session's whole cost
+      // in the dashboard's attribution rate, so an empty one would read as 0% attributed.
+      const hasAttribution =
+        attribution !== undefined &&
+        (Object.keys(attribution.buckets).length > 0 || attribution.highContextCostUsd > 0);
       out.push({
         sessionId: rollup.sessionId,
         sessionName: null,
@@ -751,6 +768,8 @@ export class LocalSessionAggregator {
         cacheSavingsUsd: cost.cacheSavingsUsd,
         ...(cost.usageLedger && { usageLedger: cost.usageLedger }),
         ...(rollup.skillRuns.length > 0 && { skillRuns: rollup.skillRuns }),
+        ...(hasAttribution && { attribution }),
+        skillBreakdown: skillInvocationCounts(turnAttribution),
         efficiencyScore: null,
         antiPatterns: [],
         taskCount: taskCountOf(rollup.tasks),

@@ -26,6 +26,7 @@ import {
 } from './local-session-aggregator.js';
 import { backfillAgentId } from './agent-partition.js';
 import { ToolSelectionScorer } from './tool-selection-scorer.js';
+import { TurnCostAttributor } from './turn-cost-attributor.js';
 import { saveAsWriter } from '../__test-utils__/save-as-writer.js';
 import { makeClosedRun } from '../__test-utils__/skill-runs.js';
 
@@ -1676,6 +1677,78 @@ describe('saved taskCount', () => {
 });
 
 describe('saved share', () => {
+  /** One process's drain of a skill call and the turn that prices it. */
+  function drainSkillTurn(timestamp: number) {
+    const agg = new LocalSessionAggregator();
+    const attributor = new TurnCostAttributor();
+    const call = {
+      id: `skill-${timestamp}`,
+      sessionId: REAL_ID,
+      toolName: 'Skill',
+      toolUseId: `toolu_${timestamp}`,
+      skillName: 'review-pr',
+      activeSkill: { name: 'review-pr', source: 'tool' as const, runId: `run-${timestamp}` },
+      timestamp,
+      durationMs: 100,
+      success: true,
+    };
+    agg.recordToolCall(call);
+    attributor.recordToolCall(call);
+    attributor.recordTokenEvent({
+      mode: 'token',
+      sessionId: REAL_ID,
+      timestamp: timestamp + 500,
+      inputTokens: 1_000,
+      outputTokens: 200,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0,
+      model: 'claude-sonnet-4-5-20250929',
+    });
+    const summaries = agg.toSummaries({
+      developer: 'tester',
+      outcome: 'in progress',
+      repoResolver: new StubRepoResolver(),
+      toolSelectionScorer: new ToolSelectionScorer(),
+      turnAttributionOf: (id) => attributor.getMetrics(id),
+    });
+    return { agg, summary: summaries[0]! };
+  }
+
+  it("saves the skill and tool cost this process attributed, adding each restart's share", () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agg-attribution-'));
+    try {
+      const store = new SessionStore({ storagePath: dir });
+      for (const timestamp of [1000, 5000]) {
+        store.writer('aggregator').save({
+          summary: drainSkillTurn(timestamp).summary as unknown as FullSessionSummary,
+          retracted: false,
+        });
+      }
+
+      const saved = store.loadSession(REAL_ID);
+      const skill = saved?.attribution?.buckets.skill?.['review-pr'];
+      expect(skill).toMatchObject({ count: 2, durationMs: 200 });
+      expect(skill?.costUsd).toBeGreaterThan(0);
+      expect(saved?.attribution?.buckets.tool?.Skill?.count).toBe(2);
+      expect(saved?.skillBreakdown).toEqual({ 'review-pr': 2 });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('writes no attribution when nothing was attributed to the session', () => {
+    const { agg } = drainSkillTurn(1000);
+    const unattributed = agg.toSummaries({
+      developer: 'tester',
+      outcome: 'in progress',
+      repoResolver: new StubRepoResolver(),
+      toolSelectionScorer: new ToolSelectionScorer(),
+      turnAttributionOf: (id) => new TurnCostAttributor().getMetrics(id),
+    });
+    expect(unattributed[0]).not.toHaveProperty('attribution');
+    expect(summariesOf(agg)[0]).not.toHaveProperty('attribution');
+  });
+
   it('saves a Bash call another writer also drained as one command', () => {
     const dir = mkdtempSync(join(tmpdir(), 'agg-bash-'));
     try {
