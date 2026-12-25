@@ -218,6 +218,36 @@ describe('Kiro Power loads (recorded payloads)', () => {
     expect(opened).toEqual([]);
   });
 
+  function withSkillInput(events: readonly FixtureEvent[], input: Record<string, unknown>) {
+    return events.map((event) =>
+      (event.hook === 'PreToolUse' || event.hook === 'PostToolUse') &&
+      (event.payload.tool_input as Record<string, unknown>).action === 'readSkill'
+        ? { ...event, payload: { ...event.payload, tool_input: { action: 'readSkill', ...input } } }
+        : event,
+    );
+  }
+
+  it.each([
+    ['an empty skill name', { powerName: 'pf-zebra', skillName: '' }],
+    ['an empty power name', { powerName: '', skillName: 'zebra-setup' }],
+    ['a numeric skill name', { powerName: 'pf-zebra', skillName: 7 }],
+    ['no power name', { skillName: 'zebra-setup' }],
+  ])('opens no run for a Power skill read with %s', (_label, input) => {
+    const fixture = loadPlatformFixture('kiro-cli', 'power-skill-and-steering-load');
+    const { opened } = replay(withSkillInput(fixture.events, input));
+
+    expect(opened).toEqual([]);
+  });
+
+  it('keeps the skill name whole when the power name is long', () => {
+    const fixture = loadPlatformFixture('kiro-cli', 'power-skill-and-steering-load');
+    const { opened } = replay(
+      withSkillInput(fixture.events, { powerName: 'p'.repeat(200), skillName: 'zebra-setup' }),
+    );
+
+    expect(opened.map((s) => s.name)).toEqual([`${'p'.repeat(63)}:zebra-setup`]);
+  });
+
   it('keeps the skill and steering bodies out of the buffer', () => {
     const fixture = loadPlatformFixture('kiro-cli', 'power-skill-and-steering-load');
     for (const event of fixture.events) processHook(hookStdin(event));

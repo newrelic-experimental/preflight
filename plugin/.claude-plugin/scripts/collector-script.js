@@ -2209,10 +2209,11 @@ function extractInputMeta(toolName, input) {
     // and its steering files with `action: "readSteering"` (hook payloads
     // captured live, kiro-cli/ and kiro-ide/power-skill-and-steering-load.json
     // under test/fixtures/platforms).
-    // The skill is kept as `<power>:<skill>`, the form a plugin skill takes.
+    // The skill is kept as `<power>:<skill>`, the form a plugin skill takes,
+    // each part capped so a long power name never cuts off the skill's.
     case "kiro_powers":
-      if (obj.action === "readSkill" && typeof obj.powerName === "string" && typeof obj.skillName === "string") {
-        meta.skill = `${obj.powerName}:${obj.skillName}`.slice(0, 128);
+      if (obj.action === "readSkill" && typeof obj.powerName === "string" && obj.powerName !== "" && typeof obj.skillName === "string" && obj.skillName !== "") {
+        meta.skill = `${obj.powerName.slice(0, 63)}:${obj.skillName.slice(0, 64)}`;
       }
       break;
   }
