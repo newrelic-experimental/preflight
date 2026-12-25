@@ -28,6 +28,7 @@ import { basename, dirname, join, resolve, sep } from 'node:path';
 import { createLogger } from '../core/index.js';
 import { localDateKey } from '../lib/date.js';
 import { renameIntoPlace } from './rename-into-place.js';
+import { parseSkillRuns, unionSkillRuns, type PersistedSkillRun } from './skill-runs.js';
 import {
   captureLegacyIndex,
   createOnce,
@@ -319,6 +320,8 @@ export interface FullSessionSummary extends SessionSummary {
   readonly modelBreakdown: Readonly<Record<string, ModelBreakdownEntry>>;
   /** Spend sliced by tool, skill, and subagent type, plus high-context spend and API wait time. Absent on legacy files. */
   readonly attribution?: SessionAttribution;
+  /** The session's closed skill runs with their outcomes, oldest first. Absent on legacy files. */
+  readonly skillRuns?: readonly PersistedSkillRun[];
   /**
    * Per-workflow-run cost, split by local-day, keyed by workflow_run_id then
    * day key — the exact shape `CostMetrics.costByWorkflowRunId` already
@@ -1431,6 +1434,7 @@ export function mergeSummaries(
     modelBreakdown,
     qualityProxy,
     attribution: mergeAttribution(existing.attribution, incoming.attribution),
+    skillRuns: unionSkillRuns(existing.skillRuns, incoming.skillRuns),
     ...ledgerCost,
     // Each writer saved its own first spend; the merge keeps #1037's rule
     // rather than deriving it from the union, which cannot tell a pre-ledger
@@ -1597,7 +1601,8 @@ type Span = 'sessionId' | 'developer' | 'startTime' | 'endTime' | 'durationMs' |
 type Labels = 'sessionName' | 'sessionNameSource' | 'sessionIntent' | 'repoName' | 'model';
 type Picks =
   'platform' | 'instructionPromptHash' | 'teamName' | 'teammateName' | 'toolSelectionMetrics';
-type Unions = 'filesRead' | 'filesModified' | 'firstActivityByDayMs';
+// A skill run is the same record in every file that holds it, so its runs union.
+type Unions = 'filesRead' | 'filesModified' | 'firstActivityByDayMs' | 'skillRuns';
 type Outcome = 'outcome' | 'observerCompletedAt';
 type TranscriptCounts = 'userMessages' | 'assistantMessages' | 'userCorrections';
 type FromMerge = Span | Labels | Picks | Unions | Outcome | TranscriptCounts;
@@ -2515,6 +2520,8 @@ export interface BuildSessionSummarySources {
   instructionPromptHash?: string | null;
   teamName?: string;
   teammateName?: string;
+  /** This session's closed skill runs, as `LocalSessionAggregator.skillRunsOf` holds them. */
+  skillRuns?: readonly PersistedSkillRun[];
   /**
    * Re-runs the agent attribution join on each tool call before the anti-pattern
    * and tool-selection analyses. By save time `SubagentWatcher` has tailed more
@@ -2888,6 +2895,7 @@ function summaryOf(sources: BuildSessionSummarySources, reads: TrackerReads): Fu
       ? reads.quality(sources.qualityProxyTracker)
       : ZERO_QUALITY_PROXY_COUNTS,
     attribution,
+    ...(sources.skillRuns?.length && { skillRuns: sources.skillRuns }),
     ...(usageLedger !== undefined && { usageLedger }),
   };
 }
@@ -3010,6 +3018,7 @@ export interface SerializedFullSessionSummary {
   readonly costByWorkflowRunId?: Record<string, unknown>;
   readonly qualityProxy?: Record<string, unknown>;
   readonly attribution?: Record<string, unknown>;
+  readonly skillRuns?: unknown;
 }
 
 /**
@@ -3490,6 +3499,7 @@ export function deserializeFullSessionSummary(
     costByWorkflowRunId,
     qualityProxy,
     attribution: parseAttribution(obj.attribution),
+    skillRuns: parseSkillRuns(obj.skillRuns),
   };
 }
 

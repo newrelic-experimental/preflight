@@ -31,6 +31,11 @@ import { isSyntheticSessionId } from '../hooks/synthetic-session-id.js';
 import { commitUrlFromRemote, repoNameFromRemote } from '../lib/git-remote.js';
 import { amendRecord, type ReplayTimelineEntry, type ToolCallRecord } from '../storage/types.js';
 import {
+  toPersistedSkillRun,
+  unionSkillRuns,
+  type PersistedSkillRun,
+} from '../storage/skill-runs.js';
+import {
   costFieldsOfLedger,
   hasRecordedUsage,
   usageLedgerOf,
@@ -48,6 +53,8 @@ import {
   tokenCount,
 } from './usage-ledger.js';
 import type { PricingMark } from './usage-ledger.js';
+import type { ClosedSkillRun } from './skill-run-ledger.js';
+import type { SkillRunOutcome } from './skill-run-outcome.js';
 import type { ModelBreakdownEntry } from './model-usage-tracker.js';
 import { parsePrRepo } from './pr-ref.js';
 import { resolvePricingDetail } from './pricing-overlay.js';
@@ -142,6 +149,8 @@ export interface LocalSessionRollup {
    */
   ledger: UsageLedger;
   selfReportCount: number;
+  /** The session's closed skill runs with their outcomes, oldest first. */
+  skillRuns: readonly PersistedSkillRun[];
   /** Holds something no confirmed save has written yet. */
   unsaved: boolean;
   models: Set<string>;
@@ -269,6 +278,7 @@ export class LocalSessionAggregator {
         modelBreakdown: new Map(),
         ledger: new UsageLedger(),
         selfReportCount: 0,
+        skillRuns: [],
         unsaved: true,
         models: new Set(),
         successCount: 0,
@@ -301,6 +311,22 @@ export class LocalSessionAggregator {
 
   recordsOf(sessionId: string): readonly ToolCallRecord[] {
     return this.sessions.get(sessionId)?.records ?? [];
+  }
+
+  /**
+   * Keeps a closed run on its session's rollup. A run's summary can come after
+   * the session's last call was saved, so it marks the session unsaved. A run
+   * for a session the aggregator never saw a call for has nothing to join.
+   */
+  recordSkillRun(run: ClosedSkillRun, outcome: SkillRunOutcome): void {
+    const rollup = run.sessionId ? this.sessions.get(run.sessionId) : undefined;
+    if (!rollup) return;
+    rollup.skillRuns = unionSkillRuns(rollup.skillRuns, [toPersistedSkillRun(run, outcome)]) ?? [];
+    rollup.unsaved = true;
+  }
+
+  skillRunsOf(sessionId: string): readonly PersistedSkillRun[] {
+    return this.sessions.get(sessionId)?.skillRuns ?? [];
   }
 
   isUnsaved(sessionId: string): boolean {
@@ -724,6 +750,7 @@ export class LocalSessionAggregator {
         tokensCacheCreation: cost.tokensCacheCreation,
         cacheSavingsUsd: cost.cacheSavingsUsd,
         ...(cost.usageLedger && { usageLedger: cost.usageLedger }),
+        ...(rollup.skillRuns.length > 0 && { skillRuns: rollup.skillRuns }),
         efficiencyScore: null,
         antiPatterns: [],
         taskCount: taskCountOf(rollup.tasks),

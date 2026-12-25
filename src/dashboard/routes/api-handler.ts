@@ -138,6 +138,7 @@ import type {
 import type { WorkflowAgentRow, WorkflowRunRow } from '../workflow-store.js';
 import type { AggregateCacheHealth, CacheHealthTotals } from './cache-health-aggregate.js';
 import { computeCacheHealth } from './cache-health-aggregate.js';
+import { buildSkillDetail, buildSkillsAggregate } from './skills-aggregate.js';
 import type { AggregateLatencyMetrics, LatencySample } from './latency-percentiles.js';
 import { computeLatencyPercentiles } from './latency-percentiles.js';
 import type { AntiPatternSegment } from './replay-analyzer.js';
@@ -1869,7 +1870,7 @@ export function createApiHandler(
     // this, /api/sessions returns ~90KB per session × N sessions; first
     // paint blocks on parsing 200KB+ of JSON the list never reads.
     // The detail endpoint /api/sessions/:id returns the full session.
-    const HEAVY_FIELDS = new Set(['timeline', 'filesRead', 'filesModified']);
+    const HEAVY_FIELDS = new Set(['timeline', 'filesRead', 'filesModified', 'skillRuns']);
     const slimmed = sliced.map((s) => {
       const o = s as Record<string, unknown>;
       const out: Record<string, unknown> = {};
@@ -2775,6 +2776,27 @@ export function createApiHandler(
       total_savings_usd: totalCacheSavingsUsd ?? 0,
       week_over_week_delta_pts: weekOverWeekDeltaPts,
     });
+  });
+
+  // Saved sessions only. ?skill= returns one skill's versions and newest runs.
+  routes.set('GET /api/skills', (req, res) => {
+    const store = deps.sessionStore;
+    if (!store?.loadAllSessions) return unavailable(res, 'sessionStore.loadAllSessions');
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    const parsedDays = parseInt(url.searchParams.get('days') ?? '', 10);
+    const days = Number.isNaN(parsedDays) ? 30 : Math.min(Math.max(parsedDays, 1), 90);
+    const activity = lastDaysWindow(Date.now(), days);
+    const sessions = loadSessionsActiveIn((o) => store.loadAllSessions?.(o) ?? [], activity).map(
+      (w) => w.session,
+    );
+    const window = { startMs: activity.startMs, days };
+    const skill = url.searchParams.get('skill');
+    jsonOk(
+      res,
+      skill !== null
+        ? buildSkillDetail(sessions, window, skill)
+        : buildSkillsAggregate(sessions, window),
+    );
   });
 
   routes.set('GET /api/cost-per-tool', (req, res) => {
