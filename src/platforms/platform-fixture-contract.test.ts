@@ -89,6 +89,8 @@ const UNMAPPED_ON_PURPOSE: Record<string, Record<string, string>> = {
     mcp_echo_echo: 'MCP tool named mcp_<server>_<tool>',
     disclose_context:
       'loads steering files as well as skills; the event processor records a confirmed skill load as Skill',
+    kiro_powers:
+      "reads a Power's steering files as well as its skills; the event processor records a confirmed skill read as Skill",
   },
   'kiro-cli-v2': {
     '@echo/echo': 'MCP tool named @<server>/<tool>',

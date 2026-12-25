@@ -880,6 +880,24 @@ function extractInputMeta(toolName: string, input: unknown): Record<string, unkn
     case 'disclose_context':
       if (typeof obj.name === 'string') meta.skill = obj.name.slice(0, 128);
       break;
+    // Kiro CLI 3.14.0 and Kiro IDE 1.7.76 read a Power's skill through
+    // `kiro_powers` with `{"powerName", "action": "readSkill", "skillName"}`,
+    // and its steering files with `action: "readSteering"` (hook payloads
+    // captured live, kiro-cli/ and kiro-ide/power-skill-and-steering-load.json
+    // under test/fixtures/platforms).
+    // The skill is kept as `<power>:<skill>`, the form a plugin skill takes,
+    // each part capped so a long power name never cuts off the skill's.
+    case 'kiro_powers':
+      if (
+        obj.action === 'readSkill' &&
+        typeof obj.powerName === 'string' &&
+        obj.powerName !== '' &&
+        typeof obj.skillName === 'string' &&
+        obj.skillName !== ''
+      ) {
+        meta.skill = `${obj.powerName.slice(0, 63)}:${obj.skillName.slice(0, 64)}`;
+      }
+      break;
   }
 
   return Object.keys(meta).length > 0 ? meta : undefined;
@@ -1036,10 +1054,13 @@ function extractOutputMeta(
   output: unknown,
   input?: unknown,
 ): Record<string, unknown> | undefined {
-  // Kiro answers a skill load with a plain string that begins `Skill
-  // directory: <path>`; a steering load's string has no such line. Only that
-  // yes/no leaves here, never the text, which is the skill's body.
-  if (toolName === 'disclose_context' && typeof output === 'string') {
+  // Kiro answers a skill load, a Power's included, with a plain string that
+  // begins `Skill directory: <path>`; a steering load's string has no such
+  // line. Only that yes/no leaves here, never the text, which is the skill's body.
+  if (
+    (toolName === 'disclose_context' || toolName === 'kiro_powers') &&
+    typeof output === 'string'
+  ) {
     return output.startsWith('Skill directory: ') ? { skillLoaded: true } : undefined;
   }
   if (output === null || output === undefined || typeof output !== 'object') return undefined;
