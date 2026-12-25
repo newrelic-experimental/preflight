@@ -192,6 +192,8 @@ describe('collector replaying Claude Code calls that fail', () => {
   it('records the pre of an Edit refused for approval and no post, because none is sent', () => {
     const lines = replayClaudeCodeScenario('denied-edit');
     const edits = lines.filter((l) => l.tool === 'Edit');
+    // The recorded PermissionRequest carries no tool_use_id, so the collector
+    // drops it. Once it is paired another way, expect a permission_request here.
     expect(edits.map((l) => l.mode)).toEqual(['pre']);
   });
 });
