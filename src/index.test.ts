@@ -7889,8 +7889,14 @@ describe('NrIngestManager tier wiring', () => {
 });
 
 describe('--local persisting the sessions it drains', () => {
-  /** Runs one --local process until it drains `buffer`, then stops it the way a user would. */
-  const drainWithLocal = async (buffer: string, env: NodeJS.ProcessEnv): Promise<void> => {
+  /**
+   * Runs one --local process through each phase, waiting after each until it
+   * drained the buffers the phase wrote, then stops it the way a user would.
+   */
+  const drainWithLocal = async (
+    env: NodeJS.ProcessEnv,
+    ...phases: Array<() => readonly string[]>
+  ): Promise<void> => {
     const { spawn } = await import('node:child_process');
     const child = spawn(
       process.execPath,
@@ -7901,8 +7907,11 @@ describe('--local persisting the sessions it drains', () => {
       },
     );
     try {
-      for (let i = 0; i < 80 && existsSync(buffer); i++)
-        await new Promise((r) => setTimeout(r, 250));
+      for (const phase of phases) {
+        const buffers = phase();
+        for (let i = 0; i < 80 && buffers.some((b) => existsSync(b)); i++)
+          await new Promise((r) => setTimeout(r, 250));
+      }
       const exited = new Promise((r) => child.once('exit', r));
       child.kill('SIGTERM');
       await exited;
@@ -7927,13 +7936,14 @@ describe('--local persisting the sessions it drains', () => {
       NR_AI_ALERTS_ENABLED: 'false',
       NR_AI_MODE: 'local',
     };
-    const drainInOwnProcess = async (line: Record<string, unknown>) => {
-      appendToHookBuffer(
-        buffer,
-        JSON.stringify({ ...call, toolUseId: 'toolu_split', ...line }) + '\n',
-      );
-      await drainWithLocal(buffer, env);
-    };
+    const drainInOwnProcess = (line: Record<string, unknown>) =>
+      drainWithLocal(env, () => {
+        appendToHookBuffer(
+          buffer,
+          JSON.stringify({ ...call, toolUseId: 'toolu_split', ...line }) + '\n',
+        );
+        return [buffer];
+      });
     try {
       await drainInOwnProcess({ mode: 'pre' });
       await drainInOwnProcess({ mode: 'post', success: true });
@@ -7948,62 +7958,102 @@ describe('--local persisting the sessions it drains', () => {
     }
   }, 40000);
 
-  it('saves the skill and tool cost of a session it drains', async () => {
-    const storage = mkdtempSync(join(tmpdir(), 'nr-local-attribution-'));
-    const home = mkdtempSync(join(tmpdir(), 'nr-local-attribution-home-'));
+  describe('the skill and tool cost of a session it drains', () => {
     const sessionId = 'attributed-session';
-    const buffer = resolve(storage, `buffer-${sessionId}.jsonl`);
-    const at = Date.now();
-    const call = {
-      tool: 'Skill',
-      toolInput: { skill: 'review-pr' },
-      sessionId,
-      toolUseId: 'toolu_skill',
-    };
-    for (const line of [
-      { mode: 'pre', timestamp: at, ...call },
-      { mode: 'post', timestamp: at + 100, ...call, success: true },
-      {
-        mode: 'token',
+    let storage: string;
+    let home: string;
+    let env: NodeJS.ProcessEnv;
+    beforeEach(() => {
+      storage = mkdtempSync(join(tmpdir(), 'nr-local-attribution-'));
+      home = mkdtempSync(join(tmpdir(), 'nr-local-attribution-home-'));
+      env = {
+        ...process.env,
+        HOME: home,
+        USERPROFILE: home,
+        NEW_RELIC_AI_MCP_STORAGE_PATH: storage,
+        NR_AI_DASHBOARD_PORT: '0',
+        NR_AI_ALERTS_ENABLED: 'false',
+        NR_AI_MODE: 'local',
+        NEW_RELIC_LICENSE_KEY: '',
+        NEW_RELIC_ACCOUNT_ID: '',
+      };
+      for (const key of Object.keys(env)) if (key.startsWith('CLAUDE')) delete env[key];
+    });
+    afterEach(() => {
+      rmSync(storage, { recursive: true, force: true });
+      rmSync(home, { recursive: true, force: true });
+    });
+    /** Writes one `review-pr` Skill call and the turn that prices it. */
+    const skillTurn = (at: number) => (): string[] => {
+      const buffer = resolve(storage, `buffer-${sessionId}.jsonl`);
+      const call = {
+        tool: 'Skill',
+        toolInput: { skill: 'review-pr' },
         sessionId,
-        timestamp: at + 1_000,
-        messageId: 'msg_skill',
-        inputTokens: 1_000,
-        outputTokens: 200,
-        model: 'claude-sonnet-4-5-20250929',
-      },
-    ])
-      appendToHookBuffer(buffer, JSON.stringify(line) + '\n');
-    const env: NodeJS.ProcessEnv = {
-      ...process.env,
-      HOME: home,
-      USERPROFILE: home,
-      NEW_RELIC_AI_MCP_STORAGE_PATH: storage,
-      NR_AI_DASHBOARD_PORT: '0',
-      NR_AI_ALERTS_ENABLED: 'false',
-      NR_AI_MODE: 'local',
-      NEW_RELIC_LICENSE_KEY: '',
-      NEW_RELIC_ACCOUNT_ID: '',
+        toolUseId: `toolu_skill_${at}`,
+      };
+      for (const line of [
+        { mode: 'pre', timestamp: at, ...call },
+        { mode: 'post', timestamp: at + 100, ...call, success: true },
+        {
+          mode: 'token',
+          sessionId,
+          timestamp: at + 1_000,
+          messageId: `msg_skill_${at}`,
+          inputTokens: 1_000,
+          outputTokens: 200,
+          model: 'claude-sonnet-4-5-20250929',
+        },
+      ])
+        appendToHookBuffer(buffer, JSON.stringify(line) + '\n');
+      return [buffer];
     };
-    for (const key of Object.keys(env)) if (key.startsWith('CLAUDE')) delete env[key];
-    try {
-      await drainWithLocal(buffer, env);
-
-      const saved = savedSession(storage, sessionId) as {
-        attribution?: { buckets: Record<string, Record<string, { costUsd: number }>> };
+    const savedAttribution = () =>
+      savedSession(storage, sessionId) as {
+        attribution?: {
+          buckets: Record<string, Record<string, { count: number; costUsd: number }>>;
+        };
         skillBreakdown?: Record<string, number>;
       };
+
+    it('saves it', async () => {
+      await drainWithLocal(env, skillTurn(Date.now()));
+
+      const saved = savedAttribution();
       expect(saved.attribution?.buckets).toMatchObject({
         skill: { 'review-pr': expect.objectContaining({ count: 1 }) },
         tool: { Skill: expect.objectContaining({ count: 1 }) },
       });
       expect(saved.attribution?.buckets.skill?.['review-pr']?.costUsd).toBeGreaterThan(0);
       expect(saved.skillBreakdown).toEqual({ 'review-pr': 1 });
-    } finally {
-      rmSync(storage, { recursive: true, force: true });
-      rmSync(home, { recursive: true, force: true });
-    }
-  }, 40000);
+    }, 40000);
+
+    it('keeps it after 50 other sessions push the session out of the attributor', async () => {
+      const at = Date.now() - 60_000;
+      const otherSessions = (): string[] =>
+        Array.from({ length: 50 }, (_, n) => {
+          const buffer = resolve(storage, `buffer-other-session-${n}.jsonl`);
+          const call = {
+            tool: 'Read',
+            sessionId: `other-session-${n}`,
+            toolUseId: `toolu_other_${n}`,
+            timestamp: at + 10_000 + n,
+          };
+          appendToHookBuffer(buffer, JSON.stringify({ mode: 'pre', ...call }) + '\n');
+          appendToHookBuffer(
+            buffer,
+            JSON.stringify({ mode: 'post', ...call, success: true }) + '\n',
+          );
+          return buffer;
+        });
+      await drainWithLocal(env, skillTurn(at), otherSessions, skillTurn(at + 20_000));
+
+      const saved = savedAttribution();
+      expect(saved.attribution?.buckets.skill?.['review-pr']?.count).toBe(2);
+      expect(saved.attribution?.buckets.tool?.Skill?.count).toBe(2);
+      expect(saved.skillBreakdown).toEqual({ 'review-pr': 2 });
+    }, 60000);
+  });
 
   it('feeds its trackers every session it drains, since it owns none', async () => {
     const { spawn } = await import('node:child_process');
