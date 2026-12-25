@@ -154,3 +154,116 @@ describe('Kiro CLI skill loads (recorded payloads)', () => {
     expect(buffer).not.toContain('Relative paths in this skill');
   });
 });
+
+describe('Kiro Power loads (recorded payloads)', () => {
+  it.each(['kiro-cli', 'kiro-ide'])(
+    "%s opens a run named <power>:<skill> for a Power's skill and none for its steering file",
+    (platform) => {
+      const fixture = loadPlatformFixture(platform, 'power-skill-and-steering-load');
+      const { records, opened } = replay(fixture.events);
+
+      expect(records.map((r) => [r.toolName, r.skillName])).toEqual([
+        ['Skill', 'pf-zebra:zebra-setup'],
+        ['kiro_powers', undefined],
+      ]);
+      expect(opened.map((s) => [s.name, s.source])).toEqual([['pf-zebra:zebra-setup', 'tool']]);
+    },
+  );
+
+  it('opens a run when the Power skill post arrives without its pre', () => {
+    const fixture = loadPlatformFixture('kiro-cli', 'power-skill-and-steering-load');
+    const { opened } = replay(fixture.events.filter((e) => e.hook === 'PostToolUse'));
+
+    expect(opened.map((s) => s.name)).toEqual(['pf-zebra:zebra-setup']);
+  });
+
+  it('opens no run when the Power skill read is rejected', () => {
+    const fixture = loadPlatformFixture('kiro-cli', 'power-skill-and-steering-load');
+    const denied = fixture.events.map((event) =>
+      event.hook === 'PostToolUse'
+        ? {
+            ...event,
+            payload: {
+              ...event.payload,
+              tool_response: 'The user rejected this tool call: this run does not allow this call.',
+            },
+          }
+        : event,
+    );
+    const { records, opened } = replay(denied);
+
+    expect(records.map((r) => r.toolName)).toEqual(['kiro_powers', 'kiro_powers']);
+    expect(opened).toEqual([]);
+  });
+
+  it('opens no run for a Power call that is not a skill read, whatever it names', () => {
+    const fixture = loadPlatformFixture('kiro-cli', 'power-skill-and-steering-load');
+    const notARead = fixture.events.map((event) =>
+      event.hook === 'PreToolUse' || event.hook === 'PostToolUse'
+        ? {
+            ...event,
+            payload: {
+              ...event.payload,
+              tool_input: { powerName: 'pf-zebra', action: 'activate', skillName: 'zebra-setup' },
+              ...(event.hook === 'PostToolUse' && {
+                tool_response: 'Skill directory: /home/user/.kiro/powers/installed/pf-zebra',
+              }),
+            },
+          }
+        : event,
+    );
+    const { records, opened } = replay(notARead);
+
+    expect(records.map((r) => r.toolName)).toEqual(['kiro_powers', 'kiro_powers']);
+    expect(opened).toEqual([]);
+  });
+
+  function withSkillInput(events: readonly FixtureEvent[], input: Record<string, unknown>) {
+    return events.map((event) =>
+      (event.hook === 'PreToolUse' || event.hook === 'PostToolUse') &&
+      (event.payload.tool_input as Record<string, unknown>).action === 'readSkill'
+        ? { ...event, payload: { ...event.payload, tool_input: { action: 'readSkill', ...input } } }
+        : event,
+    );
+  }
+
+  it.each([
+    ['an empty skill name', { powerName: 'pf-zebra', skillName: '' }],
+    ['an empty power name', { powerName: '', skillName: 'zebra-setup' }],
+    ['a numeric skill name', { powerName: 'pf-zebra', skillName: 7 }],
+    ['no power name', { skillName: 'zebra-setup' }],
+  ])('opens no run for a Power skill read with %s', (_label, input) => {
+    const fixture = loadPlatformFixture('kiro-cli', 'power-skill-and-steering-load');
+    const { opened } = replay(withSkillInput(fixture.events, input));
+
+    expect(opened).toEqual([]);
+  });
+
+  it('caps a long skill name at 64 characters', () => {
+    const fixture = loadPlatformFixture('kiro-cli', 'power-skill-and-steering-load');
+    const { opened } = replay(
+      withSkillInput(fixture.events, { powerName: 'pf-zebra', skillName: 's'.repeat(100) }),
+    );
+
+    expect(opened.map((s) => s.name)).toEqual([`pf-zebra:${'s'.repeat(64)}`]);
+  });
+
+  it('keeps the skill name whole when the power name is long', () => {
+    const fixture = loadPlatformFixture('kiro-cli', 'power-skill-and-steering-load');
+    const { opened } = replay(
+      withSkillInput(fixture.events, { powerName: 'p'.repeat(200), skillName: 'zebra-setup' }),
+    );
+
+    expect(opened.map((s) => s.name)).toEqual([`${'p'.repeat(63)}:zebra-setup`]);
+  });
+
+  it('keeps the skill and steering bodies out of the buffer', () => {
+    const fixture = loadPlatformFixture('kiro-cli', 'power-skill-and-steering-load');
+    for (const event of fixture.events) processHook(hookStdin(event));
+
+    const buffer = readFileSync(bufferPath, 'utf8');
+    expect(buffer).toContain('pf-zebra:zebra-setup');
+    expect(buffer).not.toContain('reply with exactly');
+    expect(buffer).not.toContain('Every zebra widget name');
+  });
+});
