@@ -1,6 +1,10 @@
 import { useState } from 'react';
 import type { JSX, ReactNode } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { useLocation } from 'wouter';
+// The raw query: wouter's own useSearch runs decodeURI first, so a name holding "%20" would
+// be decoded twice.
+import { useSearch } from 'wouter/use-browser-location';
 import {
   fetchSkillDetail,
   fetchSkills,
@@ -141,7 +145,11 @@ function SkillDetailPanels({
   if (error) return <div className="text-accent-red text-xs">Error loading {name}.</div>;
   if (!data) return <EmptyState variant="inline-loading" title="Loading..." />;
   if (!data.skill) {
-    return <div className="text-xs text-ink-muted">No runs of {name} in this window.</div>;
+    return (
+      <div className="text-xs text-ink-muted">
+        No runs of {name} in the last {days} days.
+      </div>
+    );
   }
   return (
     <div className="flex flex-col gap-3">
@@ -199,7 +207,17 @@ function SkillDetailPanels({
 
 export function Skills(): JSX.Element {
   const [windowDays, setWindowDays] = useState<SkillsWindow>('30');
-  const [selected, setSelected] = useState<string | null>(null);
+  // The open skill lives in ?skill= so a link can open it and a reload keeps it open.
+  const search = useSearch();
+  const [location, navigate] = useLocation();
+  const selected = new URLSearchParams(search).get('skill') || null;
+  const setSelected = (name: string | null): void => {
+    const params = new URLSearchParams(search);
+    if (name === null) params.delete('skill');
+    else params.set('skill', name);
+    const query = params.toString();
+    navigate(query ? `${location}?${query}` : location, { replace: true });
+  };
   const days = Number(windowDays);
   const { data, isLoading, isPlaceholderData, error, refetch } = useQuery({
     queryKey: qk.skills(days),
@@ -243,6 +261,11 @@ export function Skills(): JSX.Element {
           title={`No skill runs in the last ${data.windowDays} days.`}
           subtitle="A run appears here once its outcome is known and its session is next saved."
         />
+      )}
+      {data && data.totalRuns === 0 && selected && (
+        <div className="mt-3">
+          <SkillDetailPanels name={selected} days={days} />
+        </div>
       )}
 
       {data && data.totalRuns > 0 && (

@@ -19,7 +19,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  */
 export function buildFixtureSession(
   now: number,
-): SessionSummary & Pick<FullSessionSummary, 'skillRuns'> {
+): SessionSummary & Pick<FullSessionSummary, 'skillRuns' | 'attribution'> {
   const startTime = now - 2 * DAY_MS;
   const durationMs = 20 * 60 * 1000;
   return {
@@ -36,6 +36,14 @@ export function buildFixtureSession(
     estimatedCostUsd: 0.42,
     tokensInput: 12_000,
     tokensOutput: 3_000,
+    // The skill's share of spend, so History's usage panel lists it in its Skills table.
+    attribution: {
+      buckets: {
+        skill: { [FIXTURE_SKILL_NAME]: { costUsd: 0.12, tokens: 5_000, count: 4, durationMs: 0 } },
+      },
+      highContextCostUsd: 0,
+      apiDurationMs: null,
+    },
     skillRuns: [
       {
         runId: 'e2e-fixture-run-0001',
