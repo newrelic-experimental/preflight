@@ -56,7 +56,10 @@ function main(): void {
     homeDir: homedir(),
     projectDir: values['project-dir'],
     toolHome: values['tool-home'],
-    excludeEnvNames: values['exclude-env']?.split(',').filter(Boolean),
+    excludeEnvNames: values['exclude-env']
+      ?.split(',')
+      .map((name) => name.trim())
+      .filter(Boolean),
   });
   const fixture = parsePlatformFixture({
     meta: {

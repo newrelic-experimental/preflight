@@ -63,7 +63,9 @@ const toolLines = (lines: BufferLine[], mode: 'pre' | 'post'): BufferLine[] =>
 
 /**
  * Replays a Claude Code recording under the env names its hook saw. Jest's
- * global setup has already removed the runner's own `CLAUDE*` names.
+ * global setup has already removed the runner's own `CLAUDE*` names. A
+ * recording keeps names, not values, so `CLAUDE_CODE_SESSION_ID` is set to
+ * the session the payloads name, as it is for a hook Claude Code runs.
  */
 function replayClaudeCode(fixture: PlatformFixture): BufferLine[] {
   const sessionId = String(fixture.events[0]!.payload.session_id);
@@ -211,6 +213,7 @@ describe('collector replaying a Claude Code subagent', () => {
       run_in_background: false,
     });
     expect(agent.agentId).toBeUndefined();
+    expect(agent.agentType).toBeUndefined();
   });
 
   it('records the result length of the Agent call and the id of the subagent it spawned', () => {

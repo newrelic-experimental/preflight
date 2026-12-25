@@ -74,13 +74,17 @@ const SESSION_ID_KEYS = ['session_id', 'sessionId', 'agent_id', 'parent_agent_id
 export const CALL_ID_KEYS = ['tool_use_id', 'tool_call_id', 'toolCallId'] as const;
 const PROMPT_ID_KEYS = ['prompt_id'] as const;
 /**
- * Only env names a platform detector could key on survive; the capturing shell's own variables do not.
- * Qwen Code sets `CLAUDE_PROJECT_DIR` and `GEMINI_PROJECT_DIR` for its hooks, so those are kept, but
- * not the rest of `CLAUDE*`: a capture run from inside Claude Code would otherwise list its names.
+ * For every platform but Claude Code, only env names a platform detector could key on survive; the
+ * capturing shell's own variables do not. Qwen Code sets `CLAUDE_PROJECT_DIR` and `GEMINI_PROJECT_DIR`
+ * for its hooks, so those are kept, but not the rest of `CLAUDE*`: a capture run from inside Claude
+ * Code would otherwise list its names.
  */
 const HOOK_ENV_NAME_PATTERN =
   /^(?:KIRO|COPILOT|DEVIN|WINDSURF|QWEN|GEMINI_|CLAUDE_PROJECT_DIR$|MCP_CLIENT|NEW_RELIC_AI)/;
-/** A Claude Code capture runs with a clean env, so every `CLAUDE` name its hook saw is Claude Code's. */
+/**
+ * A Claude Code capture runs with a clean env, so every `CLAUDE` name its hook saw is Claude Code's,
+ * and all of them are kept as a record of what it sets, not only the ones a detector reads.
+ */
 const CLAUDE_CODE_ENV_NAME_PATTERN = new RegExp(`${HOOK_ENV_NAME_PATTERN.source}|^CLAUDE`);
 
 /** The env names a capture of `platform` keeps. */
