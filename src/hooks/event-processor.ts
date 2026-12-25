@@ -47,7 +47,11 @@ import type {
 import { DedupRingRegistry } from './dedup-ring.js';
 import { clampToken, MODEL_RE, reportKey } from './self-report.js';
 import { isMintedToolUseId } from './minted-tool-use-ids.js';
-import { isKiroSkillLoader, parseToolSpecificFields, skillCallName } from './tool-parsers.js';
+import {
+  KIRO_CONTEXT_LOADER_TOOL,
+  parseToolSpecificFields,
+  skillCallName,
+} from './tool-parsers.js';
 
 const logger = createLogger('event-processor');
 
@@ -931,9 +935,10 @@ export class HookEventProcessor {
       // engines that send no call id pair by order. The post carries the same input as the
       // response it is paired with, so its name is the one that stays right
       // when the posts arrive in the other order.
-      const input = isKiroSkillLoader(preEvent.tool)
-        ? (event.toolInput ?? preEvent.toolInput)
-        : (preEvent.toolInput ?? event.toolInput);
+      const input =
+        preEvent.tool === KIRO_CONTEXT_LOADER_TOOL
+          ? (event.toolInput ?? preEvent.toolInput)
+          : (preEvent.toolInput ?? event.toolInput);
       const toolFields = parseToolSpecificFields(preEvent.tool, input, event.toolOutput);
       const wallClockMs = Math.max(0, event.timestamp - preEvent.timestamp);
       const hasNativeDuration =

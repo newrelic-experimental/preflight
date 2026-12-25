@@ -193,6 +193,28 @@ describe('Kiro CLI Power loads (recorded payloads)', () => {
     expect(opened).toEqual([]);
   });
 
+  it('opens no run for a Power call that is not a skill read, whatever it names', () => {
+    const fixture = loadPlatformFixture('kiro-cli', 'power-skill-and-steering-load');
+    const notARead = fixture.events.map((event) =>
+      event.hook === 'PreToolUse' || event.hook === 'PostToolUse'
+        ? {
+            ...event,
+            payload: {
+              ...event.payload,
+              tool_input: { powerName: 'pf-zebra', action: 'activate', skillName: 'zebra-setup' },
+              ...(event.hook === 'PostToolUse' && {
+                tool_response: 'Skill directory: /home/user/.kiro/powers/installed/pf-zebra',
+              }),
+            },
+          }
+        : event,
+    );
+    const { records, opened } = replay(notARead);
+
+    expect(records.map((r) => r.toolName)).toEqual(['kiro_powers', 'kiro_powers']);
+    expect(opened).toEqual([]);
+  });
+
   it('keeps the skill and steering bodies out of the buffer', () => {
     const fixture = loadPlatformFixture('kiro-cli', 'power-skill-and-steering-load');
     for (const event of fixture.events) processHook(hookStdin(event));

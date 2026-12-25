@@ -317,7 +317,12 @@ export function parseToolSpecificFields(
  * steering file, among its other actions. Either is recorded as a `Skill` call only once a skill load is
  * confirmed (see `skillCallName`).
  */
-const KIRO_SKILL_LOADER_TOOLS: ReadonlySet<string> = new Set(['disclose_context', 'kiro_powers']);
+export const KIRO_CONTEXT_LOADER_TOOL = 'disclose_context';
+
+const KIRO_SKILL_LOADER_TOOLS: ReadonlySet<string> = new Set([
+  KIRO_CONTEXT_LOADER_TOOL,
+  'kiro_powers',
+]);
 
 export function isKiroSkillLoader(tool: string): boolean {
   return KIRO_SKILL_LOADER_TOOLS.has(tool);
