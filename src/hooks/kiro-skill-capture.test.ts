@@ -154,3 +154,52 @@ describe('Kiro CLI skill loads (recorded payloads)', () => {
     expect(buffer).not.toContain('Relative paths in this skill');
   });
 });
+
+describe('Kiro CLI Power loads (recorded payloads)', () => {
+  it("opens a run named <power>:<skill> for a Power's skill and none for its steering file", () => {
+    const fixture = loadPlatformFixture('kiro-cli', 'power-skill-and-steering-load');
+    const { records, opened } = replay(fixture.events);
+
+    expect(records.map((r) => [r.toolName, r.skillName])).toEqual([
+      ['Skill', 'pf-zebra:zebra-setup'],
+      ['kiro_powers', undefined],
+    ]);
+    expect(opened.map((s) => [s.name, s.source])).toEqual([['pf-zebra:zebra-setup', 'tool']]);
+  });
+
+  it('opens a run when the Power skill post arrives without its pre', () => {
+    const fixture = loadPlatformFixture('kiro-cli', 'power-skill-and-steering-load');
+    const { opened } = replay(fixture.events.filter((e) => e.hook === 'PostToolUse'));
+
+    expect(opened.map((s) => s.name)).toEqual(['pf-zebra:zebra-setup']);
+  });
+
+  it('opens no run when the Power skill read is rejected', () => {
+    const fixture = loadPlatformFixture('kiro-cli', 'power-skill-and-steering-load');
+    const denied = fixture.events.map((event) =>
+      event.hook === 'PostToolUse'
+        ? {
+            ...event,
+            payload: {
+              ...event.payload,
+              tool_response: 'The user rejected this tool call: this run does not allow this call.',
+            },
+          }
+        : event,
+    );
+    const { records, opened } = replay(denied);
+
+    expect(records.map((r) => r.toolName)).toEqual(['kiro_powers', 'kiro_powers']);
+    expect(opened).toEqual([]);
+  });
+
+  it('keeps the skill and steering bodies out of the buffer', () => {
+    const fixture = loadPlatformFixture('kiro-cli', 'power-skill-and-steering-load');
+    for (const event of fixture.events) processHook(hookStdin(event));
+
+    const buffer = readFileSync(bufferPath, 'utf8');
+    expect(buffer).toContain('pf-zebra:zebra-setup');
+    expect(buffer).not.toContain('reply with exactly');
+    expect(buffer).not.toContain('Every zebra widget name');
+  });
+});

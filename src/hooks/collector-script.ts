@@ -880,6 +880,20 @@ function extractInputMeta(toolName: string, input: unknown): Record<string, unkn
     case 'disclose_context':
       if (typeof obj.name === 'string') meta.skill = obj.name.slice(0, 128);
       break;
+    // Kiro CLI 3.14.0 reads a Power's skill through `kiro_powers` with
+    // `{"powerName", "action": "readSkill", "skillName"}`, and its steering
+    // files with `action: "readSteering"` (hook payloads captured live,
+    // test/fixtures/platforms/kiro-cli/power-skill-and-steering-load.json).
+    // The skill is kept as `<power>:<skill>`, the form a plugin skill takes.
+    case 'kiro_powers':
+      if (
+        obj.action === 'readSkill' &&
+        typeof obj.powerName === 'string' &&
+        typeof obj.skillName === 'string'
+      ) {
+        meta.skill = `${obj.powerName}:${obj.skillName}`.slice(0, 128);
+      }
+      break;
   }
 
   return Object.keys(meta).length > 0 ? meta : undefined;
@@ -1036,10 +1050,13 @@ function extractOutputMeta(
   output: unknown,
   input?: unknown,
 ): Record<string, unknown> | undefined {
-  // Kiro answers a skill load with a plain string that begins `Skill
-  // directory: <path>`; a steering load's string has no such line. Only that
-  // yes/no leaves here, never the text, which is the skill's body.
-  if (toolName === 'disclose_context' && typeof output === 'string') {
+  // Kiro answers a skill load, a Power's included, with a plain string that
+  // begins `Skill directory: <path>`; a steering load's string has no such
+  // line. Only that yes/no leaves here, never the text, which is the skill's body.
+  if (
+    (toolName === 'disclose_context' || toolName === 'kiro_powers') &&
+    typeof output === 'string'
+  ) {
     return output.startsWith('Skill directory: ') ? { skillLoaded: true } : undefined;
   }
   if (output === null || output === undefined || typeof output !== 'object') return undefined;
