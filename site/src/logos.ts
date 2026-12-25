@@ -93,6 +93,14 @@ export const LOGOS = {
     license: 'Google/Gemini CLI brand kit terms (geminicli.com/brand-kit)',
     treatment: 'as-is',
   },
+  'qwen-code': {
+    file: 'qwen-code.svg',
+    source:
+      'https://github.com/QwenLM/qwen-code/blob/main/packages/desktop/bootstrap/qwen-code-logo.svg',
+    license:
+      'Qwen Code brand asset in the Apache-2.0 QwenLM/qwen-code repo (Apache-2.0 grants no trademark rights)',
+    treatment: 'as-is',
+  },
   cursor: {
     file: 'cursor.svg',
     source: 'https://cursor.com/marketing-static/favicon.svg',
