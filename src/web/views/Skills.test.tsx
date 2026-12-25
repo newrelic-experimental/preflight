@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -78,6 +78,7 @@ function detailFor(name: string, days: number): SkillDetail {
 function renderSkills(
   aggregate: (days: number) => SkillsAggregate = () => AGGREGATE,
   hold?: (days: number) => Promise<void> | undefined,
+  detail: (name: string, days: number) => SkillDetail = detailFor,
 ) {
   const requests: string[] = [];
   const qc = new QueryClient({ defaultOptions: { queries: { retry: 0 } } });
@@ -88,7 +89,7 @@ function renderSkills(
     const days = Number(params.get('days'));
     const skill = params.get('skill');
     await hold?.(days);
-    const body = skill !== null ? detailFor(skill, days) : aggregate(days);
+    const body = skill !== null ? detail(skill, days) : aggregate(days);
     return new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
   }) as typeof globalThis.fetch;
   render(
@@ -100,6 +101,8 @@ function renderSkills(
 }
 
 describe('Skills', () => {
+  beforeEach(() => window.history.replaceState(null, '', '/skills'));
+
   it('explains when runs appear when the window has none', async () => {
     renderSkills((days) => ({ windowDays: days, sessionCount: 3, totalRuns: 0, skills: [] }));
     expect(await screen.findByText('No skill runs in the last 30 days.')).toBeInTheDocument();
@@ -171,6 +174,67 @@ describe('Skills', () => {
     );
     await userEvent.click(screen.getByRole('button', { name: 'deploy' }));
     expect(screen.queryByRole('table', { name: 'Versions' })).toBeNull();
+  });
+
+  it('opens the skill named in ?skill=, decoding the name', async () => {
+    const name = 'team/review & fix';
+    window.history.replaceState(null, '', `/skills?skill=${encodeURIComponent(name)}`);
+    renderSkills(() => ({ ...AGGREGATE, skills: [makeRow({ skillName: name })] }));
+    const versions = await screen.findByRole('table', { name: 'Versions' });
+    expect(within(versions).getByTitle(`${name}-30d`)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('writes the open skill to ?skill= and removes it on close', async () => {
+    const name = 'team/review & fix';
+    renderSkills(() => ({ ...AGGREGATE, skills: [makeRow({ skillName: name })] }));
+    await userEvent.click(await screen.findByRole('button', { name }));
+    expect(new URLSearchParams(window.location.search).get('skill')).toBe(name);
+    await userEvent.click(screen.getByRole('button', { name }));
+    expect(window.location.pathname).toBe('/skills');
+    expect(window.location.search).toBe('');
+    expect(screen.queryByRole('table', { name: 'Versions' })).toBeNull();
+  });
+
+  it('opens and closes a skill without adding history entries', async () => {
+    const before = window.history.length;
+    renderSkills();
+    await userEvent.click(await screen.findByRole('button', { name: 'deploy' }));
+    await screen.findByRole('table', { name: 'Versions' });
+    await userEvent.click(screen.getByRole('button', { name: 'deploy' }));
+    expect(window.location.search).toBe('');
+    expect(window.history.length).toBe(before);
+  });
+
+  it('says a linked skill has no runs when the window has none of it', async () => {
+    window.history.replaceState(null, '', '/skills?skill=gone');
+    renderSkills(undefined, undefined, (_name, days) => ({
+      windowDays: days,
+      skill: null,
+      versions: [],
+      runs: [],
+    }));
+    expect(await screen.findByText('No runs of gone in the last 30 days.')).toBeInTheDocument();
+  });
+
+  it('opens a linked skill whose name holds an escape sequence as written', async () => {
+    const name = 'x%20y';
+    window.history.replaceState(null, '', `/skills?skill=${encodeURIComponent(name)}`);
+    const requests = renderSkills(() => ({ ...AGGREGATE, skills: [makeRow({ skillName: name })] }));
+    await screen.findByRole('table', { name: 'Versions' });
+    expect(screen.getByRole('button', { name })).toHaveAttribute('aria-pressed', 'true');
+    expect(requests).toContain('/api/skills?days=30&skill=x%2520y');
+  });
+
+  it('says a linked skill has no runs when the window has no runs at all', async () => {
+    window.history.replaceState(null, '', '/skills?skill=gone');
+    renderSkills(
+      (days) => ({ windowDays: days, sessionCount: 1, totalRuns: 0, skills: [] }),
+      undefined,
+      (_name, days) => ({ windowDays: days, skill: null, versions: [], runs: [] }),
+    );
+    expect(await screen.findByText('No runs of gone in the last 30 days.')).toBeInTheDocument();
+    expect(screen.getByText('No skill runs in the last 30 days.')).toBeInTheDocument();
   });
 
   it('offers a retry when the list fails to load', async () => {

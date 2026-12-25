@@ -250,7 +250,18 @@ export function UsageContributionPanel({
               rowKey={(row) => row.key}
               defaultSort={{ column: 4, direction: 'desc' }}
               columns={[
-                { header: 'Skill', align: 'left', cell: (row) => row.key },
+                {
+                  header: 'Skill',
+                  align: 'left',
+                  cell: (row) => (
+                    <Link
+                      href={`/skills?skill=${encodeURIComponent(row.key)}`}
+                      className="text-accent-cyan hover:underline transition-colors duration-150"
+                    >
+                      {row.key}
+                    </Link>
+                  ),
+                },
                 {
                   header: 'Calls',
                   align: 'right',

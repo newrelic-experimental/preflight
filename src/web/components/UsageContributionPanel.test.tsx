@@ -318,6 +318,23 @@ describe('UsageContributionPanel', () => {
     expect(link).toHaveAttribute('href', '/sessions?sessionIds=loop-session-1');
   });
 
+  it('links a Skills row to that skill on the Skills page, encoding the name', () => {
+    render(
+      <UsageContributionPanel
+        data={{
+          ...SAMPLE_USAGE_INSIGHTS,
+          skills: [{ key: 'team/review & fix', costUsd: 5, tokens: 10000, count: 6, sharePct: 12 }],
+        }}
+        isError={false}
+        title="What's contributing to your spend"
+        subtitle="Last 30 days"
+        toolRows={[]}
+      />,
+    );
+    const link = screen.getByRole('link', { name: 'team/review & fix' });
+    expect(link).toHaveAttribute('href', '/skills?skill=team%2Freview%20%26%20fix');
+  });
+
   it('links the Loops Session cell to the 8-char session id when it has no name', () => {
     render(
       <UsageContributionPanel
