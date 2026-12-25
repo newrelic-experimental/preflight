@@ -467,9 +467,11 @@ export class HookEventProcessor {
    * VS Code agent hooks send one `UserPromptSubmit` holding the subagent's
    * prompt under the parent's session id, right after the subagent starts.
    * Per session, the VS Code subagent calls whose nested prompt has not come
-   * yet, oldest first. Each drops exactly one prompt, so a call that never
-   * reports back (a cancelled chat, say) cannot drop the user's next one. The
-   * call's own post or denial, a `Stop`, or the subagent TTL clears it.
+   * yet, oldest first. Each drops exactly one prompt, so once its nested
+   * prompt has come, a call that never reports back (a cancelled chat, say)
+   * cannot drop the user's next one. A call cancelled before then drops the
+   * user's next prompt instead. The call's own post or denial, a `Stop`, or
+   * the subagent TTL clears it.
    */
   private readonly vsCodeSubagentPrompts = new Map<
     string,
