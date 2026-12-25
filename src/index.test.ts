@@ -2208,6 +2208,7 @@ describe('stdio integration', () => {
       let turns: Array<{ toolNames: string[]; inputTokens: number }>;
       let completedTasks: unknown[];
       let skills: string[];
+      let savedToolBuckets: Record<string, { count: number }> | undefined;
 
       beforeAll(async () => {
         const storage = makeStorage();
@@ -2246,7 +2247,21 @@ describe('stdio integration', () => {
           .by_task as unknown[];
         await client.close();
         await waitFor(() => !existsSync(heartbeat));
+        savedToolBuckets = (
+          savedField(storage, own, 'attribution') as {
+            buckets: { tool?: Record<string, { count: number }> };
+          } | null
+        )?.buckets.tool;
       }, 30000);
+
+      it('saves the turns it replayed at adoption once', () => {
+        expect(savedToolBuckets).toMatchObject({
+          Read: { count: 1 },
+          Bash: { count: 1 },
+          Grep: { count: 1 },
+          Glob: { count: 1 },
+        });
+      });
 
       it('prices each burst with its own token report', () => {
         expect(turns.map((t) => [t.toolNames, t.inputTokens])).toEqual([
