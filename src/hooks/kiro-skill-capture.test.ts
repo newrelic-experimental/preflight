@@ -239,6 +239,15 @@ describe('Kiro Power loads (recorded payloads)', () => {
     expect(opened).toEqual([]);
   });
 
+  it('caps a long skill name at 64 characters', () => {
+    const fixture = loadPlatformFixture('kiro-cli', 'power-skill-and-steering-load');
+    const { opened } = replay(
+      withSkillInput(fixture.events, { powerName: 'pf-zebra', skillName: 's'.repeat(100) }),
+    );
+
+    expect(opened.map((s) => s.name)).toEqual([`pf-zebra:${'s'.repeat(64)}`]);
+  });
+
   it('keeps the skill name whole when the power name is long', () => {
     const fixture = loadPlatformFixture('kiro-cli', 'power-skill-and-steering-load');
     const { opened } = replay(
