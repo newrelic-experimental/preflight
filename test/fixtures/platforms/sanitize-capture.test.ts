@@ -220,6 +220,37 @@ describe('sanitizeCaptures', () => {
     expect(hookEnvNames).toEqual(['CLAUDE_PROJECT_DIR', 'GEMINI_PROJECT_DIR', 'QWEN_CODE_CLI']);
   });
 
+  it('replaces the project directory as Claude Code spells it, with every non-alphanumeric a dash', () => {
+    const { events } = sanitizeCaptures(
+      [
+        makeCapture({
+          hook_event_name: 'Stop',
+          cwd: '/private/tmp/cc.ab12/project',
+          transcript_path: '/opt/claude/projects/-private-tmp-cc-ab12-project/a.jsonl',
+        }),
+      ],
+      { platform: 'claude-code', homeDir: HOME },
+    );
+    expect(events[0]!.payload.transcript_path).toBe('/opt/claude/projects/-work-project/a.jsonl');
+  });
+
+  it('keeps every CLAUDE name a Claude Code hook saw, except the ones the capture excludes', () => {
+    const { hookEnvNames } = sanitizeCaptures(
+      [
+        makeCapture({ hook_event_name: 'Stop' }, [
+          'CLAUDECODE',
+          'CLAUDE_CODE_ENTRYPOINT',
+          'CLAUDE_CODE_ENABLE_TELEMETRY',
+          'CLAUDE_PROJECT_DIR',
+          'QWEN_CODE_CLI',
+          'PATH',
+        ]),
+      ],
+      { platform: 'claude-code', homeDir: HOME, excludeEnvNames: ['CLAUDE_CODE_ENABLE_TELEMETRY'] },
+    );
+    expect(hookEnvNames).toEqual(['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_PROJECT_DIR']);
+  });
+
   it('keeps the DEVIN env names a hook process saw and drops the rest', () => {
     const { hookEnvNames } = sanitizeCaptures(
       [makeCapture({ hook_event_name: 'Stop' }, ['DEVIN_PROJECT_DIR', 'PATH'])],
