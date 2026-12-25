@@ -200,6 +200,22 @@ const PERSONAS: readonly Persona[] = [
     usesProxy: false,
     activeUntil: 1,
   },
+  {
+    developer: 'wei_zhang',
+    platform: 'qwen-code',
+    project: 'infra-tooling',
+    model: 'qwen3-coder-plus',
+    sessionsPerDay: 1,
+    tasksPerSession: 2,
+    costPerTaskUsd: 0.9,
+    cacheHitRate: 0.78,
+    efficiencyBase: 0.7,
+    prsPerSession: 0.5,
+    mcpShare: 0,
+    mcpServers: [],
+    usesProxy: false,
+    activeUntil: 1,
+  },
 ];
 
 const CORE_TOOLS: ReadonlyArray<readonly [string, number]> = [
