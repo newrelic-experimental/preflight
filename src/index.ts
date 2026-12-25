@@ -1458,7 +1458,13 @@ async function main(): Promise<void> {
     // --local ids are synthetic, so this is a no-op for them — the provisional
     // window is named later via adoptRealSessionId once its real id resolves.
     if (options.stdio) applyAuthoritativeSessionName(sessionTraceId);
-    const turnCostAttributor = new TurnCostAttributor({ rateMultiplier });
+    const turnCostAttributor = new TurnCostAttributor({
+      rateMultiplier,
+      // --local saves each drained session from the attributor, which keeps only the latest few.
+      ...(!options.stdio && {
+        onSessionEvicted: (id, metrics) => localSessionAggregator.carryAttribution(id, metrics),
+      }),
+    });
     const skillRunEmitterOptions = {
       stdio: options.stdio === true,
       getOwnSessionId: () => sessionTraceId,

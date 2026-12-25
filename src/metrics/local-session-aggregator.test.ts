@@ -1683,9 +1683,11 @@ describe('saved taskCount', () => {
 
 describe('saved share', () => {
   /** One process's drain of a skill call and the turn that prices it. */
-  function drainSkillTurn(timestamp: number) {
-    const agg = new LocalSessionAggregator();
-    const attributor = new TurnCostAttributor();
+  function drainSkillTurn(
+    timestamp: number,
+    agg = new LocalSessionAggregator(),
+    attributor = new TurnCostAttributor(),
+  ) {
     const call = {
       id: `skill-${timestamp}`,
       sessionId: REAL_ID,
@@ -1735,6 +1737,32 @@ describe('saved share', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('keeps what it attributed to a session the attributor evicted and the session resumed', () => {
+    const agg = new LocalSessionAggregator();
+    const attributor = new TurnCostAttributor({
+      onSessionEvicted: (id, metrics) => agg.carryAttribution(id, metrics),
+    });
+    drainSkillTurn(1000, agg, attributor);
+    for (let n = 0; n < 50; n++) {
+      attributor.recordToolCall({
+        id: `other-${n}`,
+        sessionId: `other-session-${n}`,
+        toolName: 'Read',
+        toolUseId: `toolu_other_${n}`,
+        timestamp: 2000 + n,
+        durationMs: 10,
+        success: true,
+      });
+    }
+    expect(attributor.getMetrics(REAL_ID).costBySkill).toEqual({});
+
+    const { summary } = drainSkillTurn(5000, agg, attributor);
+    const attribution = summary.attribution as FullSessionSummary['attribution'];
+    expect(attribution?.buckets.skill?.['review-pr']).toMatchObject({ count: 2, durationMs: 200 });
+    expect(attribution?.buckets.tool?.Skill?.count).toBe(2);
+    expect(summary.skillBreakdown).toEqual({ 'review-pr': 2 });
   });
 
   it('writes no attribution when nothing was attributed to the session', () => {

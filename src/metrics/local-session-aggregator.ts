@@ -29,13 +29,20 @@ import type { TokenUsage } from '../core/index.js';
 import { SESSION_ID_RE } from '../hooks/self-report.js';
 import { isSyntheticSessionId } from '../hooks/synthetic-session-id.js';
 import { commitUrlFromRemote, repoNameFromRemote } from '../lib/git-remote.js';
-import { amendRecord, type ReplayTimelineEntry, type ToolCallRecord } from '../storage/types.js';
+import {
+  amendRecord,
+  type ReplayTimelineEntry,
+  type SessionAttribution,
+  type ToolCallRecord,
+} from '../storage/types.js';
 import {
   toPersistedSkillRun,
   unionSkillRuns,
   type PersistedSkillRun,
 } from '../storage/skill-runs.js';
 import {
+  addAttribution,
+  addRecord,
   buildAttribution,
   costFieldsOfLedger,
   hasRecordedUsage,
@@ -156,6 +163,11 @@ export interface LocalSessionRollup {
   skillRuns: readonly PersistedSkillRun[];
   /** Holds something no confirmed save has written yet. */
   unsaved: boolean;
+  /** What the attributor held for this session when its session cap dropped it. */
+  evictedAttribution: {
+    readonly attribution: SessionAttribution;
+    readonly skillCounts: Record<string, number>;
+  } | null;
   models: Set<string>;
   successCount: number;
   estimates: EstimateGate;
@@ -283,6 +295,7 @@ export class LocalSessionAggregator {
         selfReportCount: 0,
         skillRuns: [],
         unsaved: true,
+        evictedAttribution: null,
         models: new Set(),
         successCount: 0,
         estimates: 'unread',
@@ -326,6 +339,21 @@ export class LocalSessionAggregator {
     if (!rollup) return;
     rollup.skillRuns = unionSkillRuns(rollup.skillRuns, [toPersistedSkillRun(run, outcome)]) ?? [];
     rollup.unsaved = true;
+  }
+
+  /** Keeps the cost an attributor dropped for a session, so its saves still count it. */
+  carryAttribution(sessionId: string, metrics: CostAttributionMetrics): void {
+    const rollup = this.sessions.get(sessionId);
+    if (!rollup) return;
+    const attribution = buildAttribution(metrics, null);
+    const skillCounts = skillInvocationCounts(metrics);
+    const carried = rollup.evictedAttribution;
+    rollup.evictedAttribution = carried
+      ? {
+          attribution: addAttribution(carried.attribution, attribution),
+          skillCounts: addRecord(carried.skillCounts, skillCounts),
+        }
+      : { attribution, skillCounts };
   }
 
   skillRunsOf(sessionId: string): readonly PersistedSkillRun[] {
@@ -687,9 +715,11 @@ export class LocalSessionAggregator {
         continue;
       const models = [...rollup.models];
       const turnAttribution = context.turnAttributionOf?.(rollup.sessionId);
-      const built = turnAttribution && buildAttribution(turnAttribution, rollup.ledger.fold());
-      // Omitted when empty: a present attribution counts the session's whole cost
-      // in the dashboard's attribution rate, so an empty one would read as 0% attributed.
+      const current = turnAttribution && buildAttribution(turnAttribution, rollup.ledger.fold());
+      const carried = turnAttribution && rollup.evictedAttribution;
+      const built = current && carried ? addAttribution(carried.attribution, current) : current;
+      // Omitted when empty: a session with an attribution counts as attributed in the
+      // dashboard's attribution rates, so an empty one would read as 0% attributed.
       const attribution =
         built && (Object.keys(built.buckets).length > 0 || built.highContextCostUsd > 0)
           ? built
@@ -769,7 +799,10 @@ export class LocalSessionAggregator {
         ...(cost.usageLedger && { usageLedger: cost.usageLedger }),
         ...(rollup.skillRuns.length > 0 && { skillRuns: rollup.skillRuns }),
         ...(attribution && { attribution }),
-        skillBreakdown: skillInvocationCounts(turnAttribution),
+        skillBreakdown: addRecord(
+          carried ? carried.skillCounts : {},
+          skillInvocationCounts(turnAttribution),
+        ),
         efficiencyScore: null,
         antiPatterns: [],
         taskCount: taskCountOf(rollup.tasks),

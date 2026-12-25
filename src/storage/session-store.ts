@@ -1061,7 +1061,7 @@ function unionLedgers(a: SessionUsageLedger, b: SessionUsageLedger): UsageLedger
 }
 
 /** Per-key `a + b` over the union of keys. */
-function addRecord(
+export function addRecord(
   a: Readonly<Record<string, number>>,
   b: Readonly<Record<string, number>>,
 ): Record<string, number> {
@@ -1743,7 +1743,7 @@ function addLedgers(a: ByteEstimateLedger, b: ByteEstimateLedger): ByteEstimateL
   };
 }
 
-function addAttribution(a: SessionAttribution, b: SessionAttribution): SessionAttribution {
+export function addAttribution(a: SessionAttribution, b: SessionAttribution): SessionAttribution {
   const buckets: Partial<Record<AttributionFacet, Record<string, AttributionBucket>>> = {};
   for (const facet of new Set([...Object.keys(a.buckets), ...Object.keys(b.buckets)])) {
     const key = facet as AttributionFacet;
