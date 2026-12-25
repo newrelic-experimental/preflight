@@ -2044,8 +2044,20 @@ function extractInputMeta(toolName, input) {
       }
       break;
     }
+    // Each replacement names its own `filePath`. A call that edits one file
+    // records it; one that spans several records none, since a call holds one
+    // file path.
     case "multi_replace_string_in_file":
-      if (Array.isArray(obj.replacements)) meta.replacementsCount = obj.replacements.length;
+      if (Array.isArray(obj.replacements)) {
+        meta.replacementsCount = obj.replacements.length;
+        const files = new Set(
+          obj.replacements.map(
+            (r) => r !== null && typeof r === "object" ? r.filePath : void 0
+          )
+        );
+        const [only] = files;
+        if (files.size === 1 && typeof only === "string" && only !== "") meta.file_path = only;
+      }
       break;
     case "run_in_terminal":
       if (typeof obj.command === "string") Object.assign(meta, bashCommandInput(obj.command));
@@ -2266,6 +2278,10 @@ function kiroShellExitCode(toolName, details) {
   const code = result.exit_code;
   return typeof code === "number" && Number.isInteger(code) ? code : void 0;
 }
+var VSCODE_SKIPPED_TOOL_RESULT = "The user chose to skip the tool call, they want to proceed without running it";
+function isVsCodeSkippedCall(data) {
+  return data.tool_response === VSCODE_SKIPPED_TOOL_RESULT && typeof data.tool_use_id === "string" && data.tool_use_id !== "";
+}
 function copilotShellExitCode(toolName, response) {
   if (toolName !== "Bash" && toolName !== "bash") return void 0;
   if (response === null || typeof response !== "object" || Array.isArray(response))
@@ -2447,6 +2463,13 @@ function processHook(raw, cliEvent) {
     if (recordContent && data.tool_input !== void 0) {
       event.inputContent = recordedContent(data.tool_input, maxContentLen);
     }
+  } else if (eventName === "posttooluse" && isVsCodeSkippedCall(data)) {
+    event = {
+      mode: "permission_denied",
+      tool: toolName,
+      timestamp,
+      deniedReason: VSCODE_SKIPPED_TOOL_RESULT
+    };
   } else if (eventName === "posttooluse") {
     const toolResponse = data.tool_response ?? data.tool_result;
     const responseObj = toolResponse !== null && typeof toolResponse === "object" && !Array.isArray(toolResponse) ? toolResponse : void 0;

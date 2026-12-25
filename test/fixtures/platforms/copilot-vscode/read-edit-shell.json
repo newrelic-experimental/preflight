@@ -1,0 +1,155 @@
+{
+  "meta": {
+    "platform": "copilot-vscode",
+    "surface": "ide",
+    "toolVersion": "1.146.0",
+    "capturedOn": "2026-12-25",
+    "scenario": "read-edit-shell",
+    "description": "Read a file, replace a line in it, then run ls -la in the terminal",
+    "hookLabelSource": "payload"
+  },
+  "hookEnvNames": ["COPILOT_OTEL_FILE_EXPORTER_PATH"],
+  "events": [
+    {
+      "hook": "SessionStart",
+      "payload": {
+        "timestamp": "2027-01-15T08:00:00.000Z",
+        "hook_event_name": "SessionStart",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/scratch/ud/User/workspaceStorage/f93c6ea4db53d2965cb3677ffedf1719/GitHub.copilot-chat/transcripts/00000000-0000-4000-8000-000000000001.jsonl",
+        "source": "new",
+        "model": "auto",
+        "cwd": "/work/project"
+      }
+    },
+    {
+      "hook": "UserPromptSubmit",
+      "payload": {
+        "timestamp": "2027-01-15T08:00:00.100Z",
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/scratch/ud/User/workspaceStorage/f93c6ea4db53d2965cb3677ffedf1719/GitHub.copilot-chat/transcripts/00000000-0000-4000-8000-000000000001.jsonl",
+        "prompt": "Read notes.txt, then replace the line alpha with ALPHA in it, then run ls -la in the terminal.",
+        "cwd": "/work/project"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "timestamp": "2027-01-15T08:00:00.200Z",
+        "hook_event_name": "PreToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/scratch/ud/User/workspaceStorage/f93c6ea4db53d2965cb3677ffedf1719/GitHub.copilot-chat/transcripts/00000000-0000-4000-8000-000000000001.jsonl",
+        "tool_name": "read_file",
+        "tool_input": {
+          "filePath": "/work/project/notes.txt",
+          "startLine": 1,
+          "endLine": 100
+        },
+        "tool_use_id": "call_fixture-call-0001",
+        "cwd": "/work/project"
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "timestamp": "2027-01-15T08:00:00.300Z",
+        "hook_event_name": "PostToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/scratch/ud/User/workspaceStorage/f93c6ea4db53d2965cb3677ffedf1719/GitHub.copilot-chat/transcripts/00000000-0000-4000-8000-000000000001.jsonl",
+        "tool_name": "read_file",
+        "tool_input": {
+          "filePath": "/work/project/notes.txt",
+          "startLine": 1,
+          "endLine": 100
+        },
+        "tool_response": "",
+        "tool_use_id": "call_fixture-call-0001",
+        "cwd": "/work/project"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "timestamp": "2027-01-15T08:00:00.400Z",
+        "hook_event_name": "PreToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/scratch/ud/User/workspaceStorage/f93c6ea4db53d2965cb3677ffedf1719/GitHub.copilot-chat/transcripts/00000000-0000-4000-8000-000000000001.jsonl",
+        "tool_name": "replace_string_in_file",
+        "tool_input": {
+          "filePath": "/work/project/notes.txt",
+          "oldString": "alpha\nBETA\ngamma",
+          "newString": "ALPHA\nBETA\ngamma"
+        },
+        "tool_use_id": "call_fixture-call-0002",
+        "cwd": "/work/project"
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "timestamp": "2027-01-15T08:00:00.500Z",
+        "hook_event_name": "PostToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/scratch/ud/User/workspaceStorage/f93c6ea4db53d2965cb3677ffedf1719/GitHub.copilot-chat/transcripts/00000000-0000-4000-8000-000000000001.jsonl",
+        "tool_name": "replace_string_in_file",
+        "tool_input": {
+          "filePath": "/work/project/notes.txt",
+          "oldString": "alpha\nBETA\ngamma",
+          "newString": "ALPHA\nBETA\ngamma"
+        },
+        "tool_response": "",
+        "tool_use_id": "call_fixture-call-0002",
+        "cwd": "/work/project"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "timestamp": "2027-01-15T08:00:00.600Z",
+        "hook_event_name": "PreToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/scratch/ud/User/workspaceStorage/f93c6ea4db53d2965cb3677ffedf1719/GitHub.copilot-chat/transcripts/00000000-0000-4000-8000-000000000001.jsonl",
+        "tool_name": "run_in_terminal",
+        "tool_input": {
+          "command": "ls -la",
+          "explanation": "List all files and details in the workspace.",
+          "goal": "Run the requested ls -la command",
+          "mode": "sync"
+        },
+        "tool_use_id": "call_fixture-call-0003",
+        "cwd": "/work/project"
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "timestamp": "2027-01-15T08:00:00.700Z",
+        "hook_event_name": "PostToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/scratch/ud/User/workspaceStorage/f93c6ea4db53d2965cb3677ffedf1719/GitHub.copilot-chat/transcripts/00000000-0000-4000-8000-000000000001.jsonl",
+        "tool_name": "run_in_terminal",
+        "tool_input": {
+          "command": "ls -la",
+          "explanation": "List all files and details in the workspace.",
+          "goal": "Run the requested ls -la command",
+          "mode": "sync"
+        },
+        "tool_response": "total 16\ndrwxr-xr-x@  7 user  wheel  224 Jan 15 08:00 .\ndrwxr-xr-x@  8 user  wheel  256 Jan 15 08:00 ..\ndrwxr-xr-x@ 12 user  wheel  384 Jan 15 08:00 .git\ndrwxr-xr-x@  4 user  wheel  128 Jan 15 08:00 .github\ndrwxr-xr-x@  3 user  wheel   96 Jan 15 08:00 .vscode\n-rw-r--r--@  1 user  wheel   93 Jan 15 08:00 math.js\n-rw-r--r--@  1 user  wheel   17 Jan 15 08:00 notes.txt\n➜  ws git:(main) ✗ ",
+        "tool_use_id": "call_fixture-call-0003",
+        "cwd": "/work/project"
+      }
+    },
+    {
+      "hook": "Stop",
+      "payload": {
+        "timestamp": "2027-01-15T08:00:00.800Z",
+        "hook_event_name": "Stop",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/scratch/ud/User/workspaceStorage/f93c6ea4db53d2965cb3677ffedf1719/GitHub.copilot-chat/transcripts/00000000-0000-4000-8000-000000000001.jsonl",
+        "stop_hook_active": false,
+        "cwd": "/work/project"
+      }
+    }
+  ]
+}

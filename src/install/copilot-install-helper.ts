@@ -467,9 +467,10 @@ export interface HookCollisionFixResult {
 }
 
 /**
- * VS Code Copilot Chat reads hook files from both ~/.claude/settings.json
- * (Claude-format, read by default via chat.hookFilesLocations) and the
- * Copilot hooks file at the same time, with no dedup — verified live, every
+ * VS Code Copilot Chat can read hook files from both ~/.claude/settings.json
+ * (Claude-format, listed in chat.hookFilesLocations and read when
+ * chat.useClaudeHooks is on, which 1.146.0 defaults to off) and the Copilot
+ * hooks file at the same time, with no dedup — verified live, every
  * tool call double-executes ("Executing 2 hook(s)") whenever both are
  * present, silently doubling toolCallCount and estimated cost. This patches
  * VS Code's settings.json to disable the Claude-format location so only the

@@ -809,6 +809,120 @@ describe('collector replaying a repository-level Copilot call a deny rule refuse
   });
 });
 
+const replayVsCode = (scenario: string): BufferLine[] =>
+  replay(loadPlatformFixture('copilot-vscode', scenario), 'copilot');
+
+describe.each(
+  listPlatformFixtures()
+    .filter(([platform]) => platform === 'copilot-vscode')
+    .map(([, scenario]) => [scenario]),
+)('collector replaying copilot-vscode/%s', (scenario) => {
+  const fixture = loadPlatformFixture('copilot-vscode', scenario);
+
+  it('records every tool call under the name and id VS Code sent', () => {
+    const lines = replay(fixture, 'copilot');
+    const sentPre = eventsFor(fixture, 'PreToolUse').map((e) => [
+      e.payload.tool_name,
+      e.payload.tool_use_id,
+    ]);
+    expect(toolLines(lines, 'pre').map((l) => [l.tool, l.toolUseId])).toEqual(sentPre);
+    expect(new Set(lines.map((l) => l.platform))).toEqual(new Set(['copilot']));
+    expect(new Set(lines.map((l) => l.sessionId))).toEqual(
+      new Set(fixture.events.map((e) => e.payload.session_id)),
+    );
+  });
+
+  it('keeps the prompt text out of the buffer', () => {
+    const prompt = eventsFor(fixture, 'UserPromptSubmit')[0]!.payload.prompt;
+    replay(fixture, 'copilot');
+    expect(readFileSync(bufferPath, 'utf8')).not.toContain(JSON.stringify(prompt).slice(1, -1));
+  });
+});
+
+describe('collector replaying VS Code file and terminal tools', () => {
+  const pre = (scenario: string, tool: string): Record<string, unknown> =>
+    toolLines(replayVsCode(scenario), 'pre').find((l) => l.tool === tool)!.toolInput as Record<
+      string,
+      unknown
+    >;
+
+  it('records the file a read_file opened, without its line range', () => {
+    expect(pre('read-edit-shell', 'read_file')).toEqual({ file_path: '/work/project/notes.txt' });
+  });
+
+  it('records the file and the sizes of a replace_string_in_file from its camelCase keys', () => {
+    expect(pre('read-edit-shell', 'replace_string_in_file')).toEqual({
+      file_path: '/work/project/notes.txt',
+      oldStringLength: 'alpha\nBETA\ngamma'.length,
+      oldLineCount: 3,
+      newStringLength: 'ALPHA\nBETA\ngamma'.length,
+      newLineCount: 3,
+      isDelete: false,
+    });
+  });
+
+  it('records the command of a run_in_terminal and its explanation as the description', () => {
+    expect(pre('read-edit-shell', 'run_in_terminal')).toEqual({
+      command: 'ls -la',
+      bashDestructive: false,
+      bashNetwork: false,
+      description: 'List all files and details in the workspace.',
+    });
+  });
+
+  it('records the file and the size of a create_file', () => {
+    expect(pre('write-multi-replace', 'create_file')).toEqual({
+      file_path: '/work/project/todo.md',
+      contentLength: '# Todo\n'.length,
+      lineCount: 1,
+    });
+  });
+
+  it('records the file a multi_replace_string_in_file edited when every replacement names it', () => {
+    expect(pre('write-multi-replace', 'multi_replace_string_in_file')).toEqual({
+      file_path: '/work/project/math.js',
+      replacementsCount: 1,
+    });
+  });
+
+  it('records every finished call as a success, since VS Code sends an empty result', () => {
+    const posts = toolLines(replayVsCode('write-multi-replace'), 'post');
+    expect(posts).toHaveLength(6);
+    expect(posts.every((l) => l.success === true)).toBe(true);
+  });
+});
+
+describe('collector replaying VS Code calls that fail', () => {
+  it('records a terminal command that failed as a success with no exit code, because VS Code states none', () => {
+    const lines = replayVsCode('failed-shell-missing-read');
+    const shell = toolLines(lines, 'post').find((l) => l.tool === 'run_in_terminal')!;
+    expect(shell.success).toBe(true);
+    expect(shell.toolOutput).toBeUndefined();
+  });
+
+  it('records the pre of a read of a missing file and no post, because VS Code sends none', () => {
+    const lines = replayVsCode('failed-shell-missing-read');
+    expect(toolLines(lines, 'pre').filter((l) => l.tool === 'read_file')).toHaveLength(1);
+    expect(toolLines(lines, 'post').filter((l) => l.tool === 'read_file')).toHaveLength(0);
+  });
+});
+
+describe('collector replaying a VS Code call the user skipped', () => {
+  it('records the skip as a denial of the call, not as a post', () => {
+    const fixture = loadPlatformFixture('copilot-vscode', 'denied-shell');
+    const skipped = eventsFor(fixture, 'PostToolUse')[0]!;
+    const lines = replay(fixture, 'copilot');
+    expect(toolLines(lines, 'post')).toHaveLength(0);
+    expect(lines.filter((l) => l.mode === 'permission_denied')).toEqual([
+      expect.objectContaining({
+        tool: 'run_in_terminal',
+        toolUseId: skipped.payload.tool_use_id,
+        deniedReason: skipped.payload.tool_response,
+      }),
+    ]);
+  });
+});
+
 describe('collector reading a camelCase payload', () => {
   it('leaves a payload with no tool field alone unless the engine is Copilot', () => {
     process.env.NEW_RELIC_AI_PLATFORM = 'kiro';

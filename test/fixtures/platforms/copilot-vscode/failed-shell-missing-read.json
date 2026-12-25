@@ -1,0 +1,102 @@
+{
+  "meta": {
+    "platform": "copilot-vscode",
+    "surface": "ide",
+    "toolVersion": "1.146.0",
+    "capturedOn": "2026-12-25",
+    "scenario": "failed-shell-missing-read",
+    "description": "Run ls on a missing path in the terminal, then read a missing file",
+    "hookLabelSource": "payload"
+  },
+  "hookEnvNames": ["COPILOT_OTEL_FILE_EXPORTER_PATH"],
+  "events": [
+    {
+      "hook": "SessionStart",
+      "payload": {
+        "timestamp": "2027-01-15T08:00:00.000Z",
+        "hook_event_name": "SessionStart",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/scratch/ud/User/workspaceStorage/f93c6ea4db53d2965cb3677ffedf1719/GitHub.copilot-chat/transcripts/00000000-0000-4000-8000-000000000001.jsonl",
+        "source": "new",
+        "model": "auto",
+        "cwd": "/work/project"
+      }
+    },
+    {
+      "hook": "UserPromptSubmit",
+      "payload": {
+        "timestamp": "2027-01-15T08:00:00.100Z",
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/scratch/ud/User/workspaceStorage/f93c6ea4db53d2965cb3677ffedf1719/GitHub.copilot-chat/transcripts/00000000-0000-4000-8000-000000000001.jsonl",
+        "prompt": "Run ls does-not-exist in the terminal, then read the file missing.txt. Do not create it.",
+        "cwd": "/work/project"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "timestamp": "2027-01-15T08:00:00.200Z",
+        "hook_event_name": "PreToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/scratch/ud/User/workspaceStorage/f93c6ea4db53d2965cb3677ffedf1719/GitHub.copilot-chat/transcripts/00000000-0000-4000-8000-000000000001.jsonl",
+        "tool_name": "read_file",
+        "tool_input": {
+          "filePath": "/work/project/missing.txt",
+          "startLine": 1,
+          "endLine": 1000
+        },
+        "tool_use_id": "call_fixture-call-0001",
+        "cwd": "/work/project"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "timestamp": "2027-01-15T08:00:00.300Z",
+        "hook_event_name": "PreToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/scratch/ud/User/workspaceStorage/f93c6ea4db53d2965cb3677ffedf1719/GitHub.copilot-chat/transcripts/00000000-0000-4000-8000-000000000001.jsonl",
+        "tool_name": "run_in_terminal",
+        "tool_input": {
+          "command": "ls does-not-exist",
+          "explanation": "Run the requested ls command and capture its expected failure.",
+          "goal": "Verify missing path behavior",
+          "mode": "sync"
+        },
+        "tool_use_id": "call_fixture-call-0002",
+        "cwd": "/work/project"
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "timestamp": "2027-01-15T08:00:00.400Z",
+        "hook_event_name": "PostToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/scratch/ud/User/workspaceStorage/f93c6ea4db53d2965cb3677ffedf1719/GitHub.copilot-chat/transcripts/00000000-0000-4000-8000-000000000001.jsonl",
+        "tool_name": "run_in_terminal",
+        "tool_input": {
+          "command": "ls does-not-exist",
+          "explanation": "Run the requested ls command and capture its expected failure.",
+          "goal": "Verify missing path behavior",
+          "mode": "sync"
+        },
+        "tool_response": "ls: does-not-exist: No such file or directory\n➜  ws git:(main) ✗ ",
+        "tool_use_id": "call_fixture-call-0002",
+        "cwd": "/work/project"
+      }
+    },
+    {
+      "hook": "Stop",
+      "payload": {
+        "timestamp": "2027-01-15T08:00:00.500Z",
+        "hook_event_name": "Stop",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/scratch/ud/User/workspaceStorage/f93c6ea4db53d2965cb3677ffedf1719/GitHub.copilot-chat/transcripts/00000000-0000-4000-8000-000000000001.jsonl",
+        "stop_hook_active": false,
+        "cwd": "/work/project"
+      }
+    }
+  ]
+}
