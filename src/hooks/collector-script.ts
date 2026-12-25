@@ -536,6 +536,9 @@ interface HookInput {
   // parsed here.
   agent_id?: string;
   agent_type?: string;
+  // Qwen Code: `<session>#<agent>#<n>`, the agent part empty for the main
+  // agent; see QWEN_MEMORY_AGENT_PROMPT_RE.
+  prompt_id?: string;
   // PostToolUse/PostToolUseFailure (code.claude.com/docs/en/hooks.md): tool
   // execution time in milliseconds, excluding permission-prompt wait time and
   // PreToolUse hook execution — the number this collector's own pre/post
@@ -689,8 +692,10 @@ function extractInputMeta(toolName: string, input: unknown): Record<string, unkn
       break;
     case 'Write':
     case 'create_file':
-    case 'create': {
-      // VS Code Copilot — same `content` field shape. Copilot CLI sends `file_text`.
+    case 'create':
+    case 'write_file': {
+      // VS Code Copilot and Qwen Code (`write_file`) — same `content` field
+      // shape. Copilot CLI sends `file_text`.
       fileKeyFallback(meta, obj);
       const content = typeof obj.content === 'string' ? obj.content : obj.file_text;
       if (typeof content === 'string') {
@@ -805,6 +810,7 @@ function extractInputMeta(toolName: string, input: unknown): Record<string, unkn
     case 'execute_bash':
     case 'shell':
     case 'exec': // Devin (recorded in test/fixtures/platforms/devin-cli and devin-desktop)
+    case 'run_shell_command': // Qwen Code (recorded in test/fixtures/platforms/qwen-code)
       if (typeof obj.command === 'string') Object.assign(meta, bashCommandInput(obj.command));
       if (typeof obj.description === 'string') meta.description = redact(obj.description);
       if (typeof obj.timeout === 'number') meta.timeout = obj.timeout;
@@ -812,6 +818,7 @@ function extractInputMeta(toolName: string, input: unknown): Record<string, unkn
         meta.run_in_background = obj.run_in_background;
       break;
     case 'Grep':
+    case 'grep_search': // Qwen Code
       if (typeof obj.pattern === 'string') meta.pattern = obj.pattern;
       if (typeof obj.path === 'string') meta.path = obj.path;
       if (typeof obj.output_mode === 'string') meta.output_mode = obj.output_mode;
@@ -823,6 +830,7 @@ function extractInputMeta(toolName: string, input: unknown): Record<string, unkn
       break;
     case 'Agent':
     case 'task': // Copilot CLI repository-level hooks
+    case 'agent': // Qwen Code
       if (typeof obj.description === 'string') meta.description = obj.description;
       if (typeof obj.subagent_type === 'string') meta.subagent_type = obj.subagent_type;
       if (typeof obj.prompt === 'string') meta.promptLength = obj.prompt.length;
@@ -1004,6 +1012,21 @@ function devinShellExitCode(toolName: string, response: unknown): number | undef
   return match === null ? undefined : Number(match[1]);
 }
 
+// Qwen Code states a shell command's exit code as an `Exit Code: N` line
+// followed by `Signal:`, after the command's output, in `llmContent` on
+// success and in `error` on failure (recorded in
+// test/fixtures/platforms/qwen-code). The shell tool in Qwen Code 0.31.1's npm
+// package can append a commit-attribution note after those lines, so the last
+// such line is read rather than the end of the text.
+const QWEN_SHELL_EXIT_RE = /\nExit Code: (\d{1,3})\nSignal: /g;
+
+/** The exit code a Qwen Code `run_shell_command` result or error text states, or undefined. */
+function qwenShellExitCode(toolName: string, text: unknown): number | undefined {
+  if (toolName !== 'run_shell_command' || typeof text !== 'string') return undefined;
+  const last = [...text.matchAll(QWEN_SHELL_EXIT_RE)].pop();
+  return last === undefined ? undefined : Number(last[1]);
+}
+
 /**
  * Extract only the metadata fields from tool_response that the tool-specific
  * parsers need.
@@ -1131,6 +1154,15 @@ function normalizeCopilotCliPayload(data: HookInput, isCopilotEngine: boolean): 
   };
 }
 
+// Qwen Code's background memory agents run under the user's session, and their
+// calls are not the user's work. Only `prompt_id` (`<session>#<name>-<8 hex>#<n>`)
+// marks them. The names are the `runForkedAgent` calls in Qwen Code 0.31.1's npm
+// package; see docs/ADAPTERS.md, Qwen Code. Not gated on the engine env: an
+// unstamped Qwen hook would then record them, and no other engine sends a
+// `prompt_id` of this shape.
+const QWEN_MEMORY_AGENT_PROMPT_RE =
+  /#managed-(?:auto-memory-(?:dreamer|extractor|remember)|memory-metadata-migrator|user-memory-dreamer)-[0-9a-f]{8}#\d+$/;
+
 // Cursor fires no pre for these, so their post has no minted id to take.
 const POST_ONLY_EVENTS: ReadonlySet<string> = new Set(['beforereadfile', 'afterfileedit']);
 
@@ -1151,6 +1183,9 @@ function processHook(raw: string, cliEvent?: string): void {
     data,
     ENGINE_ENV_KEYS.some((key) => canonicalPlatformName(process.env[key]) === 'copilot'),
   );
+  if (typeof data.prompt_id === 'string' && QWEN_MEMORY_AGENT_PROMPT_RE.test(data.prompt_id)) {
+    return;
+  }
 
   // Cursor (https://cursor.com/docs/agent/hooks) sends session_id only on
   // sessionStart and sessionEnd, equal to conversation_id, its closest analog
@@ -1314,9 +1349,14 @@ function processHook(raw: string, cliEvent?: string): void {
     // states the exit code only in its text. Claude Code records a non-zero
     // exit as a failure (`PostToolUseFailure`, `Exit code N`), except exit 1
     // from grep, diff, test and the like, so the same rule applies here.
-    // Devin does the same, in the last line of the output.
+    // Devin does the same, in the last line of the output. Qwen Code sends
+    // `PostToolUseFailure` for a failed exit itself, and a post for exit 1
+    // from grep, diff and test (checked by hand on 0.31.1), so the rule only
+    // confirms its verdict.
     const textExitCode =
-      copilotShellExitCode(toolName, toolResponse) ?? devinShellExitCode(toolName, toolResponse);
+      copilotShellExitCode(toolName, toolResponse) ??
+      devinShellExitCode(toolName, toolResponse) ??
+      qwenShellExitCode(toolName, responseObj?.llmContent);
     // Kiro sends `success: false` for every non-zero exit, grep's exit 1
     // included, so a shell call with an exit code is judged by the same rule.
     const kiroExitCode = kiroShellExitCode(toolName, details);
@@ -1378,6 +1418,8 @@ function processHook(raw: string, cliEvent?: string): void {
       error: redact(data.error ?? 'unknown error'),
       isInterrupt: data.is_interrupt ?? false,
     };
+    const failedExitCode = qwenShellExitCode(toolName, data.error);
+    if (failedExitCode !== undefined) event.toolOutput = { exitCode: failedExitCode };
 
     if (
       typeof data.duration_ms === 'number' &&
