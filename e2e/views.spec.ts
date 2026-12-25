@@ -4,6 +4,7 @@ import {
   FIXTURE_MODEL,
   FIXTURE_SESSION_ID,
   FIXTURE_SESSION_NAME,
+  FIXTURE_SKILL_NAME,
 } from './fixtures/session-fixture.js';
 import { EMPTY_URL, SEEDED_URL } from './servers.js';
 
@@ -30,6 +31,7 @@ const VIEWS: readonly ViewCase[] = [
   { nav: 'Today', path: '/', heading: 'Today', query: /^\/api\/sessions\/today\/aggregate$/ },
   { nav: 'Sessions', path: '/sessions', heading: 'Sessions', query: /^\/api\/sessions$/ },
   { nav: 'History', path: '/history', heading: 'History', query: /^\/api\/weekly$/ },
+  { nav: 'Skills', path: '/skills', heading: 'Skills', query: /^\/api\/skills$/ },
   { nav: 'Git', path: '/git', heading: 'Git Efficiency', query: /^\/api\/git-efficiency$/ },
   { nav: 'Audit', path: '/audit', heading: 'Audit', query: /^\/api\/audit$/ },
   { nav: 'Settings', path: '/settings', heading: 'Settings', query: /^\/api\/settings$/ },
@@ -327,6 +329,15 @@ test.describe('store with one session', () => {
     await expect(page.getByRole('cell', { name: FIXTURE_MODEL })).toBeVisible();
     await expect(page.getByText('No model data yet')).toHaveCount(0);
     await log.settle([SESSIONS_LIST]);
+    expect(log.errors).toEqual([]);
+  });
+
+  test('Skills lists its run and drills into it', async ({ page, log }) => {
+    await page.goto('/skills');
+    await page.getByRole('button', { name: FIXTURE_SKILL_NAME }).click();
+    await expect(page.getByRole('table', { name: 'Versions' })).toContainText('e2e0fixture0');
+    await expect(page.getByRole('table', { name: 'Runs' })).toContainText('(reported)');
+    await log.settle([/^\/api\/skills$/]);
     expect(log.errors).toEqual([]);
   });
 });

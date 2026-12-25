@@ -12,6 +12,7 @@ import {
   Bell,
   ExternalLink,
   FileCode2,
+  Sparkles,
 } from 'lucide-react';
 
 import { useQuery } from '@tanstack/react-query';
@@ -30,6 +31,7 @@ const NAV_OBSERVE = [
 
 const NAV_ANALYZE = [
   { path: '/history', label: 'History', Icon: TrendingUp },
+  { path: '/skills', label: 'Skills', Icon: Sparkles },
   { path: '/git', label: 'Git', Icon: GitBranch },
   { path: '/audit', label: 'Audit', Icon: ShieldCheck },
 ] as const;
