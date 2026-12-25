@@ -145,7 +145,11 @@ function SkillDetailPanels({
   if (error) return <div className="text-accent-red text-xs">Error loading {name}.</div>;
   if (!data) return <EmptyState variant="inline-loading" title="Loading..." />;
   if (!data.skill) {
-    return <div className="text-xs text-ink-muted">No runs of {name} in this window.</div>;
+    return (
+      <div className="text-xs text-ink-muted">
+        No runs of {name} in the last {days} days.
+      </div>
+    );
   }
   return (
     <div className="flex flex-col gap-3">

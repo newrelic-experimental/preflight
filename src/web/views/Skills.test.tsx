@@ -204,7 +204,7 @@ describe('Skills', () => {
       versions: [],
       runs: [],
     }));
-    expect(await screen.findByText('No runs of gone in this window.')).toBeInTheDocument();
+    expect(await screen.findByText('No runs of gone in the last 30 days.')).toBeInTheDocument();
   });
 
   it('opens a linked skill whose name holds an escape sequence as written', async () => {
@@ -223,7 +223,7 @@ describe('Skills', () => {
       undefined,
       (_name, days) => ({ windowDays: days, skill: null, versions: [], runs: [] }),
     );
-    expect(await screen.findByText('No runs of gone in this window.')).toBeInTheDocument();
+    expect(await screen.findByText('No runs of gone in the last 30 days.')).toBeInTheDocument();
     expect(screen.getByText('No skill runs in the last 30 days.')).toBeInTheDocument();
   });
 
