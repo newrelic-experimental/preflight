@@ -1025,6 +1025,7 @@ describe('collector-script', () => {
 
       const toolInput = readBufferEvents()[0]!.toolInput as Record<string, unknown>;
       expect(toolInput.replacementsCount).toBe(2);
+      expect(toolInput.file_path).toBeUndefined();
     });
 
     it('extracts Bash-style command metadata for run_in_terminal', () => {

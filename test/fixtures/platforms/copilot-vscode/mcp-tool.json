@@ -1,0 +1,110 @@
+{
+  "meta": {
+    "platform": "copilot-vscode",
+    "surface": "ide",
+    "toolVersion": "1.146.0",
+    "capturedOn": "2026-12-25",
+    "scenario": "mcp-tool",
+    "description": "Call a local stdio echo MCP server's echo tool",
+    "hookLabelSource": "payload"
+  },
+  "hookEnvNames": ["COPILOT_OTEL_FILE_EXPORTER_PATH"],
+  "events": [
+    {
+      "hook": "SessionStart",
+      "payload": {
+        "timestamp": "2027-01-15T08:00:00.000Z",
+        "hook_event_name": "SessionStart",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/scratch/ud/User/workspaceStorage/f93c6ea4db53d2965cb3677ffedf1719/GitHub.copilot-chat/transcripts/00000000-0000-4000-8000-000000000001.jsonl",
+        "source": "new",
+        "model": "auto",
+        "cwd": "/work/project"
+      }
+    },
+    {
+      "hook": "UserPromptSubmit",
+      "payload": {
+        "timestamp": "2027-01-15T08:00:00.100Z",
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/scratch/ud/User/workspaceStorage/f93c6ea4db53d2965cb3677ffedf1719/GitHub.copilot-chat/transcripts/00000000-0000-4000-8000-000000000001.jsonl",
+        "prompt": "Call the echo tool from the echo MCP server with the text hello.",
+        "cwd": "/work/project"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "timestamp": "2027-01-15T08:00:00.200Z",
+        "hook_event_name": "PreToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/scratch/ud/User/workspaceStorage/f93c6ea4db53d2965cb3677ffedf1719/GitHub.copilot-chat/transcripts/00000000-0000-4000-8000-000000000001.jsonl",
+        "tool_name": "tool_search",
+        "tool_input": {
+          "query": "Call MCP server echo tool, providing a text argument"
+        },
+        "tool_use_id": "call_fixture-call-0001",
+        "cwd": "/work/project"
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "timestamp": "2027-01-15T08:00:00.300Z",
+        "hook_event_name": "PostToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/scratch/ud/User/workspaceStorage/f93c6ea4db53d2965cb3677ffedf1719/GitHub.copilot-chat/transcripts/00000000-0000-4000-8000-000000000001.jsonl",
+        "tool_name": "tool_search",
+        "tool_input": {
+          "query": "Call MCP server echo tool, providing a text argument"
+        },
+        "tool_response": "[\"mcp_echo_echo\",\"vscode_get_confirmation\",\"vscode_get_confirmation_with_options\",\"inline_chat_exit\",\"vscode_get_terminal_confirmation\"]",
+        "tool_use_id": "call_fixture-call-0001",
+        "cwd": "/work/project"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "timestamp": "2027-01-15T08:00:00.400Z",
+        "hook_event_name": "PreToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/scratch/ud/User/workspaceStorage/f93c6ea4db53d2965cb3677ffedf1719/GitHub.copilot-chat/transcripts/00000000-0000-4000-8000-000000000001.jsonl",
+        "tool_name": "mcp_echo_echo",
+        "tool_input": {
+          "text": "hello"
+        },
+        "tool_use_id": "call_fixture-call-0002",
+        "cwd": "/work/project"
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "timestamp": "2027-01-15T08:00:00.500Z",
+        "hook_event_name": "PostToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/scratch/ud/User/workspaceStorage/f93c6ea4db53d2965cb3677ffedf1719/GitHub.copilot-chat/transcripts/00000000-0000-4000-8000-000000000001.jsonl",
+        "tool_name": "mcp_echo_echo",
+        "tool_input": {
+          "text": "hello"
+        },
+        "tool_response": "hello",
+        "tool_use_id": "call_fixture-call-0002",
+        "cwd": "/work/project"
+      }
+    },
+    {
+      "hook": "Stop",
+      "payload": {
+        "timestamp": "2027-01-15T08:00:00.600Z",
+        "hook_event_name": "Stop",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/scratch/ud/User/workspaceStorage/f93c6ea4db53d2965cb3677ffedf1719/GitHub.copilot-chat/transcripts/00000000-0000-4000-8000-000000000001.jsonl",
+        "stop_hook_active": false,
+        "cwd": "/work/project"
+      }
+    }
+  ]
+}

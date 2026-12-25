@@ -65,6 +65,15 @@ const EXPECTED_RECORDED_NAME: Record<string, Record<string, string>> = {
     glob: 'Glob',
     task: 'Agent',
   },
+  // VS Code agent hooks send VS Code's own names.
+  'copilot-vscode': {
+    read_file: 'Read',
+    create_file: 'Write',
+    replace_string_in_file: 'Edit',
+    multi_replace_string_in_file: 'Edit',
+    run_in_terminal: 'Bash',
+    runSubagent: 'Agent',
+  },
   // Devin CLI and Devin Desktop send the same lowercase names.
   'devin-cli': { read: 'Read', edit: 'Edit', exec: 'Bash', run_subagent: 'Agent' },
   'devin-desktop': { read: 'Read', edit: 'Edit', exec: 'Bash', run_subagent: 'Agent' },
@@ -101,6 +110,11 @@ const UNMAPPED_ON_PURPOSE: Record<string, Record<string, string>> = {
   },
   'copilot-cli': {
     'echo-echo': 'MCP tool named <server>-<tool>',
+  },
+  'copilot-vscode': {
+    mcp_echo_echo: 'MCP tool named mcp_<server>_<tool>',
+    tool_search: 'VS Code meta tool that loads a deferred tool, not a file or shell operation',
+    get_errors: "reads the editor's diagnostics for files, not a file read",
   },
   'devin-cli': {
     mcp__echo__echo: 'MCP tool named mcp__<server>__<tool>',

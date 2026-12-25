@@ -721,8 +721,22 @@ function extractInputMeta(toolName: string, input: unknown): Record<string, unkn
       }
       break;
     }
+    // Each replacement names its own `filePath`. A call that edits one file
+    // records it; one that spans several records none, since a call holds one
+    // file path.
     case 'multi_replace_string_in_file':
-      if (Array.isArray(obj.replacements)) meta.replacementsCount = obj.replacements.length;
+      if (Array.isArray(obj.replacements)) {
+        meta.replacementsCount = obj.replacements.length;
+        const files = new Set(
+          obj.replacements.map((r: unknown) =>
+            r !== null && typeof r === 'object'
+              ? (r as { filePath?: unknown }).filePath
+              : undefined,
+          ),
+        );
+        const [only] = files;
+        if (files.size === 1 && typeof only === 'string' && only !== '') meta.file_path = only;
+      }
       break;
     case 'run_in_terminal':
       if (typeof obj.command === 'string') Object.assign(meta, bashCommandInput(obj.command));
@@ -1001,6 +1015,23 @@ function kiroShellExitCode(toolName: string, details: unknown): number | undefin
   if (result === null || typeof result !== 'object' || Array.isArray(result)) return undefined;
   const code = (result as Record<string, unknown>).exit_code;
   return typeof code === 'number' && Number.isInteger(code) ? code : undefined;
+}
+
+/**
+ * The whole result VS Code agent hooks send in place of a tool's output when
+ * the user clicks Skip at the approval prompt (VS Code 1.146.0, recorded in
+ * `test/fixtures/platforms/copilot-vscode/denied-shell.json`).
+ */
+const VSCODE_SKIPPED_TOOL_RESULT =
+  'The user chose to skip the tool call, they want to proceed without running it';
+
+/** True for a PostToolUse VS Code sent for a call the user skipped, which the processor can pair by id. */
+function isVsCodeSkippedCall(data: HookInput): boolean {
+  return (
+    data.tool_response === VSCODE_SKIPPED_TOOL_RESULT &&
+    typeof data.tool_use_id === 'string' &&
+    data.tool_use_id !== ''
+  );
 }
 
 /** The exit code Copilot CLI states in a shell result's text, or undefined. */
@@ -1317,6 +1348,15 @@ function processHook(raw: string, cliEvent?: string): void {
     if (recordContent && data.tool_input !== undefined) {
       event.inputContent = recordedContent(data.tool_input, maxContentLen);
     }
+  } else if (eventName === 'posttooluse' && isVsCodeSkippedCall(data)) {
+    // The tool never ran, so this completes the pre as a denial, the same
+    // record a Claude Code PermissionDenied produces.
+    event = {
+      mode: 'permission_denied' as const,
+      tool: toolName,
+      timestamp,
+      deniedReason: VSCODE_SKIPPED_TOOL_RESULT,
+    };
   } else if (eventName === 'posttooluse') {
     // Claude Code generally signals tool failure via a separate
     // PostToolUseFailure event, so hardcoding true here was historically

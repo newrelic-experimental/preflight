@@ -853,7 +853,7 @@ function handleInstall(options: {
     printPathWarning();
   }
 
-  // Double-capture fix — VS Code reads hook files from both the standard
+  // Double-capture fix — VS Code may read hook files from both the standard
   // Claude settings.json location and the Copilot hooks file at once with no
   // dedup (see handleCopilotInstall). Uses the fixed desktop path here
   // (not the possibly-WSL-resolved settingsPath above) since that's what VS
