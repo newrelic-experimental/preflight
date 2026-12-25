@@ -314,7 +314,7 @@ export function parseToolSpecificFields(
 /**
  * Kiro CLI's skill loaders: `disclose_context` loads a skill or an
  * auto-included steering file, and `kiro_powers` reads a Power's skill or
- * steering file. Either is recorded as a `Skill` call only once a skill load is
+ * steering file, among its other actions. Either is recorded as a `Skill` call only once a skill load is
  * confirmed (see `skillCallName`).
  */
 const KIRO_SKILL_LOADER_TOOLS: ReadonlySet<string> = new Set(['disclose_context', 'kiro_powers']);
