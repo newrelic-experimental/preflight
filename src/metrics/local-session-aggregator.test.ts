@@ -1739,30 +1739,45 @@ describe('saved share', () => {
     }
   });
 
-  it('keeps what it attributed to a session the attributor evicted and the session resumed', () => {
+  it('keeps what it attributed to a session each time the attributor evicts it', () => {
     const agg = new LocalSessionAggregator();
     const attributor = new TurnCostAttributor({
       onSessionEvicted: (id, metrics) => agg.carryAttribution(id, metrics),
     });
-    drainSkillTurn(1000, agg, attributor);
-    for (let n = 0; n < 50; n++) {
-      attributor.recordToolCall({
-        id: `other-${n}`,
-        sessionId: `other-session-${n}`,
-        toolName: 'Read',
-        toolUseId: `toolu_other_${n}`,
-        timestamp: 2000 + n,
-        durationMs: 10,
-        success: true,
-      });
-    }
-    expect(attributor.getMetrics(REAL_ID).costBySkill).toEqual({});
+    const evict = (round: number) => {
+      for (let n = 0; n < 50; n++) {
+        attributor.recordToolCall({
+          id: `other-${round}-${n}`,
+          sessionId: `other-session-${round}-${n}`,
+          toolName: 'Read',
+          toolUseId: `toolu_other_${round}_${n}`,
+          timestamp: round * 10_000 + 2000 + n,
+          durationMs: 10,
+          success: true,
+        });
+      }
+      expect(attributor.getMetrics(REAL_ID).costBySkill).toEqual({});
+    };
+    const skillOf = (summary: Record<string, unknown>) =>
+      (summary.attribution as FullSessionSummary['attribution'])?.buckets.skill?.['review-pr'];
 
-    const { summary } = drainSkillTurn(5000, agg, attributor);
-    const attribution = summary.attribution as FullSessionSummary['attribution'];
-    expect(attribution?.buckets.skill?.['review-pr']).toMatchObject({ count: 2, durationMs: 200 });
-    expect(attribution?.buckets.tool?.Skill?.count).toBe(2);
+    drainSkillTurn(1000, agg, attributor);
+    evict(1);
+    const { summary } = drainSkillTurn(15_000, agg, attributor);
+    expect(skillOf(summary)).toMatchObject({ count: 2, durationMs: 200 });
     expect(summary.skillBreakdown).toEqual({ 'review-pr': 2 });
+    const [resaved] = summariesOf(agg, 'in progress', {
+      turnAttributionOf: (id) => attributor.getMetrics(id),
+    });
+    expect(resaved!.attribution).toEqual(summary.attribution);
+
+    evict(2);
+    const { summary: third } = drainSkillTurn(25_000, agg, attributor);
+    expect(skillOf(third)).toMatchObject({ count: 3, durationMs: 300 });
+    expect(
+      (third.attribution as FullSessionSummary['attribution'])?.buckets.tool?.Skill?.count,
+    ).toBe(3);
+    expect(third.skillBreakdown).toEqual({ 'review-pr': 3 });
   });
 
   it('writes no attribution when nothing was attributed to the session', () => {
