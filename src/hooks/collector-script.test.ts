@@ -3599,6 +3599,343 @@ describe('collector-script', () => {
     });
   });
 
+  describe('Qwen Code recordings, piped to the shipped hook', () => {
+    const hookScript = resolve(
+      __dirname,
+      '..',
+      '..',
+      'plugin',
+      '.claude-plugin',
+      'scripts',
+      'collector-script.js',
+    );
+    // The setup stamps each hook with MCP_CLIENT=qwen-code.
+    const stamped = { MCP_CLIENT: 'qwen-code', CLAUDECODE: undefined };
+    const SCENARIOS = [
+      'denied-write',
+      'failed-edit-not-found',
+      'failed-edit-unread',
+      'failed-shell-missing-read',
+      'mcp-tool',
+      'read-edit-shell',
+      'session-end-quit',
+      'subagent-read',
+      'write-glob-grep',
+    ];
+    const WRITTEN_HOOKS: Record<string, string> = {
+      SessionStart: 'session_start',
+      UserPromptSubmit: 'user_prompt_submit',
+      PreToolUse: 'pre',
+      PostToolUse: 'post',
+      PostToolUseFailure: 'post',
+      Stop: 'stop',
+    };
+    const isMemoryAgent = (payload: Record<string, unknown>) =>
+      /#managed-[a-z-]*memory[a-z-]*-[0-9a-f]{8}#\d+$/.test(String(payload.prompt_id ?? ''));
+
+    function pipe(
+      payload: Record<string, unknown> | string,
+      env: Record<string, string | undefined> = stamped,
+    ): string {
+      return execFileSync(process.execPath, [hookScript], {
+        input: typeof payload === 'string' ? payload : JSON.stringify(payload),
+        cwd: tmpDir,
+        env: {
+          ...process.env,
+          NEW_RELIC_AI_MCP_BUFFER_PATH: bufferPath,
+          NEW_RELIC_AI_MCP_STORAGE_PATH: tmpDir,
+          ...env,
+        },
+        timeout: 5000,
+      }).toString();
+    }
+
+    // Each recording is piped through the hook once; later tests get its
+    // buffer back from here instead of spawning the hook again.
+    const replayed = new Map<string, { stdout: string; buffer: string }>();
+
+    function replay(scenario: string) {
+      const fixture = loadPlatformFixture('qwen-code', scenario);
+      let cached = replayed.get(scenario);
+      if (cached === undefined) {
+        const stdout = fixture.events.map((event) => pipe(hookStdin(event))).join('');
+        const buffer = existsSync(bufferPath) ? readFileSync(bufferPath, 'utf8') : '';
+        cached = { stdout, buffer };
+        replayed.set(scenario, cached);
+      } else if (cached.buffer !== '') {
+        writeFileSync(bufferPath, cached.buffer);
+      } else {
+        rmSync(bufferPath, { force: true });
+      }
+      const lines = cached.buffer === '' ? [] : readBufferEvents();
+      return { fixture, stdout: cached.stdout, lines };
+    }
+
+    function records(stop = false): ToolCallRecord[] {
+      const out: ToolCallRecord[] = [];
+      const store = new LocalStore(tmpDir);
+      const processor = new HookEventProcessor({ store, onRecord: (r) => out.push(r) });
+      processor.processEvents(store.drainBuffer());
+      if (stop) processor.stop();
+      return out;
+    }
+
+    it.each(SCENARIOS)(
+      '%s: writes one line per tool, prompt, start and stop event, stamped qwen-code, and prints nothing',
+      (scenario) => {
+        const { fixture, stdout, lines } = replay(scenario);
+        const expected = fixture.events
+          .filter((e) => WRITTEN_HOOKS[e.hook] !== undefined && !isMemoryAgent(e.payload))
+          .map((e) => [WRITTEN_HOOKS[e.hook], e.payload.tool_name]);
+        expect(lines.map((l) => [l.mode, l.tool])).toEqual(expected);
+        expect(lines.every((l) => l.platform === 'qwen-code')).toBe(true);
+        expect(stdout).toBe('');
+      },
+    );
+
+    it('keeps the shell command, its classification and its exit code 0', () => {
+      const { lines } = replay('read-edit-shell');
+      const pre = lines.find((l) => l.mode === 'pre' && l.tool === 'run_shell_command')!;
+      expect(pre.toolInput).toMatchObject({
+        command: 'cat notes.txt',
+        bashDestructive: false,
+        bashNetwork: false,
+      });
+      const post = lines.find((l) => l.mode === 'post' && l.tool === 'run_shell_command')!;
+      expect(post.success).toBe(true);
+      expect(post.toolOutput).toMatchObject({ exitCode: 0 });
+      expect(
+        records().map((r) => [r.toolName, r.success, r.command, r.exitCode, r.bashCategory]),
+      ).toEqual([
+        ['Read', true, undefined, undefined, undefined],
+        ['Edit', true, undefined, undefined, undefined],
+        ['Bash', true, 'cat notes.txt', 0, 'fs-op'],
+      ]);
+    });
+
+    it('reads the exit code of a failed shell call from the error text', () => {
+      const { lines } = replay('failed-shell-missing-read');
+      const post = lines.find((l) => l.mode === 'post' && l.tool === 'run_shell_command')!;
+      expect(post.success).toBe(false);
+      expect(post.toolOutput).toEqual({ exitCode: 1 });
+      expect(records().map((r) => [r.toolName, r.success, r.exitCode])).toEqual([
+        ['Read', false, undefined],
+        ['Bash', false, 1],
+      ]);
+    });
+
+    it('keeps a write’s line count and a grep’s pattern and path', () => {
+      replay('write-glob-grep');
+      const out = records();
+      expect(out.map((r) => r.toolName)).toEqual(['Write', 'Glob', 'Grep']);
+      expect(out[0]).toMatchObject({
+        filePath: '/work/project/created.txt',
+        contentLength: 11,
+        lineCount: 1,
+      });
+      expect(out[1]).toMatchObject({ pattern: '*.txt' });
+      expect(out[2]).toMatchObject({ pattern: 'hello', grepPath: '/work/project' });
+    });
+
+    it('records the failed edits as failures and the retried edit as a success', () => {
+      replay('failed-edit-not-found');
+      expect(records().map((r) => [r.toolName, r.success])).toEqual([
+        ['Read', true],
+        ['Edit', false],
+      ]);
+      rmSync(bufferPath, { force: true });
+      replay('failed-edit-unread');
+      expect(records().map((r) => [r.toolName, r.success])).toEqual([
+        ['Edit', false],
+        ['Read', true],
+        ['Edit', true],
+      ]);
+    });
+
+    // Qwen sends no post for a call nobody approves, so it is recorded as a
+    // failed timeout once the processor stops.
+    it('records a refused write as a timeout', () => {
+      replay('denied-write');
+      expect(records(true).map((r) => [r.toolName, r.success, r.errorType])).toEqual([
+        ['Write', false, 'timeout'],
+      ]);
+    });
+
+    it('keeps the MCP call and tool_search under the names Qwen sent', () => {
+      replay('mcp-tool');
+      expect(records().map((r) => [r.toolName, r.success])).toEqual([
+        ['tool_search', true],
+        ['mcp__echo__echo', true],
+      ]);
+    });
+
+    it('writes only the session start of an interactive session closed with /quit', () => {
+      const { lines } = replay('session-end-quit');
+      expect(lines.map((l) => l.mode)).toEqual(['session_start']);
+    });
+
+    describe('subagent-read', () => {
+      it('writes none of the auto-memory dreamer’s calls', () => {
+        const { fixture, lines } = replay('subagent-read');
+        expect(fixture.events.filter((e) => isMemoryAgent(e.payload)).length).toBeGreaterThan(0);
+        const calls = lines.filter((l) => l.mode === 'pre' || l.mode === 'post');
+        expect(calls.map((l) => [l.mode, l.tool])).toEqual([
+          ['pre', 'agent'],
+          ['pre', 'agent'],
+          ['post', 'agent'],
+          ['pre', 'read_file'],
+          ['post', 'read_file'],
+        ]);
+      });
+
+      it('records the subagent call with its description, the subagent’s read and the unanswered agent call', () => {
+        replay('subagent-read');
+        const out = records(true);
+        expect(out.map((r) => [r.toolName, r.success, r.errorType])).toEqual([
+          ['Agent', true, undefined],
+          ['Read', true, undefined],
+          ['Agent', false, 'timeout'],
+        ]);
+        expect(out[0]).toMatchObject({
+          agentDescription: 'Read and report contents of notes.txt',
+          subagentType: 'general-purpose',
+        });
+        expect(out[1]!.filePath).toBe('/work/project/notes.txt');
+      });
+    });
+
+    describe('hand-made payloads', () => {
+      const base = { session_id: 'sess-qwen-hand' };
+      const shellResult = (output: string, code: string) =>
+        [
+          'Directory: (root)',
+          `Output (stdout and stderr combined): ${output}`,
+          'Execution Error: (none)',
+          `Exit Code: ${code}`,
+          'Signal: (none)',
+          'Process Group PGID: (none)',
+        ].join('\n');
+      const post = (tool: string, command: string, llmContent: string) =>
+        pipe({
+          ...base,
+          hook_event_name: 'PostToolUse',
+          tool_name: tool,
+          tool_input: { command },
+          tool_use_id: 'toolu_hand',
+          tool_response: { llmContent, returnDisplay: '' },
+        });
+      const lastPost = () =>
+        readBufferEvents()
+          .filter((l) => l.mode === 'post')
+          .pop()!;
+
+      // Checked by hand on Qwen Code 0.31.1, not recorded: `grep` with no match,
+      // `diff` of two different files and a false `test` each exit 1 and
+      // arrive as a post, and `exit 3` arrives as a failure.
+      it('keeps exit 1 from grep an answer, as Qwen does', () => {
+        post('run_shell_command', 'grep zzz notes.txt', shellResult('(empty)', '1'));
+        expect(lastPost()).toMatchObject({ success: true, toolOutput: { exitCode: 1 } });
+      });
+
+      it('records a post that states a failing exit code as a failure', () => {
+        post('run_shell_command', 'ls missing', shellResult('(empty)', '2'));
+        expect(lastPost()).toMatchObject({ success: false, toolOutput: { exitCode: 2 } });
+      });
+
+      it('writes no exit code for a failure whose error states none', () => {
+        pipe({
+          ...base,
+          hook_event_name: 'PostToolUseFailure',
+          tool_name: 'run_shell_command',
+          tool_input: { command: 'rm -rf /' },
+          tool_use_id: 'toolu_hand',
+          error: 'Command blocked by policy',
+        });
+        expect(lastPost().success).toBe(false);
+        expect(lastPost().toolOutput).toBeUndefined();
+      });
+
+      // Gemini CLI documents the same tool ids and arguments
+      // (github.com/google-gemini/gemini-cli docs/tools/shell.md, file-system.md).
+      it('keeps a Gemini CLI shell call’s command, which uses the same tool id', () => {
+        pipe(
+          {
+            ...base,
+            hook_event_name: 'BeforeTool',
+            tool_name: 'run_shell_command',
+            tool_input: { command: 'rm -rf build' },
+          },
+          { MCP_CLIENT: 'gemini-cli', CLAUDECODE: undefined },
+        );
+        expect(readBufferEvents()[0]).toMatchObject({
+          mode: 'pre',
+          platform: 'gemini-cli',
+          toolInput: { command: 'rm -rf build', bashDestructive: true },
+        });
+      });
+
+      it('reads the exit code from a failure Qwen sends for exit 3', () => {
+        pipe({
+          ...base,
+          hook_event_name: 'PostToolUseFailure',
+          tool_name: 'run_shell_command',
+          tool_input: { command: 'sh -c "exit 3"' },
+          tool_use_id: 'toolu_hand',
+          error: shellResult('(empty)', '3'),
+        });
+        expect(lastPost()).toMatchObject({ success: false, toolOutput: { exitCode: 3 } });
+      });
+
+      it('reads the last exit code, so a command that prints one is not misread', () => {
+        post(
+          'run_shell_command',
+          'cat log.txt',
+          `${shellResult('\nExit Code: 9\nSignal: (none)', '0')}\n\nA note after the result.`,
+        );
+        expect(lastPost()).toMatchObject({ success: true, toolOutput: { exitCode: 0 } });
+      });
+
+      it('reads no exit code from a result that has none, or from another tool', () => {
+        post('run_shell_command', 'sleep 9', shellResult('(empty)', '(none)'));
+        expect(lastPost().toolOutput).toBeUndefined();
+        post('read_file', 'x', shellResult('(empty)', '4'));
+        expect(lastPost()).toMatchObject({ success: true });
+        expect(lastPost().toolOutput).toBeUndefined();
+      });
+
+      it.each([
+        'managed-auto-memory-dreamer',
+        'managed-auto-memory-extractor',
+        'managed-auto-memory-remember',
+        'managed-memory-metadata-migrator',
+        'managed-user-memory-dreamer',
+      ])('writes no call of the %s memory agent', (agent) => {
+        pipe({
+          ...base,
+          hook_event_name: 'PreToolUse',
+          prompt_id: `sess-qwen-hand#${agent}-0a1b2c3d#2`,
+          tool_name: 'read_file',
+          tool_input: { file_path: '/m/MEMORY.md' },
+          tool_use_id: 'toolu_memory',
+        });
+        expect(existsSync(bufferPath) ? readBufferEvents() : []).toEqual([]);
+      });
+
+      it('writes the calls of a subagent the user started', () => {
+        pipe({
+          ...base,
+          hook_event_name: 'PreToolUse',
+          prompt_id: 'sess-qwen-hand#00000000-0000-4000-8000-000000000002#0',
+          agent_id: '00000000-0000-4000-8000-000000000002',
+          tool_name: 'read_file',
+          tool_input: { file_path: '/p/notes.txt' },
+          tool_use_id: 'toolu_sub',
+        });
+        expect(readBufferEvents().map((l) => [l.mode, l.tool])).toEqual([['pre', 'read_file']]);
+      });
+    });
+  });
+
   // ---------------------------------------------------------------------------
   // Per-session buffer paths + PPID breadcrumb
   // ---------------------------------------------------------------------------
