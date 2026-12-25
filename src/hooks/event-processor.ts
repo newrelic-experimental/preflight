@@ -378,6 +378,17 @@ const LONG_RUNNING_TOOL_TTL_MS: ReadonlyMap<string, number> = new Map([
 ]);
 const FALLBACK_LATE_POST_WINDOW_MS = DEFAULT_ORPHAN_TIMEOUT_MS;
 const KIRO_PLATFORM_NAME = 'kiro';
+/**
+ * VS Code's subagent tools. VS Code agent hooks send the subagent's own events
+ * under the parent's session id. Copilot CLI, stamped `copilot` too, runs its
+ * `task` subagent under a session of its own, so only these raw names count.
+ */
+const VSCODE_SUBAGENT_TOOLS: ReadonlySet<string> = new Set([
+  'runSubagent',
+  'search_subagent',
+  'explore_subagent',
+  'execution_subagent',
+]);
 const SUBAGENT_TOOL = 'Agent';
 
 /**
@@ -452,6 +463,20 @@ export class HookEventProcessor {
    * counting after the subagent TTL, and a `Stop` ends the turn.
    */
   private readonly openSubagentCalls = new Map<string, number[]>();
+  /**
+   * VS Code agent hooks send one `UserPromptSubmit` holding the subagent's
+   * prompt under the parent's session id, right after the subagent starts.
+   * Per session, the VS Code subagent calls whose nested prompt has not come
+   * yet, oldest first. Each drops exactly one prompt, so once its nested
+   * prompt has come, a call that never reports back (a cancelled chat, say)
+   * cannot drop the user's next one. A call cancelled before then drops the
+   * user's next prompt instead. The call's own post or denial, a `Stop`, or
+   * the subagent TTL clears it.
+   */
+  private readonly vsCodeSubagentPrompts = new Map<
+    string,
+    { readonly toolUseId: string | undefined; readonly startedAt: number }[]
+  >();
   /**
    * Set from a non-generic `platform` value carried on a pre/post event (see
    * `applyStampedPlatform`) — overrides `platformAdapter` once a hook-time
@@ -718,13 +743,14 @@ export class HookEventProcessor {
           this.handleSelfReportEvent(event);
         } else if (event.mode === 'pre') {
           this.handlePreEvent(event);
-          this.openSubagentCall(event);
+          this.openSubagentCall(event, rawEvent.tool);
         } else if (event.mode === 'post') {
-          this.closeSubagentCall(event);
+          this.closeSubagentCall(event, rawEvent.tool);
           this.handlePostEvent(event);
         } else if (event.mode === 'permission_request') {
           this.handlePermissionRequestEvent(event);
         } else if (event.mode === 'permission_denied') {
+          this.closeSubagentCall(event, event.tool);
           this.handlePermissionDeniedEvent(event);
         } else if (event.mode === 'subagent_token') {
           this.handleSubagentTokenEvent(event);
@@ -742,10 +768,13 @@ export class HookEventProcessor {
         } else if (event.mode === 'model_switch') {
           this.handleModelSwitchEvent(event);
         } else if (event.mode === 'user_prompt_submit') {
-          if (this.isInsideSubagentCall(event)) continue;
+          if (this.isInsideSubagentCall(event) || this.takeVsCodeSubagentPrompt(event)) continue;
           this.handleBoundaryEvent(event, this.onUserPromptSubmit, 'onUserPromptSubmit');
         } else if (event.mode === 'stop') {
-          if (event.sessionId !== undefined) this.openSubagentCalls.delete(event.sessionId);
+          if (event.sessionId !== undefined) {
+            this.openSubagentCalls.delete(event.sessionId);
+            this.vsCodeSubagentPrompts.delete(event.sessionId);
+          }
           this.handleBoundaryEvent(event, this.onStop, 'onStop');
         }
       } catch (err) {
@@ -765,21 +794,60 @@ export class HookEventProcessor {
     );
   }
 
-  private openSubagentCall(event: PreHookEvent): void {
-    if (!this.isKiroSubagentCall(event) || event.sessionId === undefined) return;
+  private isVsCodeSubagentCall(event: { readonly sessionId?: string }, rawTool: string): boolean {
+    return (
+      VSCODE_SUBAGENT_TOOLS.has(rawTool) &&
+      event.sessionId !== undefined &&
+      this.adapterForSession(event.sessionId).platformName === 'copilot'
+    );
+  }
+
+  private openSubagentCall(event: PreHookEvent, rawTool: string): void {
+    if (event.sessionId === undefined) return;
+    if (this.isVsCodeSubagentCall(event, rawTool)) {
+      const pending = this.vsCodeSubagentPrompts.get(event.sessionId) ?? [];
+      pending.push({ toolUseId: event.toolUseId, startedAt: event.timestamp });
+      this.vsCodeSubagentPrompts.set(event.sessionId, pending);
+      return;
+    }
+    if (!this.isKiroSubagentCall(event)) return;
     const open = this.openSubagentCalls.get(event.sessionId) ?? [];
     open.push(event.timestamp);
     this.openSubagentCalls.set(event.sessionId, open);
   }
 
-  private closeSubagentCall(event: PostHookEvent): void {
-    if (!this.isKiroSubagentCall(event) || event.sessionId === undefined) return;
+  private closeSubagentCall(
+    event: PostHookEvent | PermissionDeniedHookEvent,
+    rawTool: string,
+  ): void {
+    if (event.sessionId === undefined) return;
+    if (this.isVsCodeSubagentCall(event, rawTool)) {
+      const pending = this.vsCodeSubagentPrompts.get(event.sessionId) ?? [];
+      const left = pending.filter((p) => p.toolUseId !== event.toolUseId);
+      if (left.length === 0) this.vsCodeSubagentPrompts.delete(event.sessionId);
+      else this.vsCodeSubagentPrompts.set(event.sessionId, left);
+      return;
+    }
+    if (event.mode !== 'post' || !this.isKiroSubagentCall(event)) return;
     const open = this.openSubagentCalls.get(event.sessionId);
     open?.shift();
     if (open?.length === 0) this.openSubagentCalls.delete(event.sessionId);
   }
 
-  /** True for a boundary event a Kiro subagent raised while its call was open. */
+  /** True, and consumed, for the one nested prompt an open VS Code subagent call sends. */
+  private takeVsCodeSubagentPrompt(event: UserPromptSubmitHookEvent): boolean {
+    if (event.sessionId === undefined) return false;
+    const ttl = LONG_RUNNING_TOOL_TTL_MS.get(SUBAGENT_TOOL) ?? 0;
+    const live = (this.vsCodeSubagentPrompts.get(event.sessionId) ?? []).filter(
+      (p) => event.timestamp - p.startedAt < ttl,
+    );
+    const taken = live.shift() !== undefined;
+    if (live.length === 0) this.vsCodeSubagentPrompts.delete(event.sessionId);
+    else this.vsCodeSubagentPrompts.set(event.sessionId, live);
+    return taken;
+  }
+
+  /** True for a boundary event a subagent raised while its call was open. */
   private isInsideSubagentCall(event: SessionStartHookEvent | UserPromptSubmitHookEvent): boolean {
     if (event.sessionId === undefined) return false;
     const open = this.openSubagentCalls.get(event.sessionId);

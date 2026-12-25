@@ -1,0 +1,262 @@
+{
+  "meta": {
+    "platform": "copilot-vscode",
+    "surface": "ide",
+    "toolVersion": "1.146.0",
+    "capturedOn": "2026-12-25",
+    "scenario": "write-multi-replace",
+    "description": "Create a file, then rename two functions in one multi-replace edit; the agent also checked errors and re-read both files",
+    "hookLabelSource": "payload"
+  },
+  "hookEnvNames": ["COPILOT_OTEL_FILE_EXPORTER_PATH"],
+  "events": [
+    {
+      "hook": "SessionStart",
+      "payload": {
+        "timestamp": "2027-01-15T08:00:00.000Z",
+        "hook_event_name": "SessionStart",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/scratch/ud/User/workspaceStorage/f93c6ea4db53d2965cb3677ffedf1719/GitHub.copilot-chat/transcripts/00000000-0000-4000-8000-000000000001.jsonl",
+        "source": "new",
+        "model": "auto",
+        "cwd": "/work/project"
+      }
+    },
+    {
+      "hook": "UserPromptSubmit",
+      "payload": {
+        "timestamp": "2027-01-15T08:00:00.100Z",
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/scratch/ud/User/workspaceStorage/f93c6ea4db53d2965cb3677ffedf1719/GitHub.copilot-chat/transcripts/00000000-0000-4000-8000-000000000001.jsonl",
+        "prompt": "Create a new file todo.md containing the line # Todo. Then in math.js rename function add to plus and function sub to minus, making both changes in one edit.",
+        "cwd": "/work/project"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "timestamp": "2027-01-15T08:00:00.200Z",
+        "hook_event_name": "PreToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/scratch/ud/User/workspaceStorage/f93c6ea4db53d2965cb3677ffedf1719/GitHub.copilot-chat/transcripts/00000000-0000-4000-8000-000000000001.jsonl",
+        "tool_name": "create_file",
+        "tool_input": {
+          "filePath": "/work/project/todo.md",
+          "content": "# Todo\n"
+        },
+        "tool_use_id": "call_fixture-call-0001",
+        "cwd": "/work/project"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "timestamp": "2027-01-15T08:00:00.300Z",
+        "hook_event_name": "PreToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/scratch/ud/User/workspaceStorage/f93c6ea4db53d2965cb3677ffedf1719/GitHub.copilot-chat/transcripts/00000000-0000-4000-8000-000000000001.jsonl",
+        "tool_name": "read_file",
+        "tool_input": {
+          "filePath": "/work/project/math.js",
+          "startLine": 1,
+          "endLine": 200
+        },
+        "tool_use_id": "call_fixture-call-0002",
+        "cwd": "/work/project"
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "timestamp": "2027-01-15T08:00:00.400Z",
+        "hook_event_name": "PostToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/scratch/ud/User/workspaceStorage/f93c6ea4db53d2965cb3677ffedf1719/GitHub.copilot-chat/transcripts/00000000-0000-4000-8000-000000000001.jsonl",
+        "tool_name": "read_file",
+        "tool_input": {
+          "filePath": "/work/project/math.js",
+          "startLine": 1,
+          "endLine": 200
+        },
+        "tool_response": "",
+        "tool_use_id": "call_fixture-call-0002",
+        "cwd": "/work/project"
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "timestamp": "2027-01-15T08:00:00.500Z",
+        "hook_event_name": "PostToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/scratch/ud/User/workspaceStorage/f93c6ea4db53d2965cb3677ffedf1719/GitHub.copilot-chat/transcripts/00000000-0000-4000-8000-000000000001.jsonl",
+        "tool_name": "create_file",
+        "tool_input": {
+          "filePath": "/work/project/todo.md",
+          "content": "# Todo\n"
+        },
+        "tool_response": "",
+        "tool_use_id": "call_fixture-call-0001",
+        "cwd": "/work/project"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "timestamp": "2027-01-15T08:00:00.600Z",
+        "hook_event_name": "PreToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/scratch/ud/User/workspaceStorage/f93c6ea4db53d2965cb3677ffedf1719/GitHub.copilot-chat/transcripts/00000000-0000-4000-8000-000000000001.jsonl",
+        "tool_name": "multi_replace_string_in_file",
+        "tool_input": {
+          "explanation": "Rename the add and sub functions to plus and minus in one edit.",
+          "replacements": [
+            {
+              "filePath": "/work/project/math.js",
+              "oldString": "export function add(a, b) {\n  return a + b;\n}\n\nexport function sub(a, b) {\n  return a - b;\n}\n",
+              "newString": "export function plus(a, b) {\n  return a + b;\n}\n\nexport function minus(a, b) {\n  return a - b;\n}\n"
+            }
+          ]
+        },
+        "tool_use_id": "call_fixture-call-0003",
+        "cwd": "/work/project"
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "timestamp": "2027-01-15T08:00:00.700Z",
+        "hook_event_name": "PostToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/scratch/ud/User/workspaceStorage/f93c6ea4db53d2965cb3677ffedf1719/GitHub.copilot-chat/transcripts/00000000-0000-4000-8000-000000000001.jsonl",
+        "tool_name": "multi_replace_string_in_file",
+        "tool_input": {
+          "explanation": "Rename the add and sub functions to plus and minus in one edit.",
+          "replacements": [
+            {
+              "filePath": "/work/project/math.js",
+              "oldString": "export function add(a, b) {\n  return a + b;\n}\n\nexport function sub(a, b) {\n  return a - b;\n}\n",
+              "newString": "export function plus(a, b) {\n  return a + b;\n}\n\nexport function minus(a, b) {\n  return a - b;\n}\n"
+            }
+          ]
+        },
+        "tool_response": "",
+        "tool_use_id": "call_fixture-call-0003",
+        "cwd": "/work/project"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "timestamp": "2027-01-15T08:00:00.800Z",
+        "hook_event_name": "PreToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/scratch/ud/User/workspaceStorage/f93c6ea4db53d2965cb3677ffedf1719/GitHub.copilot-chat/transcripts/00000000-0000-4000-8000-000000000001.jsonl",
+        "tool_name": "get_errors",
+        "tool_input": {
+          "filePaths": ["/work/project/math.js", "/work/project/todo.md"]
+        },
+        "tool_use_id": "call_fixture-call-0004",
+        "cwd": "/work/project"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "timestamp": "2027-01-15T08:00:00.900Z",
+        "hook_event_name": "PreToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/scratch/ud/User/workspaceStorage/f93c6ea4db53d2965cb3677ffedf1719/GitHub.copilot-chat/transcripts/00000000-0000-4000-8000-000000000001.jsonl",
+        "tool_name": "read_file",
+        "tool_input": {
+          "filePath": "/work/project/math.js",
+          "startLine": 1,
+          "endLine": 20
+        },
+        "tool_use_id": "call_fixture-call-0005",
+        "cwd": "/work/project"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "timestamp": "2027-01-15T08:00:01.000Z",
+        "hook_event_name": "PreToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/scratch/ud/User/workspaceStorage/f93c6ea4db53d2965cb3677ffedf1719/GitHub.copilot-chat/transcripts/00000000-0000-4000-8000-000000000001.jsonl",
+        "tool_name": "read_file",
+        "tool_input": {
+          "filePath": "/work/project/todo.md",
+          "startLine": 1,
+          "endLine": 10
+        },
+        "tool_use_id": "call_fixture-call-0006",
+        "cwd": "/work/project"
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "timestamp": "2027-01-15T08:00:01.100Z",
+        "hook_event_name": "PostToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/scratch/ud/User/workspaceStorage/f93c6ea4db53d2965cb3677ffedf1719/GitHub.copilot-chat/transcripts/00000000-0000-4000-8000-000000000001.jsonl",
+        "tool_name": "get_errors",
+        "tool_input": {
+          "filePaths": ["/work/project/math.js", "/work/project/todo.md"]
+        },
+        "tool_response": "",
+        "tool_use_id": "call_fixture-call-0004",
+        "cwd": "/work/project"
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "timestamp": "2027-01-15T08:00:01.200Z",
+        "hook_event_name": "PostToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/scratch/ud/User/workspaceStorage/f93c6ea4db53d2965cb3677ffedf1719/GitHub.copilot-chat/transcripts/00000000-0000-4000-8000-000000000001.jsonl",
+        "tool_name": "read_file",
+        "tool_input": {
+          "filePath": "/work/project/todo.md",
+          "startLine": 1,
+          "endLine": 10
+        },
+        "tool_response": "",
+        "tool_use_id": "call_fixture-call-0006",
+        "cwd": "/work/project"
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "timestamp": "2027-01-15T08:00:01.300Z",
+        "hook_event_name": "PostToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/scratch/ud/User/workspaceStorage/f93c6ea4db53d2965cb3677ffedf1719/GitHub.copilot-chat/transcripts/00000000-0000-4000-8000-000000000001.jsonl",
+        "tool_name": "read_file",
+        "tool_input": {
+          "filePath": "/work/project/math.js",
+          "startLine": 1,
+          "endLine": 20
+        },
+        "tool_response": "",
+        "tool_use_id": "call_fixture-call-0005",
+        "cwd": "/work/project"
+      }
+    },
+    {
+      "hook": "Stop",
+      "payload": {
+        "timestamp": "2027-01-15T08:00:01.400Z",
+        "hook_event_name": "Stop",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/scratch/ud/User/workspaceStorage/f93c6ea4db53d2965cb3677ffedf1719/GitHub.copilot-chat/transcripts/00000000-0000-4000-8000-000000000001.jsonl",
+        "stop_hook_active": false,
+        "cwd": "/work/project"
+      }
+    }
+  ]
+}

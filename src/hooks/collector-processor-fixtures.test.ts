@@ -11,7 +11,7 @@ import {
 import { LocalStore } from '../storage/local-store.js';
 import type { ToolCallRecord } from '../storage/types.js';
 import { processHook } from './collector-script.js';
-import { HookEventProcessor } from './event-processor.js';
+import { HookEventProcessor, type BoundaryFrame } from './event-processor.js';
 
 let tmpDir: string;
 let store: LocalStore;
@@ -202,5 +202,128 @@ describe('collector and event processor replaying kiro-cli/parallel-subagents wi
     expect(outcomes(records)).toEqual(outcomes(captured));
     expect(records).toHaveLength(4);
     expect(records.every((r) => r.durationMs !== null)).toBe(true);
+  });
+});
+
+/** Like `countCalls`, and also the user prompts the processor reports. */
+function countCallsAndPrompts(
+  events: readonly FixtureEvent[],
+  platformStamp: string,
+): { records: ToolCallRecord[]; prompts: BoundaryFrame[] } {
+  process.env.NEW_RELIC_AI_PLATFORM = platformStamp;
+  for (const event of events) processHook(hookStdin(event));
+  const records: ToolCallRecord[] = [];
+  const prompts: BoundaryFrame[] = [];
+  const processor = new HookEventProcessor({
+    store,
+    onRecord: (record) => records.push(record),
+    onUserPromptSubmit: (frame) => prompts.push(frame),
+  });
+  processor.processEvents(store.drainBuffer());
+  processor.stop();
+  return { records, prompts };
+}
+
+const vsCode = (scenario: string): FixtureEvent[] =>
+  loadPlatformFixture('copilot-vscode', scenario).events;
+
+/** `events` with `extra` inserted right after the first event `after` matches. */
+function insertAfter(
+  events: readonly FixtureEvent[],
+  after: (e: FixtureEvent) => boolean,
+  extra: FixtureEvent,
+): FixtureEvent[] {
+  const at = events.findIndex(after) + 1;
+  return [...events.slice(0, at), extra, ...events.slice(at)];
+}
+
+describe('collector and event processor replaying VS Code agent hooks', () => {
+  it('records a call the user skipped as denied, not as a success', () => {
+    expect(countCalls(vsCode('denied-shell'), 'copilot')).toEqual([
+      expect.objectContaining({
+        toolName: 'Bash',
+        success: false,
+        errorType: 'denied',
+        durationMs: null,
+      }),
+    ]);
+  });
+
+  it('records the file a single-file multi-replace edited', () => {
+    const records = countCalls(vsCode('write-multi-replace'), 'copilot');
+    expect(records.find((r) => r.toolName === 'Edit')!.filePath).toBe('/work/project/math.js');
+  });
+
+  it('counts one user prompt for a turn that ran a subagent, and the calls inside it', () => {
+    const { records, prompts } = countCallsAndPrompts(vsCode('subagent'), 'copilot');
+    expect(prompts).toHaveLength(1);
+    expect(records.map((r) => r.toolName)).toEqual(['Bash', 'Agent']);
+  });
+
+  it('counts a prompt again once the subagent call has returned, before the turn stops', () => {
+    const events = vsCode('subagent');
+    const prompt = events.find((e) => e.hook === 'UserPromptSubmit')!;
+    const isSubagentPost = (e: FixtureEvent): boolean =>
+      e.hook === 'PostToolUse' && e.payload.tool_name === 'runSubagent';
+    const { prompts } = countCallsAndPrompts(
+      insertAfter(events, isSubagentPost, prompt),
+      'copilot',
+    );
+    expect(prompts).toHaveLength(2);
+  });
+
+  it("counts the user's next prompt when the subagent never reports back and no Stop comes", () => {
+    const events = vsCode('subagent');
+    const prompt = events.find((e) => e.hook === 'UserPromptSubmit')!;
+    const innerPost = events.findIndex(
+      (e) => e.hook === 'PostToolUse' && e.payload.tool_name === 'run_in_terminal',
+    );
+    const { prompts } = countCallsAndPrompts(
+      [...events.slice(0, innerPost + 1), prompt],
+      'copilot',
+    );
+    expect(prompts).toHaveLength(2);
+  });
+
+  it('counts a prompt the user types while the subagent runs, after its own nested prompt', () => {
+    const events = vsCode('subagent');
+    const prompt = events.find((e) => e.hook === 'UserPromptSubmit')!;
+    const isInnerPre = (e: FixtureEvent): boolean =>
+      e.hook === 'PreToolUse' && e.payload.tool_name === 'run_in_terminal';
+    const { prompts } = countCallsAndPrompts(insertAfter(events, isInnerPre, prompt), 'copilot');
+    expect(prompts).toHaveLength(2);
+  });
+
+  it('counts a prompt again once the user skipped a subagent call', () => {
+    const events = vsCode('subagent');
+    const pre = events.find(
+      (e) => e.hook === 'PreToolUse' && e.payload.tool_name === 'runSubagent',
+    )!;
+    const skip = vsCode('denied-shell').find((e) => e.hook === 'PostToolUse')!;
+    const skipped: FixtureEvent = {
+      hook: 'PostToolUse',
+      payload: {
+        ...pre.payload,
+        hook_event_name: 'PostToolUse',
+        tool_response: skip.payload.tool_response,
+      },
+    };
+    const prompt = events.find((e) => e.hook === 'UserPromptSubmit')!;
+    const { prompts } = countCallsAndPrompts(
+      [...events.slice(0, events.indexOf(pre) + 1), skipped, prompt],
+      'copilot',
+    );
+    expect(prompts).toHaveLength(2);
+  });
+});
+
+describe('collector and event processor replaying a Copilot CLI subagent call', () => {
+  it('still counts a user prompt sent while the task call is open, since its subagent has a session of its own', () => {
+    const events = loadPlatformFixture('copilot-cli', 'subagent').events;
+    const prompt = events.find((e) => e.hook === 'userPromptSubmitted')!;
+    const isTaskPre = (e: FixtureEvent): boolean =>
+      e.hook === 'preToolUse' && e.payload.toolName === 'task';
+    const { prompts } = countCallsAndPrompts(insertAfter(events, isTaskPre, prompt), 'copilot');
+    expect(prompts).toHaveLength(2);
   });
 });
