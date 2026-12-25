@@ -242,13 +242,18 @@ describe('sanitizeCaptures', () => {
           'CLAUDE_CODE_ENTRYPOINT',
           'CLAUDE_CODE_ENABLE_TELEMETRY',
           'CLAUDE_PROJECT_DIR',
-          'QWEN_CODE_CLI',
+          'MCP_CLIENT',
           'PATH',
         ]),
       ],
       { platform: 'claude-code', homeDir: HOME, excludeEnvNames: ['CLAUDE_CODE_ENABLE_TELEMETRY'] },
     );
-    expect(hookEnvNames).toEqual(['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_PROJECT_DIR']);
+    expect(hookEnvNames).toEqual([
+      'CLAUDECODE',
+      'CLAUDE_CODE_ENTRYPOINT',
+      'CLAUDE_PROJECT_DIR',
+      'MCP_CLIENT',
+    ]);
   });
 
   it('keeps the DEVIN env names a hook process saw and drops the rest', () => {

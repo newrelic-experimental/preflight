@@ -1,4 +1,4 @@
-import { describe, expect, it } from '@jest/globals';
+import { afterEach, describe, expect, it } from '@jest/globals';
 
 import {
   listPlatformFixtures,
@@ -182,18 +182,15 @@ describe.each(listPlatformFixtures().filter(([dir]) => dir === 'claude-code'))(
       ]);
     });
 
+    afterEach(() => {
+      for (const name of hookEnvNames) delete process.env[name];
+    });
+
+    // Jest's global setup removes the runner's own CLAUDE names, so only the recorded ones are set.
     it('is detected as Claude Code from those names alone', () => {
-      const saved = { ...process.env };
-      try {
-        for (const name of Object.keys(process.env)) {
-          if (name.startsWith('CLAUDE') || name === 'MCP_CLIENT') delete process.env[name];
-        }
-        expect(new ClaudeCodeAdapter().isSupported()).toBe(false);
-        for (const name of hookEnvNames) process.env[name] = '1';
-        expect(new ClaudeCodeAdapter().isSupported()).toBe(true);
-      } finally {
-        process.env = saved;
-      }
+      expect(new ClaudeCodeAdapter().isSupported()).toBe(false);
+      for (const name of hookEnvNames) process.env[name] = '1';
+      expect(new ClaudeCodeAdapter().isSupported()).toBe(true);
     });
   },
 );

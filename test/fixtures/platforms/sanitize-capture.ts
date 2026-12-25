@@ -78,10 +78,10 @@ const PROMPT_ID_KEYS = ['prompt_id'] as const;
  * Qwen Code sets `CLAUDE_PROJECT_DIR` and `GEMINI_PROJECT_DIR` for its hooks, so those are kept, but
  * not the rest of `CLAUDE*`: a capture run from inside Claude Code would otherwise list its names.
  */
-export const HOOK_ENV_NAME_PATTERN =
+const HOOK_ENV_NAME_PATTERN =
   /^(?:KIRO|COPILOT|DEVIN|WINDSURF|QWEN|GEMINI_|CLAUDE_PROJECT_DIR$|MCP_CLIENT|NEW_RELIC_AI)/;
 /** A Claude Code capture runs with a clean env, so every `CLAUDE` name its hook saw is Claude Code's. */
-const CLAUDE_CODE_ENV_NAME_PATTERN = /^CLAUDE/;
+const CLAUDE_CODE_ENV_NAME_PATTERN = new RegExp(`${HOOK_ENV_NAME_PATTERN.source}|^CLAUDE`);
 
 /** The env names a capture of `platform` keeps. */
 export function hookEnvNamePattern(platform: string): RegExp {
@@ -147,8 +147,8 @@ function dashed(path: string): string {
   return path.split('/').join('-');
 }
 
-/** Claude Code's spelling of the same name, with every character that is not a letter or digit a dash. */
-function claudeDashed(path: string): string {
+/** The same name with every character that is not a letter or digit a dash. */
+function allDashed(path: string): string {
   return path.replace(/[^A-Za-z0-9]/g, '-');
 }
 
@@ -253,18 +253,17 @@ export function sanitizeCaptures(
   const scratchRoots = scratchParentRoots(parsed);
   const toolHomeRoots = withPrivateSpellings(trimDir(options.toolHome));
   const accountName = accountNamePattern(options.homeDir, 'gi');
+  // A tool that names a per-project directory after the project path, with
+  // each `/` turned into `-` (Qwen Code's `projects/-tmp-work/chats`), or
+  // every other character too (Claude Code's `projects/-tmp-a-b-work`). The
+  // spellings keep each root's length, so they stay longest first.
+  const dashedRoots = [...new Set(roots.flatMap((root) => [dashed(root), allDashed(root)]))];
+  const dashedProject = dashed(FIXTURE_PROJECT_DIR);
   const scrub = (s: string): string => {
     let out = s;
     for (const root of toolHomeRoots) out = out.split(root).join(FIXTURE_TOOL_HOME);
     for (const root of roots) out = out.split(root).join(FIXTURE_PROJECT_DIR);
-    // A tool that names a per-project directory after the project path, with
-    // each `/` turned into `-` (Qwen Code's `projects/-tmp-work/chats`), or
-    // every other character too (Claude Code's `projects/-tmp-a-b-work`).
-    for (const root of roots) {
-      for (const spell of [dashed, claudeDashed]) {
-        out = out.split(spell(root)).join(dashed(FIXTURE_PROJECT_DIR));
-      }
-    }
+    for (const root of dashedRoots) out = out.split(root).join(dashedProject);
     for (const root of scratchRoots) out = out.split(root).join(FIXTURE_SCRATCH_DIR);
     if (options.homeDir.length > 1) out = out.split(options.homeDir).join(FIXTURE_HOME_DIR);
     if (accountName !== undefined) out = out.replace(accountName, FIXTURE_ACCOUNT_NAME);
