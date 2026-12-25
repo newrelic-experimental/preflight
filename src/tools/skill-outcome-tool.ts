@@ -8,7 +8,7 @@ import { z } from 'zod';
 
 import type { ReportedOutcomeResult } from '../metrics/skill-run-ledger.js';
 import type { ReportedSkillOutcome } from '../metrics/skill-run-outcome.js';
-import { redactSensitive } from '../config.js';
+import { redactSensitive, type McpServerConfig } from '../config.js';
 import { errorResult, type ToolCallResult } from './tool-registry.js';
 
 /** What the tool needs from the process that holds the skill run ledger. */
@@ -18,6 +18,26 @@ export interface SkillOutcomeReporter {
   record(runId: string, reported: ReportedSkillOutcome): ReportedOutcomeResult;
   /** Sends the notes when content recording allows it; returns whether they were kept. */
   recordNotes(runId: string, notes: string): boolean;
+}
+
+export interface SkillRunNoteSink {
+  ingestSkillRunNote(note: { skillRunId: string; notes: string; timestamp: number }): void;
+}
+
+/**
+ * The live process's `recordNotes`. Notes are free text, so they are sent only
+ * when `recordContent` is on, which config loading forces off under highSecurity.
+ */
+export function createSkillNotesRecorder(
+  getConfig: () => Pick<McpServerConfig, 'recordContent'> | undefined,
+  getSink: () => SkillRunNoteSink | undefined,
+): SkillOutcomeReporter['recordNotes'] {
+  return (runId, notes) => {
+    const sink = getSink();
+    if (!getConfig()?.recordContent || !sink) return false;
+    sink.ingestSkillRunNote({ skillRunId: runId, notes, timestamp: Date.now() });
+    return true;
+  };
 }
 
 export const MAX_SKILL_OUTCOME_NOTES_CHARS = 1024;

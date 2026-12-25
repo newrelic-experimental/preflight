@@ -163,7 +163,7 @@ import { registerPendingTools, registerTools } from './tools/session-stats.js';
 import { primaryTierName, summarizeTiers } from './transport/tier-types.js';
 import { hooksDetected, type HookRecordedReportOptions } from './tools/cost-tools.js';
 import { FeedbackCollector } from './tools/workflow-tools.js';
-import type { SkillOutcomeReporter } from './tools/skill-outcome-tool.js';
+import { createSkillNotesRecorder, type SkillOutcomeReporter } from './tools/skill-outcome-tool.js';
 import { initMcpTracer } from './tracing/mcp-tracer.js';
 import { SessionSpan } from './tracing/session-span.js';
 import { TaskSpanTracker } from './tracing/task-span-tracker.js';
@@ -1496,12 +1496,10 @@ async function main(): Promise<void> {
       },
       record: (runId, reported) =>
         skillRunLedger.recordReportedOutcome(runId, reported, sessionTraceId),
-      recordNotes: (runId, notes) => {
-        // recordContent is already forced off under highSecurity upstream.
-        if (!config?.recordContent || !capturedNrIngest) return false;
-        capturedNrIngest.ingestSkillRunNote({ skillRunId: runId, notes, timestamp: Date.now() });
-        return true;
-      },
+      recordNotes: createSkillNotesRecorder(
+        () => config,
+        () => capturedNrIngest,
+      ),
     };
     const turnTracker = new TurnTracker();
     const gitEfficiencyTracker = new GitEfficiencyTracker();
