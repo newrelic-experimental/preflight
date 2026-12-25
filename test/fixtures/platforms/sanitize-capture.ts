@@ -34,6 +34,8 @@ export interface SanitizeOptions {
   readonly projectDir?: string;
   /** The tool's own config home (such as `QWEN_HOME`), for a capture whose payloads point into it. */
   readonly toolHome?: string;
+  /** Env names the capturing machine's own settings put there (a managed `env` block), not the platform. */
+  readonly excludeEnvNames?: readonly string[];
 }
 
 export interface SanitizedCapture {
@@ -72,12 +74,23 @@ const SESSION_ID_KEYS = ['session_id', 'sessionId', 'agent_id', 'parent_agent_id
 export const CALL_ID_KEYS = ['tool_use_id', 'tool_call_id', 'toolCallId'] as const;
 const PROMPT_ID_KEYS = ['prompt_id'] as const;
 /**
- * Only env names a platform detector could key on survive; the capturing shell's own variables do not.
- * Qwen Code sets `CLAUDE_PROJECT_DIR` and `GEMINI_PROJECT_DIR` for its hooks, so those are kept, but
- * not the rest of `CLAUDE*`: a capture run from inside Claude Code would otherwise list its names.
+ * For every platform but Claude Code, only env names a platform detector could key on survive; the
+ * capturing shell's own variables do not. Qwen Code sets `CLAUDE_PROJECT_DIR` and `GEMINI_PROJECT_DIR`
+ * for its hooks, so those are kept, but not the rest of `CLAUDE*`: a capture run from inside Claude
+ * Code would otherwise list its names.
  */
-export const HOOK_ENV_NAME_PATTERN =
+const HOOK_ENV_NAME_PATTERN =
   /^(?:KIRO|COPILOT|DEVIN|WINDSURF|QWEN|GEMINI_|CLAUDE_PROJECT_DIR$|MCP_CLIENT|NEW_RELIC_AI)/;
+/**
+ * A Claude Code capture runs with a clean env, so every `CLAUDE` name its hook saw is Claude Code's,
+ * and all of them are kept as a record of what it sets, not only the ones a detector reads.
+ */
+const CLAUDE_CODE_ENV_NAME_PATTERN = new RegExp(`${HOOK_ENV_NAME_PATTERN.source}|^CLAUDE`);
+
+/** The env names a capture of `platform` keeps. */
+export function hookEnvNamePattern(platform: string): RegExp {
+  return platform === 'claude-code' ? CLAUDE_CODE_ENV_NAME_PATTERN : HOOK_ENV_NAME_PATTERN;
+}
 
 type Payload = Record<string, unknown>;
 
@@ -136,6 +149,11 @@ function strayIdPlaceholder(n: number): string {
 
 function dashed(path: string): string {
   return path.split('/').join('-');
+}
+
+/** The same name with every character that is not a letter or digit a dash. */
+function allDashed(path: string): string {
+  return path.replace(/[^A-Za-z0-9]/g, '-');
 }
 
 function trimDir(dir: string | undefined): string[] {
@@ -239,13 +257,17 @@ export function sanitizeCaptures(
   const scratchRoots = scratchParentRoots(parsed);
   const toolHomeRoots = withPrivateSpellings(trimDir(options.toolHome));
   const accountName = accountNamePattern(options.homeDir, 'gi');
+  // A tool that names a per-project directory after the project path, with
+  // each `/` turned into `-` (Qwen Code's `projects/-tmp-work/chats`), or
+  // every other character too (Claude Code's `projects/-tmp-a-b-work`). The
+  // spellings keep each root's length, so they stay longest first.
+  const dashedRoots = [...new Set(roots.flatMap((root) => [dashed(root), allDashed(root)]))];
+  const dashedProject = dashed(FIXTURE_PROJECT_DIR);
   const scrub = (s: string): string => {
     let out = s;
     for (const root of toolHomeRoots) out = out.split(root).join(FIXTURE_TOOL_HOME);
     for (const root of roots) out = out.split(root).join(FIXTURE_PROJECT_DIR);
-    // A tool that names a per-project directory after the project path, with
-    // each `/` turned into `-` (Qwen Code's `projects/-tmp-work/chats`).
-    for (const root of roots) out = out.split(dashed(root)).join(dashed(FIXTURE_PROJECT_DIR));
+    for (const root of dashedRoots) out = out.split(root).join(dashedProject);
     for (const root of scratchRoots) out = out.split(root).join(FIXTURE_SCRATCH_DIR);
     if (options.homeDir.length > 1) out = out.split(options.homeDir).join(FIXTURE_HOME_DIR);
     if (accountName !== undefined) out = out.replace(accountName, FIXTURE_ACCOUNT_NAME);
@@ -269,8 +291,10 @@ export function sanitizeCaptures(
     return { hook, payload: clean };
   });
 
+  const keep = hookEnvNamePattern(options.platform);
+  const excluded = new Set(options.excludeEnvNames);
   const hookEnvNames = [...new Set(captures.flatMap((c) => c.envNames))]
-    .filter((name) => HOOK_ENV_NAME_PATTERN.test(name))
+    .filter((name) => keep.test(name) && !excluded.has(name))
     .sort();
   return {
     events,
