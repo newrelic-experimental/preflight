@@ -7925,6 +7925,76 @@ describe('--local persisting the sessions it drains', () => {
     }
   }, 40000);
 
+  it('saves the skill and tool cost of a session it drains', async () => {
+    const { spawn } = await import('node:child_process');
+    const storage = mkdtempSync(join(tmpdir(), 'nr-local-attribution-'));
+    const home = mkdtempSync(join(tmpdir(), 'nr-local-attribution-home-'));
+    const sessionId = 'attributed-session';
+    const buffer = resolve(storage, `buffer-${sessionId}.jsonl`);
+    const at = Date.now();
+    const call = {
+      tool: 'Skill',
+      toolInput: { skill: 'review-pr' },
+      sessionId,
+      toolUseId: 'toolu_skill',
+    };
+    for (const line of [
+      { mode: 'pre', timestamp: at, ...call },
+      { mode: 'post', timestamp: at + 100, ...call, success: true },
+      {
+        mode: 'token',
+        sessionId,
+        timestamp: at + 1_000,
+        messageId: 'msg_skill',
+        inputTokens: 1_000,
+        outputTokens: 200,
+        model: 'claude-sonnet-4-5-20250929',
+      },
+    ])
+      appendToHookBuffer(buffer, JSON.stringify(line) + '\n');
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      HOME: home,
+      USERPROFILE: home,
+      NEW_RELIC_AI_MCP_STORAGE_PATH: storage,
+      NR_AI_DASHBOARD_PORT: '0',
+      NR_AI_ALERTS_ENABLED: 'false',
+      NR_AI_MODE: 'local',
+      NEW_RELIC_LICENSE_KEY: '',
+      NEW_RELIC_ACCOUNT_ID: '',
+    };
+    for (const key of Object.keys(env)) if (key.startsWith('CLAUDE')) delete env[key];
+    const child = spawn(
+      process.execPath,
+      [resolve(__dirname, '..', 'dist', 'index.js'), '--local'],
+      {
+        env,
+        stdio: 'ignore',
+      },
+    );
+    try {
+      for (let i = 0; i < 80 && existsSync(buffer); i++)
+        await new Promise((r) => setTimeout(r, 250));
+      const exited = new Promise((r) => child.once('exit', r));
+      child.kill('SIGTERM');
+      await exited;
+
+      const sessions = resolve(storage, 'sessions');
+      const name = readdirSync(sessions).find((f) => f.endsWith(`_${sessionId}.json`))!;
+      const saved = JSON.parse(readFileSync(resolve(sessions, name), 'utf-8'));
+      expect(saved.attribution?.buckets).toMatchObject({
+        skill: { 'review-pr': expect.objectContaining({ count: 1 }) },
+        tool: { Skill: expect.objectContaining({ count: 1 }) },
+      });
+      expect(saved.attribution.buckets.skill['review-pr'].costUsd).toBeGreaterThan(0);
+      expect(saved.skillBreakdown).toEqual({ 'review-pr': 1 });
+    } finally {
+      child.kill('SIGKILL');
+      rmSync(storage, { recursive: true, force: true });
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 40000);
+
   it('feeds its trackers every session it drains, since it owns none', async () => {
     const { spawn } = await import('node:child_process');
     const { createServer: createNetServer } = await import('node:net');
