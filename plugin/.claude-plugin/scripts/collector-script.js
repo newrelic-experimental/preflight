@@ -2017,7 +2017,8 @@ function extractInputMeta(toolName, input) {
       break;
     case "Write":
     case "create_file":
-    case "create": {
+    case "create":
+    case "write_file": {
       fileKeyFallback(meta, obj);
       const content = typeof obj.content === "string" ? obj.content : obj.file_text;
       if (typeof content === "string") {
@@ -2132,6 +2133,8 @@ function extractInputMeta(toolName, input) {
     case "execute_bash":
     case "shell":
     case "exec":
+    // Devin (recorded in test/fixtures/platforms/devin-cli and devin-desktop)
+    case "run_shell_command":
       if (typeof obj.command === "string") Object.assign(meta, bashCommandInput(obj.command));
       if (typeof obj.description === "string") meta.description = redact(obj.description);
       if (typeof obj.timeout === "number") meta.timeout = obj.timeout;
@@ -2139,6 +2142,7 @@ function extractInputMeta(toolName, input) {
         meta.run_in_background = obj.run_in_background;
       break;
     case "Grep":
+    case "grep_search":
       if (typeof obj.pattern === "string") meta.pattern = obj.pattern;
       if (typeof obj.path === "string") meta.path = obj.path;
       if (typeof obj.output_mode === "string") meta.output_mode = obj.output_mode;
@@ -2150,6 +2154,8 @@ function extractInputMeta(toolName, input) {
       break;
     case "Agent":
     case "task":
+    // Copilot CLI repository-level hooks
+    case "agent":
       if (typeof obj.description === "string") meta.description = obj.description;
       if (typeof obj.subagent_type === "string") meta.subagent_type = obj.subagent_type;
       if (typeof obj.prompt === "string") meta.promptLength = obj.prompt.length;
@@ -2280,6 +2286,12 @@ function devinShellExitCode(toolName, response) {
   const match = DEVIN_SHELL_EXIT_RE.exec(output);
   return match === null ? void 0 : Number(match[1]);
 }
+var QWEN_SHELL_EXIT_RE = /\nExit Code: (\d{1,3})\nSignal: /g;
+function qwenShellExitCode(toolName, text) {
+  if (toolName !== "run_shell_command" || typeof text !== "string") return void 0;
+  const last = [...text.matchAll(QWEN_SHELL_EXIT_RE)].pop();
+  return last === void 0 ? void 0 : Number(last[1]);
+}
 function extractOutputMeta(toolName, output, input) {
   if (toolName === "disclose_context" && typeof output === "string") {
     return output.startsWith("Skill directory: ") ? { skillLoaded: true } : void 0;
@@ -2371,6 +2383,7 @@ function normalizeCopilotCliPayload(data, isCopilotEngine) {
     }
   };
 }
+var QWEN_MEMORY_AGENT_PROMPT_RE = /#managed-(?:auto-memory-(?:dreamer|extractor|remember)|memory-metadata-migrator|user-memory-dreamer)-[0-9a-f]{8}#\d+$/;
 var POST_ONLY_EVENTS = /* @__PURE__ */ new Set(["beforereadfile", "afterfileedit"]);
 function processHook(raw, cliEvent) {
   let data;
@@ -2383,6 +2396,9 @@ function processHook(raw, cliEvent) {
     data,
     ENGINE_ENV_KEYS.some((key) => canonicalPlatformName(process.env[key]) === "copilot")
   );
+  if (typeof data.prompt_id === "string" && QWEN_MEMORY_AGENT_PROMPT_RE.test(data.prompt_id)) {
+    return;
+  }
   const sessionId = data.session_id ?? data.conversation_id ?? data.conversationId;
   if (typeof data.session_id === "string" && data.session_id.length > 0) {
     const writer = breadcrumbWriter(process.env, data.session_id, data.cursor_version);
@@ -2437,7 +2453,7 @@ function processHook(raw, cliEvent) {
     const responseSuccess = responseObj === void 0 ? void 0 : responseObj.success !== void 0 ? responseObj.success : responseObj.result_type !== void 0 ? responseObj.result_type !== "failure" : void 0;
     const details = data.tool_response_details;
     const detailsSuccess = details !== null && typeof details === "object" && !Array.isArray(details) ? details.success : void 0;
-    const textExitCode = copilotShellExitCode(toolName, toolResponse) ?? devinShellExitCode(toolName, toolResponse);
+    const textExitCode = copilotShellExitCode(toolName, toolResponse) ?? devinShellExitCode(toolName, toolResponse) ?? qwenShellExitCode(toolName, responseObj?.llmContent);
     const kiroExitCode = kiroShellExitCode(toolName, details);
     event = {
       mode: "post",
@@ -2477,6 +2493,8 @@ function processHook(raw, cliEvent) {
       error: redact(data.error ?? "unknown error"),
       isInterrupt: data.is_interrupt ?? false
     };
+    const failedExitCode = qwenShellExitCode(toolName, data.error);
+    if (failedExitCode !== void 0) event.toolOutput = { exitCode: failedExitCode };
     if (typeof data.duration_ms === "number" && Number.isFinite(data.duration_ms) && data.duration_ms >= 0) {
       event.nativeDurationMs = data.duration_ms;
     }
