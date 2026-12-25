@@ -70,6 +70,7 @@ function OutcomeMix({ mix }: { readonly mix: SkillOutcomeMix }): JSX.Element {
           <div
             key={key}
             className="flex items-center gap-2 text-[10px]"
+            role="img"
             aria-label={`${label}: ${summary || 'none'}`}
           >
             <span className="w-12 text-ink-subtle">{label}</span>
@@ -175,15 +176,11 @@ function SkillDetailPanels({
                 {formatRelativeTime(r.endedAt)}
               </td>
               <td className={TD}>{r.source === 'slash' ? 'Slash command' : 'Skill tool'}</td>
-              <td
-                className={TD}
-                title={
-                  r.outcomeSource === 'reported' && r.inferredOutcome !== r.outcome
-                    ? `Preflight inferred ${r.inferredOutcome}`
-                    : undefined
-                }
-              >
+              <td className={TD}>
                 {r.outcome} <span className="text-ink-muted">({r.outcomeSource})</span>
+                {r.outcomeSource === 'reported' && r.inferredOutcome !== r.outcome && (
+                  <span className="text-ink-muted"> · inferred {r.inferredOutcome}</span>
+                )}
                 {r.reason && <span className="text-ink-muted"> · {r.reason}</span>}
               </td>
               <td className={TD}>{r.toolCallCount}</td>
@@ -204,7 +201,7 @@ export function Skills(): JSX.Element {
   const [windowDays, setWindowDays] = useState<SkillsWindow>('30');
   const [selected, setSelected] = useState<string | null>(null);
   const days = Number(windowDays);
-  const { data, isLoading, error, refetch } = useQuery({
+  const { data, isLoading, isPlaceholderData, error, refetch } = useQuery({
     queryKey: qk.skills(days),
     queryFn: ({ signal }) => fetchSkills(days, signal),
     placeholderData: keepPreviousData,
@@ -249,7 +246,10 @@ export function Skills(): JSX.Element {
       )}
 
       {data && data.totalRuns > 0 && (
-        <div className="flex flex-col gap-3">
+        <div
+          aria-busy={isPlaceholderData}
+          className={`flex flex-col gap-3 transition-opacity ${isPlaceholderData ? 'opacity-50' : ''}`}
+        >
           <Panel
             title="Skills"
             subtitle={`${plural(data.totalRuns, 'run')} · ${plural(data.sessionCount, 'session')} active in the window`}
