@@ -13,6 +13,7 @@ import { useLiveStore } from './store/liveStore';
 import { Today } from './views/Today';
 import { Sessions } from './views/Sessions';
 import { History } from './views/History';
+import { Skills } from './views/Skills';
 import { Audit } from './views/Audit';
 import { Artifacts } from './views/Artifacts';
 import { GitEfficiency } from './views/GitEfficiency';
@@ -49,6 +50,7 @@ export function App(): JSX.Element {
               <Switch>
                 <Route path="/sessions" component={Sessions} />
                 <Route path="/history" component={History} />
+                <Route path="/skills" component={Skills} />
                 <Route path="/audit" component={Audit} />
                 <Route path="/artifacts" component={Artifacts} />
                 <Route path="/git" component={GitEfficiency} />

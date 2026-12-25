@@ -1465,6 +1465,74 @@ export const fetchCostPerTool = (
     signal,
   );
 
+// Mirrors src/dashboard/routes/skills-aggregate.ts (server source is not importable here).
+export type SkillOutcome = 'succeeded' | 'partial' | 'failed' | 'unknown';
+export type SkillOutcomeSource = 'reported' | 'inferred';
+export type SkillOutcomeMix = Record<SkillOutcomeSource, Record<SkillOutcome, number>>;
+
+interface SkillRunTotals {
+  readonly runs: number;
+  readonly costUsd: number;
+  readonly costPerRunUsd: number | null;
+  readonly toolCallCount: number;
+  readonly errorCount: number;
+  readonly outcomes: SkillOutcomeMix;
+  readonly lastRunAt: number;
+}
+
+export interface SkillRow extends SkillRunTotals {
+  readonly skillName: string;
+  readonly sessionCount: number;
+  readonly origin: 'plugin' | 'repo' | 'user' | null;
+  readonly owner: string | null;
+}
+
+export interface SkillVersionRow extends SkillRunTotals {
+  readonly hash: string | null;
+}
+
+export interface SkillRunRow {
+  readonly runId: string;
+  readonly sessionId: string;
+  readonly skillName: string;
+  readonly source: 'tool' | 'slash';
+  readonly hash?: string;
+  readonly startedAt: number;
+  readonly endedAt: number;
+  readonly toolCallCount: number;
+  readonly errorCount: number;
+  readonly costUsd: number;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly outcome: SkillOutcome;
+  readonly outcomeSource: SkillOutcomeSource;
+  readonly inferredOutcome: SkillOutcome;
+  readonly reason?: string;
+}
+
+export interface SkillsAggregate {
+  readonly windowDays: number;
+  readonly sessionCount: number;
+  readonly totalRuns: number;
+  readonly skills: readonly SkillRow[];
+}
+
+export interface SkillDetail {
+  readonly windowDays: number;
+  readonly skill: SkillRow | null;
+  readonly versions: readonly SkillVersionRow[];
+  readonly runs: readonly SkillRunRow[];
+}
+
+export const fetchSkills = (days: number, signal?: AbortSignal): Promise<SkillsAggregate> =>
+  getJson<SkillsAggregate>(`/api/skills?days=${days}`, signal);
+export const fetchSkillDetail = (
+  name: string,
+  days: number,
+  signal?: AbortSignal,
+): Promise<SkillDetail> =>
+  getJson<SkillDetail>(`/api/skills?days=${days}&skill=${encodeURIComponent(name)}`, signal);
+
 // Mirrors the real GET /api/settings handler response in
 // src/dashboard/routes/api-handler.ts (not importable — tsconfig.web.json
 // excludes server source). This is the full superset shape; Settings.tsx and
@@ -1822,6 +1890,8 @@ export const qk = {
   taskCompletion: ['task-completion'] as const,
   cacheHealth: ['cache-health'] as const,
   costPerTool: (days?: number) => ['cost-per-tool', days] as const,
+  skills: (days: number) => ['skills', days] as const,
+  skillDetail: (name: string, days: number) => ['skills', days, name] as const,
   settings: ['settings'] as const,
   artifacts: ['artifacts'] as const,
   sessionsLive: ['sessions', 'live'] as const,
