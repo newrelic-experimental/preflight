@@ -1157,7 +1157,9 @@ function normalizeCopilotCliPayload(data: HookInput, isCopilotEngine: boolean): 
 // Qwen Code's background memory agents run under the user's session, and their
 // calls are not the user's work. Only `prompt_id` (`<session>#<name>-<8 hex>#<n>`)
 // marks them. The names are the `runForkedAgent` calls in Qwen Code 0.31.1's npm
-// package; see docs/ADAPTERS.md, Qwen Code.
+// package; see docs/ADAPTERS.md, Qwen Code. Not gated on the engine env: an
+// unstamped Qwen hook would then record them, and no other engine sends a
+// `prompt_id` of this shape.
 const QWEN_MEMORY_AGENT_PROMPT_RE =
   /#managed-(?:auto-memory-(?:dreamer|extractor|remember)|memory-metadata-migrator|user-memory-dreamer)-[0-9a-f]{8}#\d+$/;
 
