@@ -332,9 +332,14 @@ test.describe('store with one session', () => {
     expect(log.errors).toEqual([]);
   });
 
-  test('Skills lists its run and drills into it', async ({ page, log }) => {
-    await page.goto('/skills');
-    await page.getByRole('button', { name: FIXTURE_SKILL_NAME }).click();
+  test('Skills opens the run a History skill row links to', async ({ page, log }) => {
+    await page.goto('/history');
+    await page.getByRole('link', { name: FIXTURE_SKILL_NAME }).click();
+    await expect(page).toHaveURL(`/skills?skill=${FIXTURE_SKILL_NAME}`);
+    await expect(page.getByRole('button', { name: FIXTURE_SKILL_NAME })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
     await expect(page.getByRole('table', { name: 'Versions' })).toContainText('e2e0fixture0');
     await expect(page.getByRole('table', { name: 'Runs' })).toContainText('(reported)');
     await log.settle([/^\/api\/skills$/]);

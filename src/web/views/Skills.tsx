@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { JSX, ReactNode } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { useLocation, useSearch } from 'wouter';
 import {
   fetchSkillDetail,
   fetchSkills,
@@ -199,7 +200,17 @@ function SkillDetailPanels({
 
 export function Skills(): JSX.Element {
   const [windowDays, setWindowDays] = useState<SkillsWindow>('30');
-  const [selected, setSelected] = useState<string | null>(null);
+  // The open skill lives in ?skill= so a link can open it and a reload keeps it open.
+  const search = useSearch();
+  const [location, navigate] = useLocation();
+  const selected = new URLSearchParams(search).get('skill') || null;
+  const setSelected = (name: string | null): void => {
+    const params = new URLSearchParams(search);
+    if (name === null) params.delete('skill');
+    else params.set('skill', name);
+    const query = params.toString();
+    navigate(query ? `${location}?${query}` : location, { replace: true });
+  };
   const days = Number(windowDays);
   const { data, isLoading, isPlaceholderData, error, refetch } = useQuery({
     queryKey: qk.skills(days),
