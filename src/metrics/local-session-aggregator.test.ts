@@ -61,13 +61,18 @@ class StubRepoResolver extends RepoNameResolver {
   }
 }
 
-function summariesOf(agg: LocalSessionAggregator, outcome = 'in progress') {
+function summariesOf(
+  agg: LocalSessionAggregator,
+  outcome = 'in progress',
+  overrides?: Partial<Parameters<LocalSessionAggregator['toSummaries']>[0]>,
+) {
   return agg.toSummaries({
     developer: 'tester',
     platform: 'copilot',
     outcome,
     repoResolver: new StubRepoResolver(),
     toolSelectionScorer: new ToolSelectionScorer(),
+    ...overrides,
   });
 }
 
@@ -1704,11 +1709,7 @@ describe('saved share', () => {
       cacheCreationTokens: 0,
       model: 'claude-sonnet-4-5-20250929',
     });
-    const summaries = agg.toSummaries({
-      developer: 'tester',
-      outcome: 'in progress',
-      repoResolver: new StubRepoResolver(),
-      toolSelectionScorer: new ToolSelectionScorer(),
+    const summaries = summariesOf(agg, 'in progress', {
       turnAttributionOf: (id) => attributor.getMetrics(id),
     });
     return { agg, summary: summaries[0]! };
@@ -1738,11 +1739,7 @@ describe('saved share', () => {
 
   it('writes no attribution when nothing was attributed to the session', () => {
     const { agg } = drainSkillTurn(1000);
-    const unattributed = agg.toSummaries({
-      developer: 'tester',
-      outcome: 'in progress',
-      repoResolver: new StubRepoResolver(),
-      toolSelectionScorer: new ToolSelectionScorer(),
+    const unattributed = summariesOf(agg, 'in progress', {
       turnAttributionOf: (id) => new TurnCostAttributor().getMetrics(id),
     });
     expect(unattributed[0]).not.toHaveProperty('attribution');

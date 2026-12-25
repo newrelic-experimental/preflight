@@ -687,13 +687,13 @@ export class LocalSessionAggregator {
         continue;
       const models = [...rollup.models];
       const turnAttribution = context.turnAttributionOf?.(rollup.sessionId);
-      const attribution =
-        turnAttribution && buildAttribution(turnAttribution, rollup.ledger.fold());
+      const built = turnAttribution && buildAttribution(turnAttribution, rollup.ledger.fold());
       // Omitted when empty: a present attribution counts the session's whole cost
       // in the dashboard's attribution rate, so an empty one would read as 0% attributed.
-      const hasAttribution =
-        attribution !== undefined &&
-        (Object.keys(attribution.buckets).length > 0 || attribution.highContextCostUsd > 0);
+      const attribution =
+        built && (Object.keys(built.buckets).length > 0 || built.highContextCostUsd > 0)
+          ? built
+          : undefined;
       out.push({
         sessionId: rollup.sessionId,
         sessionName: null,
@@ -768,7 +768,7 @@ export class LocalSessionAggregator {
         cacheSavingsUsd: cost.cacheSavingsUsd,
         ...(cost.usageLedger && { usageLedger: cost.usageLedger }),
         ...(rollup.skillRuns.length > 0 && { skillRuns: rollup.skillRuns }),
-        ...(hasAttribution && { attribution }),
+        ...(attribution && { attribution }),
         skillBreakdown: skillInvocationCounts(turnAttribution),
         efficiencyScore: null,
         antiPatterns: [],

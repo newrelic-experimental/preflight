@@ -3001,6 +3001,7 @@ async function main(): Promise<void> {
         backfillRecord: (record) => subagentAttribution.backfill(record),
         repoResolver: repoNameResolver,
         savesSession: (id) => !sessionsInEngineShare.has(id) && savesSession(id),
+        // An engine's attributor takes only the turns runOrHold admits, which its own share saves.
         ...(!options.stdio && { turnAttributionOf: (id) => turnCostAttributor.getMetrics(id) }),
       });
     };

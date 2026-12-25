@@ -7874,8 +7874,34 @@ describe('NrIngestManager tier wiring', () => {
 });
 
 describe('--local persisting the sessions it drains', () => {
-  it('saves how a call ended when a later process drains the post of a pre it timed out', async () => {
+  /** Runs one --local process until it drains `buffer`, then stops it the way a user would. */
+  const drainWithLocal = async (buffer: string, env: NodeJS.ProcessEnv): Promise<void> => {
     const { spawn } = await import('node:child_process');
+    const child = spawn(
+      process.execPath,
+      [resolve(__dirname, '..', 'dist', 'index.js'), '--local'],
+      {
+        env,
+        stdio: 'ignore',
+      },
+    );
+    try {
+      for (let i = 0; i < 80 && existsSync(buffer); i++)
+        await new Promise((r) => setTimeout(r, 250));
+      const exited = new Promise((r) => child.once('exit', r));
+      child.kill('SIGTERM');
+      await exited;
+    } finally {
+      child.kill('SIGKILL');
+    }
+  };
+  const savedSession = (storage: string, sessionId: string): Record<string, unknown> => {
+    const sessions = resolve(storage, 'sessions');
+    const name = readdirSync(sessions).find((f) => f.endsWith(`_${sessionId}.json`))!;
+    return JSON.parse(readFileSync(resolve(sessions, name), 'utf-8'));
+  };
+
+  it('saves how a call ended when a later process drains the post of a pre it timed out', async () => {
     const storage = mkdtempSync(join(tmpdir(), 'nr-local-split-'));
     const buffer = resolve(storage, 'buffer-split-session.jsonl');
     const call = { tool: 'Read', timestamp: Date.now(), sessionId: 'split-session' };
@@ -7891,31 +7917,13 @@ describe('--local persisting the sessions it drains', () => {
         buffer,
         JSON.stringify({ ...call, toolUseId: 'toolu_split', ...line }) + '\n',
       );
-      const child = spawn(
-        process.execPath,
-        [resolve(__dirname, '..', 'dist', 'index.js'), '--local'],
-        {
-          env,
-          stdio: ['ignore', 'ignore', 'ignore'],
-        },
-      );
-      try {
-        for (let i = 0; i < 80 && existsSync(buffer); i++)
-          await new Promise((r) => setTimeout(r, 250));
-        const exited = new Promise((r) => child.once('exit', r));
-        child.kill('SIGTERM');
-        await exited;
-      } finally {
-        child.kill('SIGKILL');
-      }
+      await drainWithLocal(buffer, env);
     };
     try {
       await drainInOwnProcess({ mode: 'pre' });
       await drainInOwnProcess({ mode: 'post', success: true });
 
-      const sessions = resolve(storage, 'sessions');
-      const name = readdirSync(sessions).find((f) => f.endsWith('_split-session.json'))!;
-      const saved = JSON.parse(readFileSync(resolve(sessions, name), 'utf-8'));
+      const saved = savedSession(storage, 'split-session');
       expect(saved).toMatchObject({ toolCallCount: 1, toolSuccessRate: 1 });
       expect(saved.timeline).toEqual([
         expect.objectContaining({ toolUseId: 'toolu_split', success: true }),
@@ -7926,7 +7934,6 @@ describe('--local persisting the sessions it drains', () => {
   }, 40000);
 
   it('saves the skill and tool cost of a session it drains', async () => {
-    const { spawn } = await import('node:child_process');
     const storage = mkdtempSync(join(tmpdir(), 'nr-local-attribution-'));
     const home = mkdtempSync(join(tmpdir(), 'nr-local-attribution-home-'));
     const sessionId = 'attributed-session';
@@ -7964,32 +7971,20 @@ describe('--local persisting the sessions it drains', () => {
       NEW_RELIC_ACCOUNT_ID: '',
     };
     for (const key of Object.keys(env)) if (key.startsWith('CLAUDE')) delete env[key];
-    const child = spawn(
-      process.execPath,
-      [resolve(__dirname, '..', 'dist', 'index.js'), '--local'],
-      {
-        env,
-        stdio: 'ignore',
-      },
-    );
     try {
-      for (let i = 0; i < 80 && existsSync(buffer); i++)
-        await new Promise((r) => setTimeout(r, 250));
-      const exited = new Promise((r) => child.once('exit', r));
-      child.kill('SIGTERM');
-      await exited;
+      await drainWithLocal(buffer, env);
 
-      const sessions = resolve(storage, 'sessions');
-      const name = readdirSync(sessions).find((f) => f.endsWith(`_${sessionId}.json`))!;
-      const saved = JSON.parse(readFileSync(resolve(sessions, name), 'utf-8'));
+      const saved = savedSession(storage, sessionId) as {
+        attribution?: { buckets: Record<string, Record<string, { costUsd: number }>> };
+        skillBreakdown?: Record<string, number>;
+      };
       expect(saved.attribution?.buckets).toMatchObject({
         skill: { 'review-pr': expect.objectContaining({ count: 1 }) },
         tool: { Skill: expect.objectContaining({ count: 1 }) },
       });
-      expect(saved.attribution.buckets.skill['review-pr'].costUsd).toBeGreaterThan(0);
+      expect(saved.attribution?.buckets.skill?.['review-pr']?.costUsd).toBeGreaterThan(0);
       expect(saved.skillBreakdown).toEqual({ 'review-pr': 1 });
     } finally {
-      child.kill('SIGKILL');
       rmSync(storage, { recursive: true, force: true });
       rmSync(home, { recursive: true, force: true });
     }
