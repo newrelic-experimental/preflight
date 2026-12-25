@@ -155,17 +155,20 @@ describe('Kiro CLI skill loads (recorded payloads)', () => {
   });
 });
 
-describe('Kiro CLI Power loads (recorded payloads)', () => {
-  it("opens a run named <power>:<skill> for a Power's skill and none for its steering file", () => {
-    const fixture = loadPlatformFixture('kiro-cli', 'power-skill-and-steering-load');
-    const { records, opened } = replay(fixture.events);
+describe('Kiro Power loads (recorded payloads)', () => {
+  it.each(['kiro-cli', 'kiro-ide'])(
+    "%s opens a run named <power>:<skill> for a Power's skill and none for its steering file",
+    (platform) => {
+      const fixture = loadPlatformFixture(platform, 'power-skill-and-steering-load');
+      const { records, opened } = replay(fixture.events);
 
-    expect(records.map((r) => [r.toolName, r.skillName])).toEqual([
-      ['Skill', 'pf-zebra:zebra-setup'],
-      ['kiro_powers', undefined],
-    ]);
-    expect(opened.map((s) => [s.name, s.source])).toEqual([['pf-zebra:zebra-setup', 'tool']]);
-  });
+      expect(records.map((r) => [r.toolName, r.skillName])).toEqual([
+        ['Skill', 'pf-zebra:zebra-setup'],
+        ['kiro_powers', undefined],
+      ]);
+      expect(opened.map((s) => [s.name, s.source])).toEqual([['pf-zebra:zebra-setup', 'tool']]);
+    },
+  );
 
   it('opens a run when the Power skill post arrives without its pre', () => {
     const fixture = loadPlatformFixture('kiro-cli', 'power-skill-and-steering-load');

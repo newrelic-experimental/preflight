@@ -37,8 +37,8 @@ import { canonicalPlatformName } from './platform-names.js';
  * `disclose_context` (Kiro CLI 3.10.2, captured live) is unmapped for the same
  * reason: it loads auto-included steering files as well as skills. The event
  * processor records it as `Skill` only once the response confirms a skill.
- * The same holds for a Power's `kiro_powers` skill read (Kiro CLI 3.14.0,
- * captured live, `kiro-cli/power-skill-and-steering-load`).
+ * The same holds for a Power's `kiro_powers` skill read (Kiro CLI 3.14.0 and
+ * Kiro IDE 1.7.76, captured live, `power-skill-and-steering-load`).
  */
 const KIRO_TOOL_MAP: Record<string, string> = {
   fsRead: 'Read',

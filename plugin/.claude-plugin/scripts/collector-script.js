@@ -2204,10 +2204,11 @@ function extractInputMeta(toolName, input) {
     case "disclose_context":
       if (typeof obj.name === "string") meta.skill = obj.name.slice(0, 128);
       break;
-    // Kiro CLI 3.14.0 reads a Power's skill through `kiro_powers` with
-    // `{"powerName", "action": "readSkill", "skillName"}`, and its steering
-    // files with `action: "readSteering"` (hook payloads captured live,
-    // test/fixtures/platforms/kiro-cli/power-skill-and-steering-load.json).
+    // Kiro CLI 3.14.0 and Kiro IDE 1.7.76 read a Power's skill through
+    // `kiro_powers` with `{"powerName", "action": "readSkill", "skillName"}`,
+    // and its steering files with `action: "readSteering"` (hook payloads
+    // captured live, kiro-cli/ and kiro-ide/power-skill-and-steering-load.json
+    // under test/fixtures/platforms).
     // The skill is kept as `<power>:<skill>`, the form a plugin skill takes.
     case "kiro_powers":
       if (obj.action === "readSkill" && typeof obj.powerName === "string" && typeof obj.skillName === "string") {
