@@ -1,0 +1,185 @@
+import { describe, expect, it } from 'vitest';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { SkillDetail, SkillRow, SkillsAggregate } from '../api/client';
+import { Skills } from './Skills';
+
+const NONE = { succeeded: 0, partial: 0, failed: 0, unknown: 0 };
+
+function makeRow(overrides: Partial<SkillRow> = {}): SkillRow {
+  return {
+    skillName: 'deploy',
+    runs: 4,
+    costUsd: 0.8,
+    costPerRunUsd: 0.2,
+    toolCallCount: 20,
+    errorCount: 1,
+    outcomes: {
+      reported: { ...NONE, succeeded: 1 },
+      inferred: { ...NONE, succeeded: 2, failed: 1 },
+    },
+    lastRunAt: Date.now() - 60_000,
+    sessionCount: 2,
+    origin: 'repo',
+    owner: null,
+    ...overrides,
+  };
+}
+
+const AGGREGATE: SkillsAggregate = {
+  windowDays: 30,
+  sessionCount: 8,
+  totalRuns: 4,
+  skills: [makeRow()],
+};
+
+const DETAIL: SkillDetail = {
+  windowDays: 30,
+  skill: makeRow(),
+  versions: [
+    { ...makeRow(), hash: 'abcdef0123456789' },
+    { ...makeRow({ runs: 1 }), hash: null },
+  ],
+  runs: [
+    {
+      runId: 'run-1',
+      sessionId: 'session-aaaa-bbbb',
+      skillName: 'deploy',
+      source: 'slash',
+      startedAt: Date.now() - 120_000,
+      endedAt: Date.now() - 60_000,
+      toolCallCount: 5,
+      errorCount: 0,
+      costUsd: 0.2,
+      inputTokens: 100,
+      outputTokens: 50,
+      outcome: 'succeeded',
+      outcomeSource: 'reported',
+      inferredOutcome: 'partial',
+    },
+  ],
+};
+
+/** The detail for one skill and window, its first version's hash naming both. */
+function detailFor(name: string, days: number): SkillDetail {
+  const [first, ...rest] = DETAIL.versions;
+  return {
+    ...DETAIL,
+    windowDays: days,
+    versions: [{ ...first, hash: `${name}-${days}d` }, ...rest],
+  };
+}
+
+/**
+ * Answers each request for its own window and skill, so a view that ignored either would
+ * show it. `hold` returns a promise a response for that window waits on.
+ */
+function renderSkills(
+  aggregate: (days: number) => SkillsAggregate = () => AGGREGATE,
+  hold?: (days: number) => Promise<void> | undefined,
+) {
+  const requests: string[] = [];
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: 0 } } });
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    requests.push(url);
+    const params = new URL(url, 'http://localhost').searchParams;
+    const days = Number(params.get('days'));
+    const skill = params.get('skill');
+    await hold?.(days);
+    const body = skill !== null ? detailFor(skill, days) : aggregate(days);
+    return new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
+  }) as typeof globalThis.fetch;
+  render(
+    <QueryClientProvider client={qc}>
+      <Skills />
+    </QueryClientProvider>,
+  );
+  return requests;
+}
+
+describe('Skills', () => {
+  it('explains when runs appear when the window has none', async () => {
+    renderSkills((days) => ({ windowDays: days, sessionCount: 3, totalRuns: 0, skills: [] }));
+    expect(await screen.findByText('No skill runs in the last 30 days.')).toBeInTheDocument();
+    expect(screen.getByText(/once its outcome is known/)).toBeInTheDocument();
+  });
+
+  it('shows runs, adoption, cost per run and outcomes split by source', async () => {
+    renderSkills();
+    const table = await screen.findByRole('table', { name: 'Skills' });
+    const row = within(table).getByRole('button', { name: 'deploy' }).closest('tr')!;
+    expect(row).toHaveTextContent('2 of 8 (25%)');
+    expect(row).toHaveTextContent('$0.20');
+    expect(within(row).getByRole('img', { name: 'Reported: 1 succeeded' })).toBeInTheDocument();
+    expect(
+      within(row).getByRole('img', { name: 'Inferred: 2 succeeded, 1 failed' }),
+    ).toBeInTheDocument();
+  });
+
+  it('marks the old window busy until the chosen one answers, then shows it', async () => {
+    let release = (): void => undefined;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const requests = renderSkills(
+      (days) =>
+        days === 7 ? { windowDays: 7, sessionCount: 1, totalRuns: 0, skills: [] } : AGGREGATE,
+      (days) => (days === 7 ? gate : undefined),
+    );
+    const table = await screen.findByRole('table', { name: 'Skills' });
+    await userEvent.click(screen.getByRole('tab', { name: '7d' }));
+    await waitFor(() => expect(table.closest('[aria-busy]')).toHaveAttribute('aria-busy', 'true'));
+    release();
+    expect(await screen.findByText('No skill runs in the last 7 days.')).toBeInTheDocument();
+    expect(requests).toEqual(['/api/skills?days=30', '/api/skills?days=7']);
+  });
+
+  it('asks for each skill and window the drill-down shows', async () => {
+    const requests = renderSkills(() => ({
+      ...AGGREGATE,
+      skills: [makeRow(), makeRow({ skillName: 'review' })],
+    }));
+    await userEvent.click(await screen.findByRole('button', { name: 'deploy' }));
+    expect(await screen.findByText('deploy-30d')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'review' }));
+    expect(await screen.findByText('review-30d')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('tab', { name: '7d' }));
+    expect(await screen.findByText('review-7d')).toBeInTheDocument();
+    expect(requests).toContain('/api/skills?days=7&skill=review');
+  });
+
+  it('encodes the skill name in the detail request', async () => {
+    const name = 'a b/c&d';
+    const requests = renderSkills(() => ({ ...AGGREGATE, skills: [makeRow({ skillName: name })] }));
+    await userEvent.click(await screen.findByRole('button', { name }));
+    await screen.findByRole('table', { name: 'Versions' });
+    expect(requests).toContain('/api/skills?days=30&skill=a%20b%2Fc%26d');
+  });
+
+  it('drills into a skill by version and newest runs', async () => {
+    const requests = renderSkills();
+    await userEvent.click(await screen.findByRole('button', { name: 'deploy' }));
+    const versions = await screen.findByRole('table', { name: 'Versions' });
+    expect(requests).toContain('/api/skills?days=30&skill=deploy');
+    expect(within(versions).getByText('deploy-30d')).toBeInTheDocument();
+    expect(within(versions).getByText('No file hash recorded')).toBeInTheDocument();
+    const runs = screen.getByRole('table', { name: 'Runs' });
+    expect(within(runs).getByText('Slash command')).toBeInTheDocument();
+    expect(within(runs).getByText('(reported)')).toBeInTheDocument();
+    expect(within(runs).getByText('(reported)').closest('td')).toHaveTextContent(
+      'succeeded (reported) · inferred partial',
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'deploy' }));
+    expect(screen.queryByRole('table', { name: 'Versions' })).toBeNull();
+  });
+
+  it('offers a retry when the list fails to load', async () => {
+    let failures = 1;
+    renderSkills(undefined, () =>
+      failures-- > 0 ? Promise.reject(new Error('offline')) : undefined,
+    );
+    expect(await screen.findByText('Error loading skills.')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByRole('table', { name: 'Skills' })).toBeInTheDocument();
+  });
+});

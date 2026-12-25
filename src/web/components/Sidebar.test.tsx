@@ -107,6 +107,23 @@ describe('Sidebar', () => {
     expect(audit).toHaveAttribute('aria-current', 'page');
   });
 
+  it('lists Skills after History and navigates to /skills', () => {
+    const onNavigate = vi.fn();
+    renderWithQuery(
+      <Sidebar
+        currentPath="/"
+        onNavigate={onNavigate}
+        connected={true}
+        theme="dark"
+        onToggleTheme={() => {}}
+      />,
+    );
+    const labels = screen.getAllByRole('button').map((b) => b.textContent);
+    expect(labels.indexOf('Skills')).toBe(labels.indexOf('History') + 1);
+    screen.getByText('Skills').closest('button')!.click();
+    expect(onNavigate).toHaveBeenCalledWith('/skills');
+  });
+
   it('shows ● live when connected=true', () => {
     renderWithQuery(
       <Sidebar
@@ -160,7 +177,7 @@ describe('Sidebar', () => {
       />,
     );
     const icons = container.querySelectorAll('nav button svg');
-    expect(icons.length).toBe(7);
+    expect(icons.length).toBe(8);
     for (const svg of Array.from(icons)) {
       expect(svg.getAttribute('aria-hidden')).toBe('true');
     }
