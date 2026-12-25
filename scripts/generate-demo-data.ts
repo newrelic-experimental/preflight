@@ -24,6 +24,8 @@ interface Persona {
   readonly platform: string;
   readonly project: string;
   readonly model: string;
+  /** The model a minority of tasks switch to. Defaults to a Claude model. */
+  readonly altModel?: string;
   readonly sessionsPerDay: number;
   readonly tasksPerSession: number;
   readonly costPerTaskUsd: number;
@@ -205,6 +207,7 @@ const PERSONAS: readonly Persona[] = [
     platform: 'qwen-code',
     project: 'infra-tooling',
     model: 'qwen3-coder-plus',
+    altModel: 'qwen3-coder-flash',
     sessionsPerDay: 1,
     tasksPerSession: 2,
     costPerTaskUsd: 0.9,
@@ -437,9 +440,8 @@ function main(): Promise<void> {
         const outcome = weighted(TASK_OUTCOMES);
         const model =
           rand() < 0.15
-            ? p.model === 'claude-haiku-4-5'
-              ? 'claude-sonnet-5'
-              : 'claude-haiku-4-5'
+            ? (p.altModel ??
+              (p.model === 'claude-haiku-4-5' ? 'claude-sonnet-5' : 'claude-haiku-4-5'))
             : p.model;
         const cost = p.costPerTaskUsd * OUTCOME_COST_FACTOR[outcome] * between(0.4, 1.9);
         const tokens = Math.round(cost * between(140_000, 220_000));
