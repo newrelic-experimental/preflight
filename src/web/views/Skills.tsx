@@ -146,13 +146,13 @@ function SkillDetailPanels({
     <div className="flex flex-col gap-3">
       <Panel
         title={`${name} by version`}
-        tooltip="A version is the hash of the skill file when the run started. Editing the file starts a new version."
+        tooltip="A version is the hash of the skill file when the run started. Editing the file starts a new version. Preflight records no hash under highSecurity, on some platforms, or when it cannot read the file."
       >
         <Table label="Versions" head={['Version', 'Runs', 'Cost / run', 'Outcomes', 'Last run']}>
           {data.versions.map((v) => (
             <tr key={v.hash ?? 'none'}>
               <td className={`${TD} font-mono`} title={v.hash ?? undefined}>
-                {v.hash ? v.hash.slice(0, 12) : 'No skill file found'}
+                {v.hash ? v.hash.slice(0, 12) : 'No file hash recorded'}
               </td>
               <td className={TD}>{v.runs}</td>
               <td className={TD}>{formatUsdOrDash(v.costPerRunUsd)}</td>
@@ -252,7 +252,7 @@ export function Skills(): JSX.Element {
         <div className="flex flex-col gap-3">
           <Panel
             title="Skills"
-            subtitle={`${plural(data.totalRuns, 'run')} in ${plural(data.sessionCount, 'session')}`}
+            subtitle={`${plural(data.totalRuns, 'run')} · ${plural(data.sessionCount, 'session')} active in the window`}
             tooltip="Reported outcomes come from the model calling nr_observe_report_skill_outcome. Inferred ones are Preflight's reading of the run's failed calls, retries, anti-patterns and reruns. Select a skill to see its versions and newest runs."
             action={<OutcomeLegend />}
           >

@@ -2,11 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { SkillDetail, SkillRow, SkillsAggregate } from '../api/client';
 import { Skills } from './Skills';
 
 const NONE = { succeeded: 0, partial: 0, failed: 0, unknown: 0 };
 
-function makeRow(overrides: Record<string, unknown> = {}) {
+function makeRow(overrides: Partial<SkillRow> = {}): SkillRow {
   return {
     skillName: 'deploy',
     runs: 4,
@@ -26,9 +27,14 @@ function makeRow(overrides: Record<string, unknown> = {}) {
   };
 }
 
-const AGGREGATE = { windowDays: 30, sessionCount: 8, totalRuns: 4, skills: [makeRow()] };
+const AGGREGATE: SkillsAggregate = {
+  windowDays: 30,
+  sessionCount: 8,
+  totalRuns: 4,
+  skills: [makeRow()],
+};
 
-const DETAIL = {
+const DETAIL: SkillDetail = {
   windowDays: 30,
   skill: makeRow(),
   versions: [
@@ -55,13 +61,15 @@ const DETAIL = {
   ],
 };
 
-function renderSkills(aggregate: unknown = AGGREGATE) {
+/** Answers each request for its own window, so a view that ignored the window would show it. */
+function renderSkills(aggregate: (days: number) => SkillsAggregate = () => AGGREGATE) {
   const requests: string[] = [];
   const qc = new QueryClient({ defaultOptions: { queries: { retry: 0 } } });
   globalThis.fetch = ((input: RequestInfo | URL) => {
     const url = String(input);
     requests.push(url);
-    const body = url.includes('skill=') ? DETAIL : aggregate;
+    const days = Number(new URL(url, 'http://localhost').searchParams.get('days'));
+    const body = url.includes('skill=') ? DETAIL : aggregate(days);
     return Promise.resolve(
       new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } }),
     );
@@ -76,7 +84,7 @@ function renderSkills(aggregate: unknown = AGGREGATE) {
 
 describe('Skills', () => {
   it('explains when runs appear when the window has none', async () => {
-    renderSkills({ windowDays: 30, sessionCount: 3, totalRuns: 0, skills: [] });
+    renderSkills((days) => ({ windowDays: days, sessionCount: 3, totalRuns: 0, skills: [] }));
     expect(await screen.findByText('No skill runs in the last 30 days.')).toBeInTheDocument();
     expect(screen.getByText(/once its outcome is known/)).toBeInTheDocument();
   });
@@ -91,13 +99,22 @@ describe('Skills', () => {
     expect(within(row).getByLabelText('Inferred: 2 succeeded, 1 failed')).toBeInTheDocument();
   });
 
-  it('asks for the chosen window', async () => {
-    const requests = renderSkills();
+  it('shows the chosen window', async () => {
+    const requests = renderSkills((days) =>
+      days === 7 ? { windowDays: 7, sessionCount: 1, totalRuns: 0, skills: [] } : AGGREGATE,
+    );
     await screen.findByRole('table', { name: 'Skills' });
     await userEvent.click(screen.getByRole('tab', { name: '7d' }));
-    await screen.findByRole('table', { name: 'Skills' });
-    expect(requests).toContain('/api/skills?days=30');
-    expect(requests).toContain('/api/skills?days=7');
+    expect(await screen.findByText('No skill runs in the last 7 days.')).toBeInTheDocument();
+    expect(requests).toEqual(['/api/skills?days=30', '/api/skills?days=7']);
+  });
+
+  it('encodes the skill name in the detail request', async () => {
+    const name = 'a b/c&d';
+    const requests = renderSkills(() => ({ ...AGGREGATE, skills: [makeRow({ skillName: name })] }));
+    await userEvent.click(await screen.findByRole('button', { name }));
+    await screen.findByRole('table', { name: 'Versions' });
+    expect(requests).toContain('/api/skills?days=30&skill=a%20b%2Fc%26d');
   });
 
   it('drills into a skill by version and newest runs', async () => {
@@ -106,7 +123,7 @@ describe('Skills', () => {
     const versions = await screen.findByRole('table', { name: 'Versions' });
     expect(requests).toContain('/api/skills?days=30&skill=deploy');
     expect(within(versions).getByText('abcdef012345')).toBeInTheDocument();
-    expect(within(versions).getByText('No skill file found')).toBeInTheDocument();
+    expect(within(versions).getByText('No file hash recorded')).toBeInTheDocument();
     const runs = screen.getByRole('table', { name: 'Runs' });
     expect(within(runs).getByText('Slash command')).toBeInTheDocument();
     expect(within(runs).getByText('(reported)')).toBeInTheDocument();
@@ -114,5 +131,7 @@ describe('Skills', () => {
       'title',
       'Preflight inferred partial',
     );
+    await userEvent.click(screen.getByRole('button', { name: 'deploy' }));
+    expect(screen.queryByRole('table', { name: 'Versions' })).toBeNull();
   });
 });
