@@ -272,6 +272,28 @@ describe('collector and event processor replaying VS Code agent hooks', () => {
     expect(prompts).toHaveLength(2);
   });
 
+  it("counts the user's next prompt when the subagent never reports back and no Stop comes", () => {
+    const events = vsCode('subagent');
+    const prompt = events.find((e) => e.hook === 'UserPromptSubmit')!;
+    const innerPost = events.findIndex(
+      (e) => e.hook === 'PostToolUse' && e.payload.tool_name === 'run_in_terminal',
+    );
+    const { prompts } = countCallsAndPrompts(
+      [...events.slice(0, innerPost + 1), prompt],
+      'copilot',
+    );
+    expect(prompts).toHaveLength(2);
+  });
+
+  it('counts a prompt the user types while the subagent runs, after its own nested prompt', () => {
+    const events = vsCode('subagent');
+    const prompt = events.find((e) => e.hook === 'UserPromptSubmit')!;
+    const isInnerPre = (e: FixtureEvent): boolean =>
+      e.hook === 'PreToolUse' && e.payload.tool_name === 'run_in_terminal';
+    const { prompts } = countCallsAndPrompts(insertAfter(events, isInnerPre, prompt), 'copilot');
+    expect(prompts).toHaveLength(2);
+  });
+
   it('counts a prompt again once the user skipped a subagent call', () => {
     const events = vsCode('subagent');
     const pre = events.find(
