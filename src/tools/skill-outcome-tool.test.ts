@@ -13,8 +13,8 @@ import {
   handleReportSkillOutcome,
   MAX_SKILL_OUTCOME_NOTES_CHARS,
   type SkillOutcomeReporter,
-  type SkillRunNoteSink,
 } from './skill-outcome-tool.js';
+import type { NrIngestManager } from '../transport/nr-ingest.js';
 import { registerWorkflowTools } from './workflow-tools.js';
 
 const SESSION = 'sess-tool';
@@ -234,7 +234,7 @@ describe('createSkillNotesRecorder()', () => {
     return loadMcpConfig({ config: path });
   };
   const recordWith = (config: Pick<McpServerConfig, 'recordContent'>) => {
-    const ingestSkillRunNote = jest.fn<SkillRunNoteSink['ingestSkillRunNote']>();
+    const ingestSkillRunNote = jest.fn<NrIngestManager['ingestSkillRunNote']>();
     const recordNotes = createSkillNotesRecorder(
       () => config,
       () => ({ ingestSkillRunNote }),
@@ -252,24 +252,21 @@ describe('createSkillNotesRecorder()', () => {
     });
   });
 
-  it('drops the notes when the loaded config does not record content', () => {
-    const { kept, ingestSkillRunNote } = recordWith(configFrom({ recordContent: false }));
-    expect(kept).toBe(false);
-    expect(ingestSkillRunNote).not.toHaveBeenCalled();
-  });
-
-  it('drops the notes under highSecurity even when the file turns recordContent on', () => {
-    const { kept, ingestSkillRunNote } = recordWith(
-      configFrom({ highSecurity: true, recordContent: true }),
-    );
-    expect(kept).toBe(false);
-    expect(ingestSkillRunNote).not.toHaveBeenCalled();
-  });
-
-  it('drops the notes under highSecurity from the environment over a recording file', () => {
-    process.env.NEW_RELIC_AI_HIGH_SECURITY = 'true';
-    process.env.NEW_RELIC_AI_MCP_RECORD_CONTENT = 'true';
-    const { kept, ingestSkillRunNote } = recordWith(configFrom({ recordContent: true }));
+  it.each([
+    ['the loaded config does not record content', { recordContent: false }, {}],
+    [
+      'highSecurity is on, even when the file turns recordContent on',
+      { highSecurity: true, recordContent: true },
+      {},
+    ],
+    [
+      'highSecurity comes from the environment, over a recording file and env',
+      { recordContent: true },
+      { NEW_RELIC_AI_HIGH_SECURITY: 'true', NEW_RELIC_AI_MCP_RECORD_CONTENT: 'true' },
+    ],
+  ])('drops the notes when %s', (_name, file, env) => {
+    Object.assign(process.env, env);
+    const { kept, ingestSkillRunNote } = recordWith(configFrom(file));
     expect(kept).toBe(false);
     expect(ingestSkillRunNote).not.toHaveBeenCalled();
   });
