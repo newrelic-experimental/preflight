@@ -6,6 +6,7 @@ import { resolve } from 'node:path';
 import {
   eventsFor,
   hookStdin,
+  listPlatformFixtures,
   loadPlatformFixture,
   type PlatformFixture,
 } from '../../test/fixtures/platforms/platform-fixture.js';
@@ -20,6 +21,7 @@ const originalEnv = { ...process.env };
 beforeEach(() => {
   jest.spyOn(console, 'error').mockImplementation(() => undefined);
   jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
+  jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
   tmpDir = resolve(
     tmpdir(),
     `nr-fixture-hook-${Date.now()}-${Math.random().toString(36).slice(2)}`,
@@ -37,10 +39,7 @@ afterEach(() => {
   process.env = { ...originalEnv };
 });
 
-/** Pipes every event of a recorded session through the collector as the platform's hook command would. */
-function replay(fixture: PlatformFixture, platformStamp: string): BufferLine[] {
-  process.env.NEW_RELIC_AI_PLATFORM = platformStamp;
-  for (const event of fixture.events) processHook(hookStdin(event));
+function readBuffer(): BufferLine[] {
   if (!existsSync(bufferPath)) return [];
   return readFileSync(bufferPath, 'utf8')
     .split('\n')
@@ -48,8 +47,208 @@ function replay(fixture: PlatformFixture, platformStamp: string): BufferLine[] {
     .map((line) => JSON.parse(line) as BufferLine);
 }
 
+/**
+ * Pipes every event of a recorded session through the collector as the
+ * platform's hook command would, with the platform stamp the hook command sets
+ * (none for Claude Code, whose hook the collector knows from its environment).
+ */
+function replay(fixture: PlatformFixture, platformStamp?: string): BufferLine[] {
+  if (platformStamp !== undefined) process.env.NEW_RELIC_AI_PLATFORM = platformStamp;
+  for (const event of fixture.events) processHook(hookStdin(event));
+  return readBuffer();
+}
+
 const toolLines = (lines: BufferLine[], mode: 'pre' | 'post'): BufferLine[] =>
   lines.filter((l) => l.mode === mode);
+
+/**
+ * Replays a Claude Code recording under the env names its hook saw. Jest's
+ * global setup has already removed the runner's own `CLAUDE*` names. A
+ * recording keeps names, not values, so `CLAUDE_CODE_SESSION_ID` is set to
+ * the session the payloads name, as it is for a hook Claude Code runs.
+ */
+function replayClaudeCode(fixture: PlatformFixture): BufferLine[] {
+  const sessionId = String(fixture.events[0]!.payload.session_id);
+  for (const name of fixture.hookEnvNames) {
+    process.env[name] = name === 'CLAUDE_CODE_SESSION_ID' ? sessionId : '1';
+  }
+  return replay(fixture);
+}
+
+const replayClaudeCodeScenario = (scenario: string): BufferLine[] =>
+  replayClaudeCode(loadPlatformFixture('claude-code', scenario));
+
+describe.each(
+  listPlatformFixtures()
+    .filter(([platform]) => platform === 'claude-code')
+    .map(([, scenario]) => [scenario]),
+)('collector replaying claude-code/%s', (scenario) => {
+  const fixture = loadPlatformFixture('claude-code', scenario);
+
+  it('stamps every line claude-code from the hook environment alone', () => {
+    const lines = replayClaudeCode(fixture);
+    expect(lines.length).toBeGreaterThan(0);
+    expect(new Set(lines.map((l) => l.platform))).toEqual(new Set(['claude-code']));
+    expect(new Set(lines.map((l) => l.sessionId))).toEqual(
+      new Set(fixture.events.map((e) => e.payload.session_id)),
+    );
+  });
+
+  it('records every tool call under the name and id Claude Code sent', () => {
+    const lines = replayClaudeCode(fixture);
+    const sent = (hooks: string[]) =>
+      fixture.events
+        .filter((e) => hooks.includes(e.hook))
+        .map((e) => [e.payload.tool_name, e.payload.tool_use_id]);
+    expect(toolLines(lines, 'pre').map((l) => [l.tool, l.toolUseId])).toEqual(sent(['PreToolUse']));
+    expect(toolLines(lines, 'post').map((l) => [l.tool, l.toolUseId])).toEqual(
+      sent(['PostToolUse', 'PostToolUseFailure']),
+    );
+  });
+
+  it('keeps the prompt text out of the buffer', () => {
+    const prompt = eventsFor(fixture, 'UserPromptSubmit')[0]!.payload.prompt;
+    const needle = JSON.stringify(prompt).slice(1, -1);
+    replayClaudeCode(fixture);
+    expect(readFileSync(bufferPath, 'utf8')).not.toContain(needle);
+  });
+});
+
+describe('collector replaying Claude Code file and shell tools', () => {
+  const pre = (scenario: string, tool: string): Record<string, unknown> =>
+    toolLines(replayClaudeCodeScenario(scenario), 'pre').find((l) => l.tool === tool)!
+      .toolInput as Record<string, unknown>;
+
+  it('records the file a Read opened', () => {
+    expect(pre('read-edit-shell', 'Read')).toEqual({ file_path: '/work/project/notes.txt' });
+  });
+
+  it('records the file and the sizes of an Edit, and no text', () => {
+    const input = pre('read-edit-shell', 'Edit');
+    expect(input).toEqual({
+      file_path: '/work/project/notes.txt',
+      oldStringLength: 'beta'.length,
+      oldLineCount: 1,
+      newStringLength: 'gamma'.length,
+      newLineCount: 1,
+      isDelete: false,
+      replace_all: false,
+    });
+  });
+
+  it('records the command and its classification of a Bash call on the pre and the post', () => {
+    const lines = replayClaudeCodeScenario('read-edit-shell').filter((l) => l.tool === 'Bash');
+    expect(lines.map((l) => l.mode)).toEqual(['pre', 'post']);
+    for (const line of lines) {
+      expect(line.toolInput).toMatchObject({
+        command: "printf 'delta\\n' >> notes.txt",
+        bashDestructive: false,
+        bashNetwork: false,
+      });
+    }
+  });
+
+  it('records the file and the length of what a Write created, and no text', () => {
+    const input = pre('write-glob-grep', 'Write');
+    expect(input).toEqual({
+      file_path: '/work/project/src/colors.txt',
+      contentLength: 'red\ngreen\nblue\n'.length,
+      lineCount: 3,
+    });
+  });
+
+  it('records the pattern of a Glob and no file', () => {
+    const input = pre('write-glob-grep', 'Glob');
+    expect(input).toEqual({ pattern: 'src/*.txt' });
+  });
+
+  it('records the pattern, root and mode of each Grep', () => {
+    const greps = toolLines(replayClaudeCodeScenario('write-glob-grep'), 'pre').filter(
+      (l) => l.tool === 'Grep',
+    );
+    expect(greps.map((l) => l.toolInput)).toEqual([
+      { pattern: 'e', path: '/work/project/src/colors.txt', output_mode: 'content' },
+      { pattern: 'zzz', output_mode: 'files_with_matches' },
+    ]);
+  });
+});
+
+describe('collector replaying Claude Code calls that fail', () => {
+  it('records a Bash exiting 3 and a Read of a missing file as failed posts with the error text', () => {
+    const fixture = loadPlatformFixture('claude-code', 'failed-shell-missing-read');
+    const sent = eventsFor(fixture, 'PostToolUseFailure');
+    const posts = toolLines(replayClaudeCode(fixture), 'post');
+    expect(posts.map((l) => [l.tool, l.success, l.error, l.isInterrupt])).toEqual(
+      sent.map((e) => [e.payload.tool_name, false, e.payload.error, false]),
+    );
+    expect(posts.map((l) => l.tool)).toEqual(['Bash', 'Read']);
+  });
+
+  it('records nothing for an Edit whose text is not in the file, since no hook fires for it', () => {
+    const lines = replayClaudeCodeScenario('failed-edit-not-found');
+    expect(lines.map((l) => l.mode)).toEqual(['session_start', 'user_prompt_submit', 'stop']);
+  });
+
+  it('records the pre of an Edit refused for approval and no post, because none is sent', () => {
+    const lines = replayClaudeCodeScenario('denied-edit');
+    const edits = lines.filter((l) => l.tool === 'Edit');
+    // The recorded PermissionRequest carries no tool_use_id, so the collector
+    // drops it. Once it is paired another way, expect a permission_request here.
+    expect(edits.map((l) => l.mode)).toEqual(['pre']);
+  });
+});
+
+describe('collector replaying a Claude Code subagent', () => {
+  const fixture = loadPlatformFixture('claude-code', 'subagent');
+  const lines = (): BufferLine[] => replayClaudeCode(fixture);
+
+  it('records the metadata of the Agent call on its pre, and no prompt text', () => {
+    const sentInput = eventsFor(fixture, 'PreToolUse')[0]!.payload.tool_input as {
+      description: string;
+      prompt: string;
+    };
+    const agent = toolLines(lines(), 'pre').find((l) => l.tool === 'Agent')!;
+    expect(agent.toolInput).toEqual({
+      description: sentInput.description,
+      subagent_type: 'general-purpose',
+      promptLength: sentInput.prompt.length,
+      run_in_background: false,
+    });
+    expect(agent.agentId).toBeUndefined();
+    expect(agent.agentType).toBeUndefined();
+  });
+
+  it('records the result length of the Agent call and the id of the subagent it spawned', () => {
+    const post = toolLines(lines(), 'post').find((l) => l.tool === 'Agent')!;
+    expect(post.toolOutput).toEqual({
+      agentResultLength: 'src/colors.txt'.length,
+      spawnedAgentId: '00000000-0000-4000-8000-000000000002',
+    });
+  });
+
+  it("files the subagent's own call under its agent id and type", () => {
+    const glob = lines().filter((l) => l.tool === 'Glob');
+    expect(glob.map((l) => [l.mode, l.agentId, l.agentType])).toEqual([
+      ['pre', '00000000-0000-4000-8000-000000000002', 'general-purpose'],
+      ['post', '00000000-0000-4000-8000-000000000002', 'general-purpose'],
+    ]);
+  });
+});
+
+describe('collector replaying Claude Code skill runs', () => {
+  it('records the name of a skill the Skill tool loaded', () => {
+    const pre = toolLines(replayClaudeCodeScenario('skill-load'), 'pre');
+    expect(pre.map((l) => [l.tool, l.toolInput])).toEqual([['Skill', { skill: 'greet' }]]);
+  });
+
+  it('records a skill typed as a slash command from the prompt, with no tool call', () => {
+    const lines = replayClaudeCodeScenario('skill-slash-command');
+    expect(lines.filter((l) => l.mode === 'user_prompt_submit')).toEqual([
+      expect.objectContaining({ slashCommand: 'greet' }),
+    ]);
+    expect(lines.filter((l) => l.mode === 'pre' || l.mode === 'post')).toEqual([]);
+  });
+});
 
 // Kiro CLI engine v3 numbers its calls from 3.12.1 on. The 3.10.2 subagent
 // recordings and engine v2 carry no id, so the collector mints one.

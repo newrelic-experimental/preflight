@@ -34,6 +34,7 @@ function main(): void {
       surface: { type: 'string' },
       'project-dir': { type: 'string' },
       'tool-home': { type: 'string' },
+      'exclude-env': { type: 'string' },
       'tool-version': { type: 'string' },
       scenario: { type: 'string' },
       description: { type: 'string' },
@@ -55,6 +56,10 @@ function main(): void {
     homeDir: homedir(),
     projectDir: values['project-dir'],
     toolHome: values['tool-home'],
+    excludeEnvNames: values['exclude-env']
+      ?.split(',')
+      .map((name) => name.trim())
+      .filter(Boolean),
   });
   const fixture = parsePlatformFixture({
     meta: {

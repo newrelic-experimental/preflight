@@ -15,7 +15,7 @@ import {
   CALL_PLACEHOLDER_PATTERN,
   fixtureTimestamp,
   fixtureTimestampIso,
-  HOOK_ENV_NAME_PATTERN,
+  hookEnvNamePattern,
   PROMPT_PLACEHOLDER_PATTERN,
   SESSION_PLACEHOLDER_PATTERN,
   UUID_PATTERN,
@@ -109,7 +109,7 @@ describe.each(listPlatformFixtures())('corpus fixture %s/%s', (platform, scenari
 
   it('records only env names a platform detector could key on', () => {
     for (const name of fixture.hookEnvNames) {
-      expect(name).toMatch(HOOK_ENV_NAME_PATTERN);
+      expect(name).toMatch(hookEnvNamePattern(platform));
     }
   });
 });
