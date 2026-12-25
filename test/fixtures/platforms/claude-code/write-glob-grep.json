@@ -1,0 +1,309 @@
+{
+  "meta": {
+    "platform": "claude-code",
+    "surface": "cli",
+    "toolVersion": "2.1.352",
+    "capturedOn": "2026-12-25",
+    "scenario": "write-glob-grep",
+    "description": "Create a file with Write, list it with Glob, then Grep it in content mode and Grep for a pattern nothing matches in files_with_matches mode",
+    "hookLabelSource": "payload"
+  },
+  "hookEnvNames": [
+    "CLAUDECODE",
+    "CLAUDE_CODE_CHILD_NOTES_DIR",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_MESSAGING_SOCKET",
+    "CLAUDE_CODE_MESSAGING_TOKEN",
+    "CLAUDE_CODE_SESSION_ATTENDED",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS",
+    "CLAUDE_EFFORT",
+    "CLAUDE_ENV_FILE",
+    "CLAUDE_PID",
+    "CLAUDE_PROJECT_DIR"
+  ],
+  "events": [
+    {
+      "hook": "SessionStart",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "SessionStart",
+        "source": "startup"
+      }
+    },
+    {
+      "hook": "UserPromptSubmit",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "prompt_id": "fixture-prompt-0001",
+        "permission_mode": "default",
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": "Use the Write tool to create src/colors.txt containing the three lines red, green, blue. Then use the Glob tool with pattern src/*.txt. Then use the Grep tool with pattern 'e' on src/colors.txt with output_mode content. Then use the Grep tool with pattern 'zzz' and output_mode files_with_matches. Do nothing else and reply DONE."
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "prompt_id": "fixture-prompt-0001",
+        "permission_mode": "default",
+        "effort": {
+          "level": "medium"
+        },
+        "model": "claude-sonnet-5-5",
+        "context_window": {
+          "context_window_size": 1000000
+        },
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Write",
+        "tool_input": {
+          "file_path": "/work/project/src/colors.txt",
+          "content": "red\ngreen\nblue\n"
+        },
+        "tool_use_id": "toolu_fixture-call-0001"
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "prompt_id": "fixture-prompt-0001",
+        "permission_mode": "default",
+        "effort": {
+          "level": "medium"
+        },
+        "model": "claude-sonnet-5-5",
+        "context_window": {
+          "context_window_size": 1000000
+        },
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Write",
+        "tool_input": {
+          "file_path": "/work/project/src/colors.txt",
+          "content": "red\ngreen\nblue\n"
+        },
+        "tool_response": {
+          "type": "create",
+          "filePath": "/work/project/src/colors.txt",
+          "content": "red\ngreen\nblue\n",
+          "structuredPatch": [],
+          "originalFile": null,
+          "userModified": false
+        },
+        "tool_use_id": "toolu_fixture-call-0001",
+        "duration_ms": 2
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "prompt_id": "fixture-prompt-0001",
+        "permission_mode": "default",
+        "effort": {
+          "level": "medium"
+        },
+        "model": "claude-sonnet-5-5",
+        "context_window": {
+          "context_window_size": 1000000
+        },
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Glob",
+        "tool_input": {
+          "pattern": "src/*.txt"
+        },
+        "tool_use_id": "toolu_fixture-call-0002"
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "prompt_id": "fixture-prompt-0001",
+        "permission_mode": "default",
+        "effort": {
+          "level": "medium"
+        },
+        "model": "claude-sonnet-5-5",
+        "context_window": {
+          "context_window_size": 1000000
+        },
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Glob",
+        "tool_input": {
+          "pattern": "src/*.txt"
+        },
+        "tool_response": {
+          "filenames": ["src/colors.txt"],
+          "durationMs": 29,
+          "numFiles": 1,
+          "truncated": false,
+          "totalMatches": 1,
+          "countIsComplete": true
+        },
+        "tool_use_id": "toolu_fixture-call-0002",
+        "duration_ms": 30
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "prompt_id": "fixture-prompt-0001",
+        "permission_mode": "default",
+        "effort": {
+          "level": "medium"
+        },
+        "model": "claude-sonnet-5-5",
+        "context_window": {
+          "context_window_size": 1000000
+        },
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Grep",
+        "tool_input": {
+          "pattern": "e",
+          "path": "/work/project/src/colors.txt",
+          "output_mode": "content"
+        },
+        "tool_use_id": "toolu_fixture-call-0003"
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "prompt_id": "fixture-prompt-0001",
+        "permission_mode": "default",
+        "effort": {
+          "level": "medium"
+        },
+        "model": "claude-sonnet-5-5",
+        "context_window": {
+          "context_window_size": 1000000
+        },
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Grep",
+        "tool_input": {
+          "pattern": "e",
+          "path": "/work/project/src/colors.txt",
+          "output_mode": "content"
+        },
+        "tool_response": {
+          "mode": "content",
+          "numFiles": 0,
+          "filenames": [],
+          "content": "1:red\n2:green\n3:blue",
+          "numLines": 3,
+          "totalLines": 3
+        },
+        "tool_use_id": "toolu_fixture-call-0003",
+        "duration_ms": 33
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "prompt_id": "fixture-prompt-0001",
+        "permission_mode": "default",
+        "effort": {
+          "level": "medium"
+        },
+        "model": "claude-sonnet-5-5",
+        "context_window": {
+          "context_window_size": 1000000
+        },
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Grep",
+        "tool_input": {
+          "pattern": "zzz",
+          "output_mode": "files_with_matches"
+        },
+        "tool_use_id": "toolu_fixture-call-0004"
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "prompt_id": "fixture-prompt-0001",
+        "permission_mode": "default",
+        "effort": {
+          "level": "medium"
+        },
+        "model": "claude-sonnet-5-5",
+        "context_window": {
+          "context_window_size": 1000000
+        },
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Grep",
+        "tool_input": {
+          "pattern": "zzz",
+          "output_mode": "files_with_matches"
+        },
+        "tool_response": {
+          "mode": "files_with_matches",
+          "filenames": [],
+          "numFiles": 0,
+          "totalFiles": 0
+        },
+        "tool_use_id": "toolu_fixture-call-0004",
+        "duration_ms": 28
+      }
+    },
+    {
+      "hook": "Stop",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "prompt_id": "fixture-prompt-0001",
+        "permission_mode": "default",
+        "effort": {
+          "level": "medium"
+        },
+        "model": "claude-sonnet-5-5",
+        "context_window": {
+          "context_window_size": 1000000
+        },
+        "hook_event_name": "Stop",
+        "stop_hook_active": false,
+        "last_assistant_message": "DONE",
+        "background_tasks": [],
+        "session_crons": []
+      }
+    },
+    {
+      "hook": "SessionEnd",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "prompt_id": "fixture-prompt-0001",
+        "hook_event_name": "SessionEnd",
+        "reason": "other"
+      }
+    }
+  ]
+}

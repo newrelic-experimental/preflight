@@ -4,6 +4,7 @@ import {
   listPlatformFixtures,
   loadPlatformFixture,
 } from '../../test/fixtures/platforms/platform-fixture.js';
+import { CLAUDE_CODE_ENV_SIGNALS, ClaudeCodeAdapter } from './claude-code-adapter.js';
 import { CopilotAdapter } from './copilot-adapter.js';
 import { DevinAdapter } from './devin-adapter.js';
 import { KiroAdapter } from './kiro-adapter.js';
@@ -17,6 +18,20 @@ import type { PlatformAdapter } from './types.js';
  * quietly turn a metric to zero.
  */
 const EXPECTED_RECORDED_NAME: Record<string, Record<string, string>> = {
+  // Claude Code's names are the canonical ones, and its adapter maps nothing,
+  // MCP tools (`mcp__<server>__<tool>`) and ToolSearch included.
+  'claude-code': {
+    Read: 'Read',
+    Edit: 'Edit',
+    Write: 'Write',
+    Bash: 'Bash',
+    Glob: 'Glob',
+    Grep: 'Grep',
+    Agent: 'Agent',
+    Skill: 'Skill',
+    ToolSearch: 'ToolSearch',
+    mcp__echo__echo: 'mcp__echo__echo',
+  },
   'kiro-cli': {
     read_file: 'Read',
     fs_write: 'Write',
@@ -105,6 +120,7 @@ const UNMAPPED_ON_PURPOSE: Record<string, Record<string, string>> = {
  * `CopilotAdapter`, and so do the repository-level ones.
  */
 function adapterFor(platform: string): PlatformAdapter {
+  if (platform === 'claude-code') return new ClaudeCodeAdapter();
   if (platform.startsWith('kiro')) return new KiroAdapter();
   if (platform.startsWith('devin')) return new DevinAdapter();
   if (platform === 'qwen-code') return new QwenCodeAdapter();
@@ -152,3 +168,32 @@ describe.each(Object.keys(EXPECTED_RECORDED_NAME))('%s recorded tool names', (pl
     });
   }
 });
+
+describe.each(listPlatformFixtures().filter(([dir]) => dir === 'claude-code'))(
+  'Claude Code hook environment in %s/%s',
+  (dir, scenario) => {
+    const { hookEnvNames } = loadPlatformFixture(dir, scenario);
+
+    it('holds the three current detection signals, and not the two kept for older builds', () => {
+      expect(CLAUDE_CODE_ENV_SIGNALS.filter((name) => hookEnvNames.includes(name))).toEqual([
+        'CLAUDECODE',
+        'CLAUDE_CODE_ENTRYPOINT',
+        'CLAUDE_CODE_SESSION_ID',
+      ]);
+    });
+
+    it('is detected as Claude Code from those names alone', () => {
+      const saved = { ...process.env };
+      try {
+        for (const name of Object.keys(process.env)) {
+          if (name.startsWith('CLAUDE') || name === 'MCP_CLIENT') delete process.env[name];
+        }
+        expect(new ClaudeCodeAdapter().isSupported()).toBe(false);
+        for (const name of hookEnvNames) process.env[name] = '1';
+        expect(new ClaudeCodeAdapter().isSupported()).toBe(true);
+      } finally {
+        process.env = saved;
+      }
+    });
+  },
+);

@@ -1,0 +1,288 @@
+{
+  "meta": {
+    "platform": "claude-code",
+    "surface": "cli",
+    "toolVersion": "2.1.352",
+    "capturedOn": "2026-12-25",
+    "scenario": "subagent",
+    "description": "An Agent call whose general-purpose subagent lists files with Glob",
+    "hookLabelSource": "payload"
+  },
+  "hookEnvNames": [
+    "CLAUDECODE",
+    "CLAUDE_CODE_CHILD_NOTES_DIR",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_MESSAGING_SOCKET",
+    "CLAUDE_CODE_MESSAGING_TOKEN",
+    "CLAUDE_CODE_SESSION_ATTENDED",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS",
+    "CLAUDE_EFFORT",
+    "CLAUDE_ENV_FILE",
+    "CLAUDE_PID",
+    "CLAUDE_PROJECT_DIR"
+  ],
+  "events": [
+    {
+      "hook": "SessionStart",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "hook_event_name": "SessionStart",
+        "source": "startup"
+      }
+    },
+    {
+      "hook": "UserPromptSubmit",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "prompt_id": "fixture-prompt-0001",
+        "permission_mode": "default",
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": "Use the Agent tool with subagent_type general-purpose to have a subagent list the .txt files in src using the Glob tool and report them. Do nothing else yourself and reply with what it found."
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "prompt_id": "fixture-prompt-0001",
+        "permission_mode": "default",
+        "effort": {
+          "level": "medium"
+        },
+        "model": "claude-sonnet-5-5",
+        "context_window": {
+          "context_window_size": 1000000
+        },
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Agent",
+        "tool_input": {
+          "description": "List txt files in src",
+          "prompt": "Use the Glob tool (pattern \"src/**/*.txt\", path /work/project) to list the .txt files in the src directory. Report the list of files found, nothing else.",
+          "subagent_type": "general-purpose",
+          "run_in_background": false
+        },
+        "tool_use_id": "toolu_fixture-call-0001"
+      }
+    },
+    {
+      "hook": "SubagentStart",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "prompt_id": "fixture-prompt-0001",
+        "agent_id": "00000000-0000-4000-8000-000000000002",
+        "agent_type": "general-purpose",
+        "hook_event_name": "SubagentStart"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "prompt_id": "fixture-prompt-0001",
+        "permission_mode": "default",
+        "agent_id": "00000000-0000-4000-8000-000000000002",
+        "agent_type": "general-purpose",
+        "effort": {
+          "level": "medium"
+        },
+        "model": "claude-sonnet-5-5",
+        "context_window": {
+          "context_window_size": 1000000
+        },
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Glob",
+        "tool_input": {
+          "pattern": "src/**/*.txt",
+          "path": "/work/project"
+        },
+        "tool_use_id": "toolu_fixture-call-0002"
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "prompt_id": "fixture-prompt-0001",
+        "permission_mode": "default",
+        "agent_id": "00000000-0000-4000-8000-000000000002",
+        "agent_type": "general-purpose",
+        "effort": {
+          "level": "medium"
+        },
+        "model": "claude-sonnet-5-5",
+        "context_window": {
+          "context_window_size": 1000000
+        },
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Glob",
+        "tool_input": {
+          "pattern": "src/**/*.txt",
+          "path": "/work/project"
+        },
+        "tool_response": {
+          "filenames": ["src/colors.txt"],
+          "durationMs": 21,
+          "numFiles": 1,
+          "truncated": false,
+          "totalMatches": 1,
+          "countIsComplete": true
+        },
+        "tool_use_id": "toolu_fixture-call-0002",
+        "duration_ms": 21
+      }
+    },
+    {
+      "hook": "SubagentStop",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "prompt_id": "fixture-prompt-0001",
+        "permission_mode": "default",
+        "agent_id": "00000000-0000-4000-8000-000000000002",
+        "agent_type": "general-purpose",
+        "effort": {
+          "level": "medium"
+        },
+        "model": "claude-sonnet-5-5",
+        "context_window": {
+          "context_window_size": 1000000
+        },
+        "hook_event_name": "SubagentStop",
+        "stop_hook_active": false,
+        "agent_transcript_path": "/work/tool-home/projects/-work-project/00000000-0000-4000-8000-000000000001/subagents/agent-00000000-0000-4000-8000-000000000002.jsonl",
+        "last_assistant_message": "src/colors.txt",
+        "background_tasks": [],
+        "session_crons": []
+      }
+    },
+    {
+      "hook": "PostToolUse",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "prompt_id": "fixture-prompt-0001",
+        "permission_mode": "default",
+        "effort": {
+          "level": "medium"
+        },
+        "model": "claude-sonnet-5-5",
+        "context_window": {
+          "context_window_size": 1000000
+        },
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Agent",
+        "tool_input": {
+          "description": "List txt files in src",
+          "prompt": "Use the Glob tool (pattern \"src/**/*.txt\", path /work/project) to list the .txt files in the src directory. Report the list of files found, nothing else.",
+          "subagent_type": "general-purpose",
+          "run_in_background": false
+        },
+        "tool_response": {
+          "status": "completed",
+          "prompt": "Use the Glob tool (pattern \"src/**/*.txt\", path /work/project) to list the .txt files in the src directory. Report the list of files found, nothing else.",
+          "agentId": "00000000-0000-4000-8000-000000000002",
+          "agentType": "general-purpose",
+          "toolsUsed": ["Glob"],
+          "harnessNoteCount": 0,
+          "harnessTailCount": 0,
+          "adviceNotes": [],
+          "harnessSectionHash": "962c6964088fa9ff",
+          "content": [
+            {
+              "type": "text",
+              "text": "src/colors.txt"
+            }
+          ],
+          "resolvedModel": "claude-sonnet-5-5",
+          "totalDurationMs": 2510,
+          "totalTokens": 14339,
+          "totalToolUseCount": 1,
+          "usage": {
+            "output_tokens_details": {
+              "thinking_tokens": 0
+            },
+            "input_tokens": 2,
+            "cache_creation_input_tokens": 673,
+            "cache_read_input_tokens": 13655,
+            "output_tokens": 9,
+            "server_tool_use": {
+              "web_search_requests": 0,
+              "web_fetch_requests": 0
+            },
+            "service_tier": "standard",
+            "cache_creation": {
+              "ephemeral_1h_input_tokens": 673,
+              "ephemeral_5m_input_tokens": 0
+            },
+            "inference_geo": "",
+            "iterations": [],
+            "speed": "standard",
+            "fallback_credit": null
+          },
+          "toolStats": {
+            "readCount": 0,
+            "searchCount": 1,
+            "bashCount": 0,
+            "editFileCount": 0,
+            "linesAdded": 0,
+            "linesRemoved": 0,
+            "otherToolCount": 0
+          },
+          "toolsUsedLine": "<tools-used-before-summary>Glob</tools-used-before-summary>",
+          "canContinueAgent": true
+        },
+        "tool_use_id": "toolu_fixture-call-0001",
+        "duration_ms": 2510
+      }
+    },
+    {
+      "hook": "Stop",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "prompt_id": "fixture-prompt-0001",
+        "permission_mode": "default",
+        "effort": {
+          "level": "medium"
+        },
+        "model": "claude-sonnet-5-5",
+        "context_window": {
+          "context_window_size": 1000000
+        },
+        "hook_event_name": "Stop",
+        "stop_hook_active": false,
+        "last_assistant_message": "The subagent used Glob and found one `.txt` file in `src`: `src/colors.txt`.",
+        "background_tasks": [],
+        "session_crons": []
+      }
+    },
+    {
+      "hook": "SessionEnd",
+      "payload": {
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "transcript_path": "/work/tool-home/projects/-work-project/00000000-0000-4000-8000-000000000001.jsonl",
+        "cwd": "/work/project",
+        "prompt_id": "fixture-prompt-0001",
+        "hook_event_name": "SessionEnd",
+        "reason": "other"
+      }
+    }
+  ]
+}

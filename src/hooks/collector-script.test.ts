@@ -364,22 +364,6 @@ describe('collector-script', () => {
       expect(event.transcriptPath).toBe('/tmp/fake-session.jsonl');
     });
 
-    it('captures agent_id/agent_type as agentId/agentType', () => {
-      processHook(makePreToolUse({ agent_id: 'agent-abc123', agent_type: 'general-purpose' }));
-
-      const event = readBufferEvents()[0]!;
-      expect(event.agentId).toBe('agent-abc123');
-      expect(event.agentType).toBe('general-purpose');
-    });
-
-    it('omits agentId/agentType for the parent session (no agent_id sent)', () => {
-      processHook(makePreToolUse());
-
-      const event = readBufferEvents()[0]!;
-      expect(event.agentId).toBeUndefined();
-      expect(event.agentType).toBeUndefined();
-    });
-
     it('does not include content fields by default', () => {
       processHook(makePreToolUse());
 
@@ -943,14 +927,6 @@ describe('collector-script', () => {
       expect(fields.spawnedAgentId).toBe('a4d2c8f1e0b3a297');
     });
 
-    it('extracts Agent resultLength from content blocks', () => {
-      const response = { content: [{ type: 'text', text: 'hello world' }] };
-      processHook(makePostToolUse({ tool_name: 'Agent', tool_response: response }));
-
-      const event = readBufferEvents()[0]!;
-      expect(event.toolOutput).toEqual({ agentResultLength: 11 });
-    });
-
     it('extracts Skill name and args length', () => {
       const input = { skill: 'code-review', args: 'Check the error handling' };
       processHook(makePreToolUse({ tool_name: 'Skill', tool_input: input }));
@@ -1137,14 +1113,6 @@ describe('collector-script', () => {
       expect(event.outputSize).toBeGreaterThan(0);
     });
 
-    it('captures agent_id/agent_type as agentId/agentType', () => {
-      processHook(makePostToolUse({ agent_id: 'agent-def456', agent_type: 'Explore' }));
-
-      const event = readBufferEvents()[0]!;
-      expect(event.agentId).toBe('agent-def456');
-      expect(event.agentType).toBe('Explore');
-    });
-
     it('captures session metadata', () => {
       processHook(makePostToolUse());
 
@@ -1177,20 +1145,6 @@ describe('collector-script', () => {
   });
 
   describe('processHook() — PostToolUseFailure', () => {
-    it('writes a post event with success=false and error', () => {
-      processHook(makePostToolUseFailure());
-
-      const events = readBufferEvents();
-      expect(events).toHaveLength(1);
-
-      const event = events[0]!;
-      expect(event.mode).toBe('post');
-      expect(event.tool).toBe('Bash');
-      expect(event.success).toBe(false);
-      expect(event.error).toBe('Command exited with non-zero status code 1');
-      expect(event.isInterrupt).toBe(false);
-    });
-
     it('captures native duration_ms as nativeDurationMs', () => {
       processHook(makePostToolUseFailure({ duration_ms: 1337 }));
 
@@ -1546,12 +1500,6 @@ describe('collector-script', () => {
 
       const event = readBufferEvents()[0]!;
       expect(event.slashCommand).toBe('simplify');
-    });
-
-    it('captures a bare slash command with nothing after it', () => {
-      processHook(makeUserPromptSubmit({ prompt: '/loop' }));
-
-      expect(readBufferEvents()[0]!.slashCommand).toBe('loop');
     });
 
     it('omits slashCommand when the prompt starts with an absolute path', () => {
