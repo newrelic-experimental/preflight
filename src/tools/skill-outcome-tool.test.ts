@@ -1,13 +1,20 @@
-import { describe, expect, it } from '@jest/globals';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
+import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
+
+import { loadMcpConfig, type McpServerConfig } from '../config.js';
 import { SkillRunLedger } from '../metrics/skill-run-ledger.js';
 import type { SkillRunOutcome } from '../metrics/skill-run-outcome.js';
 import type { SkillStamp } from '../storage/types.js';
 import {
+  createSkillNotesRecorder,
   handleReportSkillOutcome,
   MAX_SKILL_OUTCOME_NOTES_CHARS,
   type SkillOutcomeReporter,
 } from './skill-outcome-tool.js';
+import type { NrIngestManager } from '../transport/nr-ingest.js';
 import { registerWorkflowTools } from './workflow-tools.js';
 
 const SESSION = 'sess-tool';
@@ -196,5 +203,86 @@ describe('nr_observe_report_skill_outcome', () => {
       outcome: 'succeeded',
     });
     expect(result.isError).toBeUndefined();
+  });
+});
+
+describe('createSkillNotesRecorder()', () => {
+  const ENV_KEYS = ['NR_AI_MODE', 'NEW_RELIC_AI_HIGH_SECURITY', 'NEW_RELIC_AI_MCP_RECORD_CONTENT'];
+  let savedEnv: Record<string, string | undefined>;
+  let dir: string;
+
+  beforeEach(() => {
+    savedEnv = Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[key]]));
+    for (const key of ENV_KEYS) delete process.env[key];
+    process.env.NR_AI_MODE = 'local';
+    jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    dir = mkdtempSync(join(tmpdir(), 'nr-notes-'));
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    for (const [key, value] of Object.entries(savedEnv)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const configFrom = (file: Record<string, unknown>) => {
+    const path = join(dir, 'config.json');
+    writeFileSync(path, JSON.stringify({ storagePath: dir, ...file }));
+    return loadMcpConfig({ config: path });
+  };
+  const recordWith = (config: Pick<McpServerConfig, 'recordContent'>) => {
+    const ingestSkillRunNote = jest.fn<NrIngestManager['ingestSkillRunNote']>();
+    const recordNotes = createSkillNotesRecorder(
+      () => config,
+      () => ({ ingestSkillRunNote }),
+    );
+    return { kept: recordNotes('run-1', 'flaky fixture'), ingestSkillRunNote };
+  };
+
+  it('sends the notes when the loaded config records content', () => {
+    const { kept, ingestSkillRunNote } = recordWith(configFrom({ recordContent: true }));
+    expect(kept).toBe(true);
+    expect(ingestSkillRunNote).toHaveBeenCalledWith({
+      skillRunId: 'run-1',
+      notes: 'flaky fixture',
+      timestamp: expect.any(Number),
+    });
+  });
+
+  it.each([
+    ['the loaded config does not record content', { recordContent: false }, {}],
+    [
+      'highSecurity is on, even when the file turns recordContent on',
+      { highSecurity: true, recordContent: true },
+      {},
+    ],
+    [
+      'highSecurity comes from the environment, over a recording file and env',
+      { recordContent: true },
+      { NEW_RELIC_AI_HIGH_SECURITY: 'true', NEW_RELIC_AI_MCP_RECORD_CONTENT: 'true' },
+    ],
+  ])('drops the notes when %s', (_name, file, env) => {
+    Object.assign(process.env, env);
+    const { kept, ingestSkillRunNote } = recordWith(configFrom(file));
+    expect(kept).toBe(false);
+    expect(ingestSkillRunNote).not.toHaveBeenCalled();
+  });
+
+  it('drops the notes when there is no config or no ingest manager yet', () => {
+    expect(
+      createSkillNotesRecorder(
+        () => undefined,
+        () => ({ ingestSkillRunNote: jest.fn() }),
+      )('r', 'n'),
+    ).toBe(false);
+    expect(
+      createSkillNotesRecorder(
+        () => ({ recordContent: true }),
+        () => undefined,
+      )('r', 'n'),
+    ).toBe(false);
   });
 });

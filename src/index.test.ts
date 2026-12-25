@@ -2266,6 +2266,35 @@ describe('stdio integration', () => {
       });
     });
 
+    it("counts a retry alert and a call's amended failure against its skill run", async () => {
+      const own = 'own-real-session';
+      const storage = makeStorage();
+      const client = await startEngine(storage);
+      const ownBuffer = resolve(storage, `buffer-${own}.jsonl`);
+      const line = (frame: object) =>
+        appendToHookBuffer(ownBuffer, JSON.stringify({ sessionId: own, ...frame }) + '\n');
+      const heartbeat = resolve(storage, `active-${own}.pid`);
+      writeFileSync(resolve(storage, 'session-by-ppid', `${process.pid}.txt`), own);
+      await waitFor(() => existsSync(heartbeat));
+
+      const base = Date.now();
+      line({ mode: 'user_prompt_submit', timestamp: base, slashCommand: 'retry-skill' });
+      const failingTest = { tool: 'Bash', toolInput: { command: 'npm test' }, success: false };
+      for (let n = 0; n < 3; n++)
+        writeCall(storage, own, `toolu_retry${n}`, { ...failingTest, timestamp: base + 100 + n });
+      const read = { tool: 'Read', toolInput: { file_path: '/own/a.ts' }, timestamp: base + 200 };
+      writeCall(storage, own, 'toolu_amended', { ...read, success: true });
+      line({ mode: 'post', toolUseId: 'toolu_amended', ...read, success: false });
+      line({ mode: 'stop', timestamp: base + 300 });
+      await waitFor(() => !existsSync(ownBuffer));
+      await client.close();
+      await waitFor(() => !existsSync(heartbeat));
+
+      expect(savedField(storage, own, 'skillRuns')).toMatchObject([
+        { skillName: 'retry-skill', toolCallCount: 4, errorCount: 4, retryAlertCount: 1 },
+      ]);
+    }, 30000);
+
     it('times each of its own calls once when it adopts its session mid-stream', async () => {
       const storage = makeStorage();
       const client = await startEngine(storage);
