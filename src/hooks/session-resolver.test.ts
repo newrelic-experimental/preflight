@@ -664,6 +664,7 @@ describe('session-resolver', () => {
           readonly platform?: NodeJS.Platform;
           /** Times (ms after the watch starts) at which staleId activity is reported. */
           readonly staleIdActivityAtMs?: readonly number[];
+          readonly onParentLevelConfirmed?: () => void;
         },
       ): Promise<string | 'aborted'> {
         const ac = new AbortController();
@@ -679,6 +680,9 @@ describe('session-resolver', () => {
             storagePath: tmpDir,
             includeParentOfPpid: true,
             staleId: options.staleId,
+            ...(options.onParentLevelConfirmed
+              ? { onParentLevelConfirmed: options.onParentLevelConfirmed }
+              : {}),
             subscribeToStaleIdActivity: (listener) => {
               onActivity = listener;
             },
@@ -814,6 +818,38 @@ describe('session-resolver', () => {
           execFileSync: psRow(hostPid, npmExec).fn,
         });
         expect(result).toBe('aborted');
+      });
+
+      it('reports the guess confirmed once the parent level names it', async () => {
+        const npmExecPid = 88041;
+        const hostPid = 88042;
+        writeBreadcrumb(hostPid, 'sess-claude-a');
+        const onParentLevelConfirmed = jest.fn();
+
+        const result = await watchUntil(1200, {
+          ppid: npmExecPid,
+          staleId: 'sess-claude-a',
+          execFileSync: psRow(hostPid, npmExec).fn,
+          onParentLevelConfirmed,
+        });
+        expect(result).toBe('aborted');
+        expect(onParentLevelConfirmed).toHaveBeenCalledTimes(1);
+      });
+
+      it('does not report the guess confirmed when the parent level names another session', async () => {
+        const npmExecPid = 88043;
+        const hostPid = 88044;
+        writeBreadcrumb(hostPid, 'sess-copilot');
+        const onParentLevelConfirmed = jest.fn();
+
+        const result = await watchUntil(1200, {
+          ppid: npmExecPid,
+          staleId: 'sess-claude-a',
+          execFileSync: psRow(hostPid, npmExec).fn,
+          onParentLevelConfirmed,
+        });
+        expect(result).toBe('sess-copilot');
+        expect(onParentLevelConfirmed).not.toHaveBeenCalled();
       });
 
       it('never resolves the cwd guess from the parent level, only from the direct ppid', async () => {
@@ -1092,6 +1128,21 @@ describe('session-resolver', () => {
             staleIdActivityAtMs: [1100],
           });
           expect(result).toBe('aborted');
+        });
+
+        it('reports the guess confirmed when activity is drained while the slot names it', async () => {
+          setTimeout(() => writeBreadcrumb(hostPid, 'sess-claude-a'), 1000);
+
+          const onParentLevelConfirmed = jest.fn();
+          const result = await watchUntil(1500, {
+            ppid: npmExecPid,
+            staleId: 'sess-claude-a',
+            execFileSync: psRow(hostPid, npmExec).fn,
+            staleIdActivityAtMs: [1100],
+            onParentLevelConfirmed,
+          });
+          expect(result).toBe('aborted');
+          expect(onParentLevelConfirmed).toHaveBeenCalledTimes(1);
         });
 
         it('still corrects from the parent level while the guessed session stays active (#479)', async () => {

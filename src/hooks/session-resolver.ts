@@ -669,6 +669,12 @@ export type PpidBreadcrumbWatchOptions = Omit<SessionResolverOptions, 'ancestorP
          * listener never runs `ps`, and does nothing once the watch settles.
          */
         readonly subscribeToStaleIdActivity?: (onActivity: () => void) => void;
+        /**
+         * Called when the parent-level slot names `staleId`: the host's own
+         * hooks confirm the guess, though the watch itself keeps waiting for a
+         * ppid breadcrumb that an `npm exec` wrapper's engine never gets.
+         */
+        readonly onParentLevelConfirmed?: () => void;
       }
   );
 
@@ -768,6 +774,10 @@ export async function watchPpidBreadcrumb(options: PpidBreadcrumbWatchOptions): 
     logger.debug(`${reason}; no longer reading the ppid parent breadcrumb`, { ppid, staleId });
   };
 
+  const confirmedByParentLevel = (): void => {
+    if (options.includeParentOfPpid) options.onParentLevelConfirmed?.();
+  };
+
   const readParentLevelPids = (): readonly number[] => {
     if (parentLevelPids) return parentLevelPids;
     if ((tickCount & (tickCount - 1)) !== 0) return [ppid]; // not a power of two
@@ -807,6 +817,7 @@ export async function watchPpidBreadcrumb(options: PpidBreadcrumbWatchOptions): 
       stopReadingParentLevel(
         'The ppid parent breadcrumb named the adopted guess as its activity drained',
       );
+      confirmedByParentLevel();
     }
   };
   if (options.includeParentOfPpid) options.subscribeToStaleIdActivity?.(onStaleIdActivity);
@@ -847,6 +858,7 @@ export async function watchPpidBreadcrumb(options: PpidBreadcrumbWatchOptions): 
         const fromParent = breadcrumbs.ancestors(readParentLevelPids());
         if (fromParent && fromParent.sessionId === staleId) {
           parentLevelDone = true;
+          confirmedByParentLevel();
           logger.debug(
             'The ppid parent breadcrumb matches the adopted guess; no longer reading it',
             {

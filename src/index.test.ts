@@ -1456,6 +1456,93 @@ describe('stdio integration', () => {
       30000,
     );
 
+    const tokenEventFor = (sessionId: string) =>
+      JSON.stringify({
+        mode: 'token',
+        timestamp: Date.now(),
+        sessionId,
+        messageId: 'msg_1',
+        inputTokens: 1000,
+        outputTokens: 100,
+        model: 'claude-sonnet-5',
+      }) + '\n';
+
+    itOffWindows(
+      "keeps an unconfirmed ancestor adoption's checkpoints to usage, before and after its correction",
+      async () => {
+        const engine = await startEngine({
+          MCP_CLIENT: 'kiro',
+          NR_AI_SESSION_PERSIST_INTERVAL_MS: '200',
+        });
+        const foreignClaims = () => {
+          const saved = engine.loadSession('claude-session-id');
+          return {
+            platform: saved?.platform,
+            outcome: saved?.outcome,
+            sessionName: saved?.sessionName,
+            repoName: saved?.repoName,
+            tokensInput: saved?.tokensInput,
+          };
+        };
+        const foreignUsage = {
+          platform: undefined,
+          outcome: 'in progress',
+          sessionName: null,
+          repoName: null,
+          tokensInput: 1000,
+        };
+        try {
+          await engine.connect();
+          engine.writeCrumb(null, 'ppid', 'claude-session-id', process.ppid);
+          expect(await engine.waitForSessionId('claude-session-id')).toBe('claude-session-id');
+          appendToHookBuffer(
+            resolve(engine.storagePath, 'buffer-claude-session-id.jsonl'),
+            tokenEventFor('claude-session-id'),
+          );
+          expect(await engine.waitForCheckpoint('claude-session-id')).toBe(true);
+          await new Promise((r) => setTimeout(r, 600));
+          expect(foreignClaims()).toEqual(foreignUsage);
+
+          engine.writeCrumb('kiro', 'ppid', 'kiro-session-id');
+          expect(await engine.waitForSessionId('kiro-session-id')).toBe('kiro-session-id');
+          await new Promise((r) => setTimeout(r, 600));
+          expect(foreignClaims()).toEqual(foreignUsage);
+        } finally {
+          await engine.close();
+        }
+      },
+      30000,
+    );
+
+    itOffWindows(
+      "labels an ancestor adoption's checkpoints once its own ppid breadcrumb confirms it",
+      async () => {
+        const engine = await startEngine({
+          MCP_CLIENT: 'kiro',
+          NR_AI_SESSION_PERSIST_INTERVAL_MS: '200',
+        });
+        try {
+          await engine.connect();
+          engine.writeCrumb('kiro', 'ppid', 'kiro-session-id', process.ppid);
+          expect(await engine.waitForSessionId('kiro-session-id')).toBe('kiro-session-id');
+          engine.writeCrumb('kiro', 'ppid', 'kiro-session-id');
+          appendToHookBuffer(
+            resolve(engine.storagePath, 'buffer-kiro-session-id.jsonl'),
+            tokenEventFor('kiro-session-id'),
+          );
+          let platform: string | undefined;
+          for (let i = 0; i < 40 && platform !== 'kiro'; i++) {
+            await new Promise((r) => setTimeout(r, 250));
+            platform = engine.loadSession('kiro-session-id')?.platform;
+          }
+          expect(platform).toBe('kiro');
+        } finally {
+          await engine.close();
+        }
+      },
+      30000,
+    );
+
     itOffWindows(
       'checkpoints a session adopted from an ancestor breadcrumb without waiting for its ppid one',
       async () => {
