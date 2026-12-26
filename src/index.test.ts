@@ -1062,6 +1062,11 @@ describe('stdio integration', () => {
       const storagePath = mkdtempSync(join(tmpdir(), 'nr-engine-writer-storage-'));
       const projectCwd = mkdtempSync(join(tmpdir(), 'nr-engine-writer-project-'));
       const sanitizedCwd = sanitizeCwdForFilename(realpathSync(projectCwd));
+      // A real repo, so a save that asserts the engine's own repo is visible in the tests.
+      spawnSync('git', ['init', '-q'], { cwd: projectCwd });
+      spawnSync('git', ['remote', 'add', 'origin', 'https://example.com/acme/kiro-repo.git'], {
+        cwd: projectCwd,
+      });
       const writeCrumb = (
         writer: string | null,
         kind: 'ppid' | 'cwd',
@@ -1449,6 +1454,137 @@ describe('stdio integration', () => {
           expect(saved?.taskCount).toBe(7);
           expect(saved?.estimatedCostUsd).toBeGreaterThan(4.2);
           expect(saved?.estimatedCostUsd).toBeLessThan(4.21);
+        } finally {
+          await engine.close();
+        }
+      },
+      30000,
+    );
+
+    const tokenEventFor = (sessionId: string) =>
+      JSON.stringify({
+        mode: 'token',
+        timestamp: Date.now(),
+        sessionId,
+        messageId: 'msg_1',
+        inputTokens: 1000,
+        outputTokens: 100,
+        model: 'claude-sonnet-5',
+      }) + '\n';
+
+    itOffWindows(
+      "keeps an unconfirmed ancestor adoption's checkpoints to usage, before and after its correction",
+      async () => {
+        const engine = await startEngine({
+          MCP_CLIENT: 'kiro',
+          NR_AI_SESSION_PERSIST_INTERVAL_MS: '200',
+        });
+        const foreignClaims = () => {
+          const saved = engine.loadSession('claude-session-id');
+          return {
+            platform: saved?.platform,
+            outcome: saved?.outcome,
+            sessionName: saved?.sessionName,
+            repoName: saved?.repoName,
+            tokensInput: saved?.tokensInput,
+          };
+        };
+        const foreignUsage = {
+          platform: undefined,
+          outcome: 'in progress',
+          sessionName: null,
+          repoName: null,
+          tokensInput: 1000,
+        };
+        try {
+          await engine.connect();
+          engine.writeCrumb(null, 'ppid', 'claude-session-id', process.ppid);
+          expect(await engine.waitForSessionId('claude-session-id')).toBe('claude-session-id');
+          appendToHookBuffer(
+            resolve(engine.storagePath, 'buffer-claude-session-id.jsonl'),
+            tokenEventFor('claude-session-id'),
+          );
+          expect(await engine.waitForCheckpoint('claude-session-id')).toBe(true);
+          await new Promise((r) => setTimeout(r, 600));
+          expect(foreignClaims()).toEqual(foreignUsage);
+
+          engine.writeCrumb('kiro', 'ppid', 'kiro-session-id');
+          expect(await engine.waitForSessionId('kiro-session-id')).toBe('kiro-session-id');
+          await new Promise((r) => setTimeout(r, 600));
+          expect(foreignClaims()).toEqual(foreignUsage);
+        } finally {
+          await engine.close();
+        }
+      },
+      30000,
+    );
+
+    itOffWindows(
+      'leaves a completed session an unconfirmed ancestor adoption has no usage for as it was',
+      async () => {
+        const now = Date.now();
+        const engine = await startEngine({
+          MCP_CLIENT: 'kiro',
+          NR_AI_SESSION_PERSIST_INTERVAL_MS: '200',
+        });
+        try {
+          engine.saveShare({
+            sessionId: 'claude-session-id',
+            startTime: now - 3_600_000,
+            endTime: now - 60_000,
+            durationMs: 3_540_000,
+            toolCallCount: 4,
+            estimatedCostUsd: 0.5,
+            platform: 'claude-code',
+            sessionName: 'claude job name',
+            sessionNameSource: 'user',
+            outcome: 'completed',
+            observerCompletedAt: now - 60_000,
+          } as FullSessionSummary);
+          await engine.connect();
+          engine.writeCrumb(null, 'ppid', 'claude-session-id', process.ppid);
+          expect(await engine.waitForSessionId('claude-session-id')).toBe('claude-session-id');
+          await new Promise((r) => setTimeout(r, 1000));
+          const saved = engine.loadSession('claude-session-id');
+          expect({
+            platform: saved?.platform,
+            sessionName: saved?.sessionName,
+            outcome: saved?.outcome,
+          }).toEqual({
+            platform: 'claude-code',
+            sessionName: 'claude job name',
+            outcome: 'completed',
+          });
+        } finally {
+          await engine.close();
+        }
+      },
+      30000,
+    );
+
+    itOffWindows(
+      "labels an ancestor adoption's checkpoints once its own ppid breadcrumb confirms it",
+      async () => {
+        const engine = await startEngine({
+          MCP_CLIENT: 'kiro',
+          NR_AI_SESSION_PERSIST_INTERVAL_MS: '200',
+        });
+        try {
+          await engine.connect();
+          engine.writeCrumb('kiro', 'ppid', 'kiro-session-id', process.ppid);
+          expect(await engine.waitForSessionId('kiro-session-id')).toBe('kiro-session-id');
+          engine.writeCrumb('kiro', 'ppid', 'kiro-session-id');
+          appendToHookBuffer(
+            resolve(engine.storagePath, 'buffer-kiro-session-id.jsonl'),
+            tokenEventFor('kiro-session-id'),
+          );
+          let platform: string | undefined;
+          for (let i = 0; i < 40 && platform !== 'kiro'; i++) {
+            await new Promise((r) => setTimeout(r, 250));
+            platform = engine.loadSession('kiro-session-id')?.platform;
+          }
+          expect(platform).toBe('kiro');
+          expect(engine.loadSession('kiro-session-id')?.repoName).toBe('acme/kiro-repo');
         } finally {
           await engine.close();
         }

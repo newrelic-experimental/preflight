@@ -31,6 +31,7 @@ import { CopilotAppUsageWatcher } from './hooks/copilot-app-usage-watcher.js';
 import { CopilotSessionUsageWatcher } from './hooks/copilot-session-usage-watcher.js';
 import { CopilotUsageWatcher } from './hooks/copilot-usage-watcher.js';
 import { DEFAULT_MAX_PENDING, HookEventProcessor } from './hooks/index.js';
+import { isNpmExecWrapper, readParentAndCommand } from './hooks/process-ancestry.js';
 import { isPlatformDetectionFellBack } from './hooks/platform-detection-health.js';
 import { ParentTranscriptWatcher } from './hooks/parent-transcript-watcher.js';
 import { BilledTurnLedger, pruneBilledTurns } from './hooks/billed-turn-ledger.js';
@@ -147,6 +148,7 @@ import { purgeOldSessions, purgeOldWeeklySummaries } from './storage/retention.j
 import {
   buildContribution,
   buildSessionSummary,
+  hasRecordedUsage,
   type BuildSessionSummarySources,
   type FullSessionSummary,
   SessionStore,
@@ -1009,6 +1011,12 @@ async function main(): Promise<void> {
   // either by a real ppid confirmation/correction or by the cap timer in
   // armPendingConfirmation below.
   let pendingConfirmation = false;
+  // The id an ancestor's breadcrumb gave this engine, until its own hooks'
+  // breadcrumb confirms or corrects it. That id may be another host's session,
+  // so a save under it carries this engine's usage but asserts nothing about
+  // the session: not its platform, name, repo or completion. The sharing
+  // engine that really owns the session keeps writing those.
+  let unconfirmedAncestorId: string | undefined;
   let pendingConfirmationCapTimer: NodeJS.Timeout | undefined;
 
   const clearPendingConfirmation = (): void => {
@@ -3112,6 +3120,7 @@ async function main(): Promise<void> {
         // never demote a user name to auto/cwd. A no-op for synthetic ids.
         applyAuthoritativeSessionName(sessionTraceId);
         const team = activeParentTranscriptWatcher?.teamOf(sessionTraceId);
+        const assertsIdentity = unconfirmedAncestorId !== sessionTraceId;
         const sources: BuildSessionSummarySources = {
           sessionTracker,
           costTracker,
@@ -3124,12 +3133,13 @@ async function main(): Promise<void> {
           qualityProxyTracker,
           transcriptMessageTracker,
           developer: config.developer ?? 'unknown',
-          repoName: currentRepoName,
+          repoName: assertsIdentity ? currentRepoName : null,
           // A periodic checkpoint is a live, in-progress session — persisting it
           // as 'completed' makes the dashboard render a still-running session as
-          // done. Only the terminal (shutdown) save marks it completed.
-          outcome: opts?.periodic ? 'in progress' : 'completed',
-          platform: eventProcessor?.activePlatform,
+          // done. Only the terminal (shutdown) save marks it completed, and
+          // never for a session this engine has not confirmed is its own.
+          outcome: opts?.periodic || !assertsIdentity ? 'in progress' : 'completed',
+          platform: assertsIdentity ? eventProcessor?.activePlatform : undefined,
           instructionPromptHash: instructionDriftTracker.promptHash,
           teamName: team?.teamName,
           teammateName: team?.teammateName,
@@ -3170,7 +3180,16 @@ async function main(): Promise<void> {
           readRollups((id) => id !== summary.sessionId && localSessionAggregator.isUnsaved(id)),
           'running',
         );
-        const own = buildContribution(sources);
+        const builtOwn = buildContribution(sources);
+        const own = assertsIdentity
+          ? builtOwn
+          : {
+              ...builtOwn,
+              summary: { ...builtOwn.summary, sessionName: null, sessionNameSource: null },
+            };
+        // A usage-less share of a session this engine hasn't confirmed would
+        // only restamp its end time, outranking the owner's earlier outcome.
+        if (!assertsIdentity && !hasRecordedUsage(builtOwn.summary)) return;
         const rolledUp = rolledUpAtAdoption.get(summary.sessionId);
         const saved = saveOwnContribution({
           ...own,
@@ -3703,6 +3722,17 @@ async function main(): Promise<void> {
     // the adoption via the same adoptRealSessionId() used for the pending ->
     // real transition. Only a cwd guess holds back checkpoints meanwhile: an
     // ancestor adoption was already seeded and checkpointed.
+    // Whether an ancestor adoption still needs our own hooks' breadcrumb to
+    // confirm it. An ancestor one level above our ppid is the host that ran
+    // `npx`, whose own hooks wrote it, but only behind an `npm exec` wrapper:
+    // otherwise it is whatever launched us, which other sessions may share.
+    // A failed lookup counts as confirmed: that is what an adoption was
+    // before it needed confirming.
+    const ancestorNeedsConfirmation = (depth: number | undefined): boolean => {
+      if (depth !== 1) return true;
+      const lookup = readParentAndCommand(process.ppid);
+      return lookup !== null && !isNpmExecWrapper(lookup.command);
+    };
     const startPpidCorrectionWatch = (
       staleId: string,
       source: 'cwd' | 'ppid-ancestor',
@@ -3723,6 +3753,9 @@ async function main(): Promise<void> {
           ? {
               includeParentOfPpid: true as const,
               staleId,
+              onParentLevelConfirmed: () => {
+                if (unconfirmedAncestorId === staleId) unconfirmedAncestorId = undefined;
+              },
               subscribeToStaleIdActivity: (onActivity: () => void) => {
                 activityListener = { staleId, onActivity };
                 staleIdActivity = activityListener;
@@ -3745,6 +3778,7 @@ async function main(): Promise<void> {
             refreshPriorCostBaseline();
             if (localStoreForShutdown) writeHeartbeat(localStoreForShutdown, false);
             clearPendingConfirmation();
+            unconfirmedAncestorId = undefined;
             return;
           }
           corrected = true;
@@ -3755,10 +3789,12 @@ async function main(): Promise<void> {
           });
           await adoptRealSessionId(ppidId, { isCorrection: true });
           clearPendingConfirmation();
+          unconfirmedAncestorId = undefined;
         })
         .catch((err) => {
           if (!ppidCorrectionAbort?.signal.aborted) {
             logger.warn('PPID correction watch failed', { error: String(err) });
+            unconfirmedAncestorId = undefined;
           }
           clearPendingConfirmation();
         })
@@ -3866,6 +3902,13 @@ async function main(): Promise<void> {
             // eager cost/token seed for a cwd-resolved id (see viaCwdOnly's
             // doc comment there) — startPpidCorrectionWatch below seeds it
             // once confirmed, exactly like the synchronous resolution path.
+            // Set before adopting: adoption itself saves (liftObserverCompleted).
+            if (
+              resolution?.source === 'ppid-ancestor' &&
+              ancestorNeedsConfirmation(resolution.depth)
+            ) {
+              unconfirmedAncestorId = realId;
+            }
             await adoptRealSessionId(realId, { source: resolution?.source });
 
             logger.info('Session ID resolved, full initialization complete', {
