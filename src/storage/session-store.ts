@@ -1061,7 +1061,7 @@ function unionLedgers(a: SessionUsageLedger, b: SessionUsageLedger): UsageLedger
 }
 
 /** Per-key `a + b` over the union of keys. */
-function addRecord(
+export function addRecord(
   a: Readonly<Record<string, number>>,
   b: Readonly<Record<string, number>>,
 ): Record<string, number> {
@@ -1743,7 +1743,7 @@ function addLedgers(a: ByteEstimateLedger, b: ByteEstimateLedger): ByteEstimateL
   };
 }
 
-function addAttribution(a: SessionAttribution, b: SessionAttribution): SessionAttribution {
+export function addAttribution(a: SessionAttribution, b: SessionAttribution): SessionAttribution {
   const buckets: Partial<Record<AttributionFacet, Record<string, AttributionBucket>>> = {};
   for (const facet of new Set([...Object.keys(a.buckets), ...Object.keys(b.buckets)])) {
     const key = facet as AttributionFacet;
@@ -2532,7 +2532,7 @@ export interface BuildSessionSummarySources {
   ) => import('../storage/types.js').ToolCallRecord;
 }
 
-function skillInvocationCounts(
+export function skillInvocationCounts(
   metrics: CostAttributionMetrics | undefined,
 ): Record<string, number> {
   if (!metrics) return {};
@@ -2548,9 +2548,12 @@ function skillInvocationCounts(
  * buckets and the cost tracker's subagent/high-context/API-duration fields.
  * Facets with no entries are omitted entirely rather than persisted as `{}`.
  */
-function buildAttribution(
+export function buildAttribution(
   turnMetrics: CostAttributionMetrics | null,
-  costMetrics: CostMetrics | null,
+  costMetrics: Pick<
+    CostMetrics,
+    'subagentByAgentType' | 'highContextCostUsd' | 'apiDurationMs'
+  > | null,
 ): SessionAttribution {
   const buckets: Partial<Record<AttributionFacet, Record<string, AttributionBucket>>> = {};
 

@@ -323,9 +323,15 @@ function getOrCreateBucket(
 export class TurnCostAttributor {
   private readonly sessions = new Map<string, SessionState>();
   private readonly rateMultiplier: number;
+  private readonly onSessionEvicted?: (sessionId: string, metrics: CostAttributionMetrics) => void;
 
-  constructor(options?: { rateMultiplier?: number }) {
+  constructor(options?: {
+    rateMultiplier?: number;
+    /** Takes a session's metrics as the session cap drops them. */
+    onSessionEvicted?: (sessionId: string, metrics: CostAttributionMetrics) => void;
+  }) {
     this.rateMultiplier = options?.rateMultiplier ?? 1;
+    this.onSessionEvicted = options?.onSessionEvicted;
   }
 
   private getOrCreateSession(sessionId: string | null | undefined): SessionState {
@@ -340,8 +346,13 @@ export class TurnCostAttributor {
       return state;
     }
     if (this.sessions.size >= DEFAULT_MAX_SESSIONS) {
-      const oldest = this.sessions.keys().next().value;
-      if (oldest !== undefined) this.sessions.delete(oldest);
+      const [oldest] = this.sessions;
+      if (oldest) {
+        this.sessions.delete(oldest[0]);
+        if (oldest[0] !== NULL_SESSION_KEY) {
+          this.onSessionEvicted?.(oldest[0], TurnCostAttributor.buildMetrics(oldest[1]));
+        }
+      }
     }
     state = createSessionState();
     this.sessions.set(key, state);
