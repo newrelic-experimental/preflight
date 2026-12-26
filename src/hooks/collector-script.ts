@@ -881,7 +881,10 @@ function extractInputMeta(toolName: string, input: unknown): Record<string, unkn
       if (typeof obj.status === 'string') meta.status = obj.status;
       if (typeof obj.subject === 'string') meta.subject = obj.subject;
       break;
+    // Copilot CLI and the GitHub Copilot app send the same input under a lowercase
+    // `skill` (recorded in test/fixtures/platforms/copilot-app/skill-load.json).
     case 'Skill':
+    case 'skill':
       // Capped because it becomes a per-skill map key and an NR facet downstream.
       if (typeof obj.skill === 'string') meta.skill = obj.skill.slice(0, 128);
       if (typeof obj.args === 'string') meta.argsLength = obj.args.length;

@@ -1,0 +1,103 @@
+{
+  "meta": {
+    "platform": "copilot-app",
+    "surface": "app",
+    "toolVersion": "1.8.0",
+    "capturedOn": "2026-12-25",
+    "scenario": "skill-not-found",
+    "description": "Ask for a skill the plain-folder session cannot find, then SessionEnd when the folder is removed from the app (user-level hooks file)",
+    "hookLabelSource": "payload"
+  },
+  "hookEnvNames": [
+    "CLAUDE_PROJECT_DIR",
+    "COPILOT_CLI",
+    "COPILOT_CLI_ENABLED_FEATURE_FLAGS",
+    "COPILOT_ENABLE_BUILTIN_GITHUB_MCP",
+    "COPILOT_GH_ACCOUNT_github_2E_com_user",
+    "COPILOT_HOOK_DEPTH",
+    "COPILOT_HOOK_DIR",
+    "COPILOT_MCP_APPS",
+    "COPILOT_MCP_CIMD_CLIENT_ID_URL",
+    "COPILOT_PROJECT_DIR",
+    "COPILOT_RUNTIME_PROCESS_FILE_LOGGING",
+    "COPILOT_SWE_AGENT_BACKGROUND_AGENTS",
+    "COPILOT_SWE_AGENT_UNIFIED_TASK_TOOL",
+    "COPILOT_TRAMPOLINE_IDENTIFIER",
+    "COPILOT_TRAMPOLINE_PORT",
+    "COPILOT_TRAMPOLINE_TOKEN"
+  ],
+  "events": [
+    {
+      "hook": "SessionStart",
+      "payload": {
+        "hook_event_name": "SessionStart",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:00.000Z",
+        "cwd": "/work/project",
+        "source": "new",
+        "initial_prompt": "<copilot_tauri_workspace>\nproject_session_id: 00000000-0000-4000-8000-000000000001\nproject_id: 00000000-0000-4000-9000-000000000001\nproject_name: pf-capture-copilot-app\nworkspace_type: folder\nworkspace_name: New workspace\nworkspace_path: /work/project\n</copilot_tauri_workspace>\n\n<copilot_working_context>\ncontainer_kind: folder\ncurrent_working_directory: /work/project\ncurrent_working_directory_is_git_repo: false\nmember_repositories: []\n</copilot_working_context>\n\n<copilot_artifacts>\nartifacts_dir: /work/tool-home/session-state/00000000-0000-4000-8000-000000000001/files\nWrite scratch artifacts (plans, task lists, notes) in this folder instead of the repo.\n</copilot_artifacts>\n\nUse the greet skill.\n\n<system_notification>\n<copilot_pr_assessment_preference>\nThe Agent assessment setting is turned off. Do not generate or update PR assessments, including through native tools or user-requested CLI workflows. Preserve any existing assessment block unchanged when editing unrelated PR content. Do not bypass this preference by switching tools.\n</copilot_pr_assessment_preference>\n</system_notification>"
+      }
+    },
+    {
+      "hook": "UserPromptSubmit",
+      "payload": {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:00.100Z",
+        "cwd": "/work/project",
+        "prompt": "<copilot_tauri_workspace>\nproject_session_id: 00000000-0000-4000-8000-000000000001\nproject_id: 00000000-0000-4000-9000-000000000001\nproject_name: pf-capture-copilot-app\nworkspace_type: folder\nworkspace_name: New workspace\nworkspace_path: /work/project\n</copilot_tauri_workspace>\n\n<copilot_working_context>\ncontainer_kind: folder\ncurrent_working_directory: /work/project\ncurrent_working_directory_is_git_repo: false\nmember_repositories: []\n</copilot_working_context>\n\n<copilot_artifacts>\nartifacts_dir: /work/tool-home/session-state/00000000-0000-4000-8000-000000000001/files\nWrite scratch artifacts (plans, task lists, notes) in this folder instead of the repo.\n</copilot_artifacts>\n\nUse the greet skill.\n\n<system_notification>\n<copilot_pr_assessment_preference>\nThe Agent assessment setting is turned off. Do not generate or update PR assessments, including through native tools or user-requested CLI workflows. Preserve any existing assessment block unchanged when editing unrelated PR content. Do not bypass this preference by switching tools.\n</copilot_pr_assessment_preference>\n</system_notification>"
+      }
+    },
+    {
+      "hook": "PreToolUse",
+      "payload": {
+        "hook_event_name": "PreToolUse",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:00.200Z",
+        "cwd": "/work/project",
+        "tool_use_id": "toolu_fixture-call-0001",
+        "tool_name": "skill",
+        "tool_input": {
+          "skill": "greet"
+        }
+      }
+    },
+    {
+      "hook": "PostToolUseFailure",
+      "payload": {
+        "hook_event_name": "PostToolUseFailure",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:00.300Z",
+        "cwd": "/work/project",
+        "tool_use_id": "toolu_fixture-call-0001",
+        "tool_name": "skill",
+        "tool_input": {
+          "skill": "greet"
+        },
+        "error": "Skill not found: greet"
+      }
+    },
+    {
+      "hook": "Stop",
+      "payload": {
+        "hook_event_name": "Stop",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:00.400Z",
+        "cwd": "/work/project",
+        "transcript_path": "/work/tool-home/session-state/00000000-0000-4000-8000-000000000001/events.jsonl",
+        "stop_reason": "end_turn",
+        "stop_hook_active": false
+      }
+    },
+    {
+      "hook": "SessionEnd",
+      "payload": {
+        "hook_event_name": "SessionEnd",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "timestamp": "2027-01-15T08:00:00.500Z",
+        "cwd": "/work/project",
+        "reason": "user_exit"
+      }
+    }
+  ]
+}

@@ -11,6 +11,7 @@ import { redactSecrets } from '../../../src/redaction-patterns.js';
 
 import {
   accountNamePattern,
+  escapeRegExp,
   findLeaks,
   FIXTURE_ACCOUNT_NAME,
   FIXTURE_LS_TIME,
@@ -36,6 +37,12 @@ export interface SanitizeOptions {
   readonly toolHome?: string;
   /** Env names the capturing machine's own settings put there (a managed `env` block), not the platform. */
   readonly excludeEnvNames?: readonly string[];
+  /**
+   * Other names of the capturing user than the home directory's account name, such as the GitHub
+   * login a tool puts into branch names and env names. Each is replaced with the fixture account
+   * wherever it appears, env names included.
+   */
+  readonly scrubNames?: readonly string[];
 }
 
 export interface SanitizedCapture {
@@ -50,6 +57,16 @@ export const FIXTURE_SCRATCH_DIR = '/work/scratch';
 export const FIXTURE_TOOL_HOME = '/work/tool-home';
 export const FIXTURE_EPOCH_MS = 1_800_000_000_000;
 export const FIXTURE_TIMESTAMP_STEP_MS = 100;
+
+/** Every placeholder path and id word this module writes, lowercase. */
+const PLACEHOLDER_TEXT = [
+  FIXTURE_PROJECT_DIR,
+  FIXTURE_HOME_DIR,
+  FIXTURE_SCRATCH_DIR,
+  FIXTURE_TOOL_HOME,
+  'fixture-call-',
+  'fixture-prompt-',
+].join(' ');
 
 /** The fixed time of the `index`th event, as epoch milliseconds. */
 export function fixtureTimestamp(index: number): number {
@@ -111,10 +128,27 @@ function inferCopilotCliHook(payload: Payload): string {
   throw new Error(`Cannot infer a Copilot CLI hook from keys: ${Object.keys(payload).join(',')}`);
 }
 
-function hookFor(platform: string, payload: Payload): { hook: string; inferred: boolean } {
+type HookLabelSource = PlatformFixture['meta']['hookLabelSource'];
+
+/**
+ * The payload's own event name when it has one. Otherwise the Copilot CLI inference, or the
+ * event the recorder was registered under, which a recorder that is given one passes as its
+ * first argument: the GitHub Copilot app sends some events with no event name in the payload.
+ */
+function hookFor(
+  platform: string,
+  payload: Payload,
+  argv: readonly string[],
+): { hook: string; source: HookLabelSource } {
   const named = payload.hook_event_name;
-  if (typeof named === 'string' && named.length > 0) return { hook: named, inferred: false };
-  if (platform === 'copilot-cli') return { hook: inferCopilotCliHook(payload), inferred: true };
+  if (typeof named === 'string' && named.length > 0) return { hook: named, source: 'payload' };
+  if (platform === 'copilot-cli') {
+    return { hook: inferCopilotCliHook(payload), source: 'inferred-from-payload-shape' };
+  }
+  const registered = argv[0];
+  if (registered !== undefined && registered.length > 0) {
+    return { hook: registered, source: 'hook-command' };
+  }
   throw new Error(`Payload for ${platform} has no hook_event_name and no inference rule`);
 }
 
@@ -255,8 +289,25 @@ export function sanitizeCaptures(
   };
 
   const scratchRoots = scratchParentRoots(parsed);
-  const toolHomeRoots = withPrivateSpellings(trimDir(options.toolHome));
+  // Longest first, so a project inside the tool home (the GitHub Copilot app's worktrees under
+  // `~/.copilot/repos/`) becomes the project, and a tool home inside the project the tool home.
+  const pathRoots = [
+    ...withPrivateSpellings(trimDir(options.toolHome)).map((r) => [r, FIXTURE_TOOL_HOME] as const),
+    ...roots.map((r) => [r, FIXTURE_PROJECT_DIR] as const),
+  ].sort(([a], [b]) => b.length - a.length);
   const accountName = accountNamePattern(options.homeDir, 'gi');
+  const scrubPatterns = (options.scrubNames ?? []).map((name) => {
+    // A name shorter than three letters would match inside ordinary words, and skipping it would
+    // leave it in the fixture, so the capture has to be scrubbed by hand instead.
+    if (name.length < 3) throw new Error(`Scrub name ${name} is too short to replace safely`);
+    // The names are replaced after the paths, so one inside a placeholder would corrupt it.
+    if (PLACEHOLDER_TEXT.includes(name.toLowerCase())) {
+      throw new Error(`Scrub name ${name} appears in a fixture placeholder`);
+    }
+    return new RegExp(escapeRegExp(name), 'gi');
+  });
+  const scrubName = (s: string): string =>
+    scrubPatterns.reduce((out, pattern) => out.replace(pattern, FIXTURE_ACCOUNT_NAME), s);
   // A tool that names a per-project directory after the project path, with
   // each `/` turned into `-` (Qwen Code's `projects/-tmp-work/chats`), or
   // every other character too (Claude Code's `projects/-tmp-a-b-work`). The
@@ -265,12 +316,12 @@ export function sanitizeCaptures(
   const dashedProject = dashed(FIXTURE_PROJECT_DIR);
   const scrub = (s: string): string => {
     let out = s;
-    for (const root of toolHomeRoots) out = out.split(root).join(FIXTURE_TOOL_HOME);
-    for (const root of roots) out = out.split(root).join(FIXTURE_PROJECT_DIR);
+    for (const [root, fixed] of pathRoots) out = out.split(root).join(fixed);
     for (const root of dashedRoots) out = out.split(root).join(dashedProject);
     for (const root of scratchRoots) out = out.split(root).join(FIXTURE_SCRATCH_DIR);
     if (options.homeDir.length > 1) out = out.split(options.homeDir).join(FIXTURE_HOME_DIR);
     if (accountName !== undefined) out = out.replace(accountName, FIXTURE_ACCOUNT_NAME);
+    out = scrubName(out);
     out = replaceIds(out, idReplacements).replace(UUID_PATTERN, strayPlaceholder);
     // Times and ids a tool printed into its output, such as `ls -l` or `id`.
     out = out
@@ -280,10 +331,11 @@ export function sanitizeCaptures(
     return redactSecrets(out);
   };
 
-  let anyInferred = false;
+  // A label taken from anything but the payload's own event name is what the fixture says.
+  let hookLabelSource: HookLabelSource = 'payload';
   const events = parsed.map((payload, index): FixtureEvent => {
-    const { hook, inferred } = hookFor(options.platform, payload);
-    anyInferred ||= inferred;
+    const { hook, source } = hookFor(options.platform, payload, captures[index]!.argv);
+    if (source !== 'payload') hookLabelSource = source;
     const clean = mapStrings(payload, scrub) as Payload;
     if (typeof clean.timestamp === 'number') clean.timestamp = fixtureTimestamp(index);
     else if (typeof clean.timestamp === 'string') clean.timestamp = fixtureTimestampIso(index);
@@ -295,10 +347,11 @@ export function sanitizeCaptures(
   const excluded = new Set(options.excludeEnvNames);
   const hookEnvNames = [...new Set(captures.flatMap((c) => c.envNames))]
     .filter((name) => keep.test(name) && !excluded.has(name))
+    .map(scrubName)
     .sort();
   return {
     events,
     hookEnvNames,
-    hookLabelSource: anyInferred ? 'inferred-from-payload-shape' : 'payload',
+    hookLabelSource,
   };
 }
