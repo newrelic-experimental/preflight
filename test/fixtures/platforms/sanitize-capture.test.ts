@@ -187,6 +187,52 @@ describe('sanitizeCaptures', () => {
     });
   });
 
+  it('replaces a project inside the tool home as the project, not the tool home', () => {
+    const { events } = sanitizeCaptures(
+      [
+        makeCapture({
+          hook_event_name: 'Stop',
+          cwd: '/Users/someone/.copilot/repos/worktrees/project/someone-blue-fox',
+          transcript_path: '/Users/someone/.copilot/session-state/s/events.jsonl',
+        }),
+      ],
+      { platform: 'copilot-app', homeDir: HOME, toolHome: '/Users/someone/.copilot' },
+    );
+    expect(events[0]!.payload).toMatchObject({
+      cwd: FIXTURE_PROJECT_DIR,
+      transcript_path: `${FIXTURE_TOOL_HOME}/session-state/s/events.jsonl`,
+    });
+  });
+
+  it('replaces another name of the user wherever it appears, env names included', () => {
+    const { events, hookEnvNames } = sanitizeCaptures(
+      [
+        makeCapture(
+          {
+            hook_event_name: 'PostToolUse',
+            session_id: 'real-session-0001',
+            cwd: '/tmp/w',
+            tool_result: 'Branch renamed to "OctoLogin-fix-notes".',
+          },
+          ['COPILOT_GH_ACCOUNT_github_2E_com_octologin'],
+        ),
+      ],
+      { platform: 'copilot-app', homeDir: HOME, scrubNames: ['octologin'] },
+    );
+    expect(events[0]!.payload.tool_result).toBe('Branch renamed to "user-fix-notes".');
+    expect(hookEnvNames).toEqual(['COPILOT_GH_ACCOUNT_github_2E_com_user']);
+  });
+
+  it('refuses a name to scrub that would corrupt a placeholder', () => {
+    expect(() =>
+      sanitizeCaptures([makeKiroPre()], {
+        platform: 'copilot-app',
+        homeDir: HOME,
+        scrubNames: ['Work'],
+      }),
+    ).toThrow(/appears in a fixture placeholder/);
+  });
+
   it('replaces a directory name spelled from the project path with dashes', () => {
     const { events } = sanitizeCaptures(
       [
@@ -476,6 +522,22 @@ describe('sanitizeCaptures', () => {
         },
       );
       expect(result.hookLabelSource).toBe('inferred-from-payload-shape');
+    });
+
+    it('takes the event the recorder was registered under when the payload names none', () => {
+      const result = sanitizeCaptures(
+        [
+          makeKiroPre(),
+          {
+            argv: ['SubagentStart'],
+            envNames: [],
+            stdin: JSON.stringify({ sessionId: 'sess_real-session', cwd: '/private/tmp/work' }),
+          },
+        ],
+        { platform: 'copilot-app', homeDir: HOME },
+      );
+      expect(result.events.map((e) => e.hook)).toEqual(['PreToolUse', 'SubagentStart']);
+      expect(result.hookLabelSource).toBe('hook-command');
     });
 
     it('throws for a platform with no hook name and no inference rule', () => {

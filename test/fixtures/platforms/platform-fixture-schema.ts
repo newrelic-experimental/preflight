@@ -21,7 +21,7 @@ const PlatformFixtureSchema = z.object({
     scenario: z.string().regex(FIXTURE_NAME_PATTERN),
     description: z.string().min(1),
     /** Whether the platform's payload names its own hook event or the capture script had to infer it. */
-    hookLabelSource: z.enum(['payload', 'inferred-from-payload-shape']),
+    hookLabelSource: z.enum(['payload', 'inferred-from-payload-shape', 'hook-command']),
   }),
   /** Names only, never values, of platform-specific env vars the hook process saw. */
   hookEnvNames: z.array(z.string()),

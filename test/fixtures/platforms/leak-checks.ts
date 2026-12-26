@@ -53,8 +53,12 @@ export function accountNamePattern(homeDir: string, flags: string): RegExp | und
   if (name === undefined || name.length < 3 || name.toLowerCase() === FIXTURE_ACCOUNT_NAME) {
     return undefined;
   }
-  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(?<![\\w.-])${escaped}(?![\\w.-])`, flags);
+  return new RegExp(`(?<![\\w.-])${escapeRegExp(name)}(?![\\w.-])`, flags);
+}
+
+/** `text` with every regex metacharacter escaped, to match it literally. */
+export function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 /** What is still identifying in `text`, as short labels. Empty when it is safe to commit. */
