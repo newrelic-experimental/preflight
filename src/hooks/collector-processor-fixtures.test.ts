@@ -89,6 +89,15 @@ describe('collector and event processor replaying a recording in the order it wa
     expect(records.every((r) => r.durationMs !== null)).toBe(true);
   });
 
+  it('records a Copilot app skill call as Skill with the name of the skill it loaded', () => {
+    // Only the events the app's documented hooks file sends to the collector.
+    const sent = loadPlatformFixture('copilot-app', 'skill-load').events.filter((e) =>
+      ['PreToolUse', 'PostToolUse', 'PostToolUseFailure'].includes(e.hook),
+    );
+    const skill = countCalls(sent, 'copilot-app').filter((r) => r.toolName === 'Skill');
+    expect(skill.map((r) => r.skillName)).toEqual(['greet']);
+  });
+
   it('counts a call a deny rule refused once, as unpaired, since no post comes', () => {
     const fixture = loadPlatformFixture('copilot-cli', 'denied');
     const records = countCalls(fixture.events, 'copilot');

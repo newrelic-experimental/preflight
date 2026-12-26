@@ -6,6 +6,7 @@ import {
 } from '../../test/fixtures/platforms/platform-fixture.js';
 import { CLAUDE_CODE_ENV_SIGNALS, ClaudeCodeAdapter } from './claude-code-adapter.js';
 import { CopilotAdapter } from './copilot-adapter.js';
+import { CopilotAppAdapter } from './copilot-app-adapter.js';
 import { DevinAdapter } from './devin-adapter.js';
 import { KiroAdapter } from './kiro-adapter.js';
 import { QwenCodeAdapter } from './qwen-code-adapter.js';
@@ -65,6 +66,21 @@ const EXPECTED_RECORDED_NAME: Record<string, Record<string, string>> = {
     glob: 'Glob',
     task: 'Agent',
   },
+  // The app's pooled Copilot CLI sends the user-level names, plus a lowercase
+  // `skill`. Its PermissionRequest names the tool as Copilot CLI does (`bash`,
+  // `edit`), with `toolName`.
+  'copilot-app': {
+    Read: 'Read',
+    Bash: 'Bash',
+    Write: 'Write',
+    Edit: 'Edit',
+    Glob: 'Glob',
+    Grep: 'Grep',
+    Agent: 'Agent',
+    skill: 'Skill',
+    bash: 'Bash',
+    edit: 'Edit',
+  },
   // VS Code agent hooks send VS Code's own names.
   'copilot-vscode': {
     read_file: 'Read',
@@ -111,6 +127,13 @@ const UNMAPPED_ON_PURPOSE: Record<string, Record<string, string>> = {
   'copilot-cli': {
     'echo-echo': 'MCP tool named <server>-<tool>',
   },
+  'copilot-app': {
+    'echo-echo': 'MCP tool named <server>-<tool>',
+    'echo/echo': 'the same MCP tool as its PermissionRequest names it, <server>/<tool>',
+    tool_search_tool: 'Copilot meta tool that loads a deferred tool, not a file or shell operation',
+    rename_branch: "renames the session's worktree branch in the app, not a git command",
+    rename_session: 'sets the session title the app shows, not a file or shell operation',
+  },
   'copilot-vscode': {
     mcp_echo_echo: 'MCP tool named mcp_<server>_<tool>',
     tool_search: 'VS Code meta tool that loads a deferred tool, not a file or shell operation',
@@ -133,13 +156,15 @@ const UNMAPPED_ON_PURPOSE: Record<string, Record<string, string>> = {
 /**
  * The adapter the collector's platform stamp resolves for each recording. The
  * Copilot installer stamps `copilot`, so the user-level recordings go through
- * `CopilotAdapter`, and so do the repository-level ones.
+ * `CopilotAdapter`, and so do the repository-level ones. The app's documented
+ * hooks file stamps `copilot-app`.
  */
 function adapterFor(platform: string): PlatformAdapter {
   if (platform === 'claude-code') return new ClaudeCodeAdapter();
   if (platform.startsWith('kiro')) return new KiroAdapter();
   if (platform.startsWith('devin')) return new DevinAdapter();
   if (platform === 'qwen-code') return new QwenCodeAdapter();
+  if (platform === 'copilot-app') return new CopilotAppAdapter();
   return new CopilotAdapter();
 }
 

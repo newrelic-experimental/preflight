@@ -205,6 +205,14 @@ describe('CopilotAppAdapter', () => {
       expect(instructions).toContain('MCP_CLIENT=copilot-app');
     });
 
+    // The app sends some failed calls (a missing file, an unknown skill) only as
+    // PostToolUseFailure, so a file without it leaves those calls unfinished.
+    it('registers PostToolUseFailure alongside the pre and post hooks', () => {
+      expect(adapter.getHookInstallInstructions()).toContain(
+        '"PostToolUseFailure": [{ "type": "command", "command": "MCP_CLIENT=copilot-app preflight-collector post-tool-failure" }]',
+      );
+    });
+
     it('includes a "version": 1 field in the sample hooks JSON', () => {
       const instructions = adapter.getHookInstallInstructions();
       expect(instructions).toContain('"version": 1,');

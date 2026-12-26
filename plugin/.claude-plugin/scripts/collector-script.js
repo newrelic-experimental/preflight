@@ -2204,7 +2204,10 @@ function extractInputMeta(toolName, input) {
       if (typeof obj.status === "string") meta.status = obj.status;
       if (typeof obj.subject === "string") meta.subject = obj.subject;
       break;
+    // Copilot CLI and the GitHub Copilot app send the same input under a lowercase
+    // `skill` (recorded in test/fixtures/platforms/copilot-app/skill-load.json).
     case "Skill":
+    case "skill":
       if (typeof obj.skill === "string") meta.skill = obj.skill.slice(0, 128);
       if (typeof obj.args === "string") meta.argsLength = obj.args.length;
       break;

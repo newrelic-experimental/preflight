@@ -23,6 +23,12 @@ import { readCaptures, runDriftCheck } from './platform-drift-check.js';
 
 const OUT_ROOT = resolve('test/fixtures/platforms');
 
+const listOption = (value: string | undefined): string[] | undefined =>
+  value
+    ?.split(',')
+    .map((item) => item.trim())
+    .filter(Boolean);
+
 function main(): void {
   const { values } = parseArgs({
     options: {
@@ -35,6 +41,7 @@ function main(): void {
       'project-dir': { type: 'string' },
       'tool-home': { type: 'string' },
       'exclude-env': { type: 'string' },
+      'scrub-name': { type: 'string' },
       'tool-version': { type: 'string' },
       scenario: { type: 'string' },
       description: { type: 'string' },
@@ -56,10 +63,8 @@ function main(): void {
     homeDir: homedir(),
     projectDir: values['project-dir'],
     toolHome: values['tool-home'],
-    excludeEnvNames: values['exclude-env']
-      ?.split(',')
-      .map((name) => name.trim())
-      .filter(Boolean),
+    excludeEnvNames: listOption(values['exclude-env']),
+    scrubNames: listOption(values['scrub-name']),
   });
   const fixture = parsePlatformFixture({
     meta: {

@@ -401,6 +401,71 @@ describe.each([
   });
 });
 
+/** The events the GitHub Copilot app's documented hooks file sends to the collector. */
+const COPILOT_APP_HOOKS = new Set(['PreToolUse', 'PostToolUse', 'PostToolUseFailure']);
+
+/** Replays a Copilot app recording as its documented hooks file would, stamped `MCP_CLIENT=copilot-app`. */
+function replayCopilotApp(scenario: string): BufferLine[] {
+  const fixture = loadPlatformFixture('copilot-app', scenario);
+  process.env.MCP_CLIENT = 'copilot-app';
+  for (const event of fixture.events) {
+    if (COPILOT_APP_HOOKS.has(event.hook)) processHook(hookStdin(event));
+  }
+  return readBuffer();
+}
+
+describe.each(
+  listPlatformFixtures()
+    .filter(([platform]) => platform === 'copilot-app')
+    .map(([, scenario]) => [scenario]),
+)('collector replaying copilot-app/%s', (scenario) => {
+  const fixture = loadPlatformFixture('copilot-app', scenario);
+  const sent = (hooks: string[]) =>
+    fixture.events
+      .filter((e) => hooks.includes(e.hook))
+      .map((e) => [e.payload.tool_name, e.payload.tool_use_id, e.payload.session_id]);
+
+  it('records every tool call under the name, id and session the app sent', () => {
+    const lines = replayCopilotApp(scenario);
+    const recorded = (mode: 'pre' | 'post') =>
+      toolLines(lines, mode).map((l) => [l.tool, l.toolUseId, l.sessionId]);
+    expect(recorded('pre')).toEqual(sent(['PreToolUse']));
+    expect(recorded('post')).toEqual(sent(['PostToolUse', 'PostToolUseFailure']));
+    expect(new Set(lines.map((l) => l.platform))).toEqual(new Set(['copilot-app']));
+  });
+});
+
+describe('collector replaying Copilot app calls that fail', () => {
+  it('records a missing read and a shell exit of 3 as failed posts', () => {
+    const posts = toolLines(replayCopilotApp('failed-shell-missing-read'), 'post');
+    expect(posts.find((l) => l.tool === 'Read')).toMatchObject({
+      success: false,
+      error: 'Path does not exist',
+    });
+    expect(posts.find((l) => l.tool === 'Bash')).toMatchObject({
+      success: false,
+      toolOutput: { exitCode: 3 },
+    });
+  });
+});
+
+describe('collector replaying a Copilot app skill load', () => {
+  it('records the name of the skill the lowercase skill tool loaded', () => {
+    const pre = toolLines(replayCopilotApp('skill-load'), 'pre');
+    expect(pre.find((l) => l.tool === 'skill')!.toolInput).toMatchObject({ skill: 'greet' });
+  });
+});
+
+describe('collector replaying a Copilot app subagent', () => {
+  it("records the subagent's call under its own session, with the agent that ran it", () => {
+    const pre = toolLines(replayCopilotApp('subagent'), 'pre');
+    const agent = pre.find((l) => l.tool === 'Agent')!;
+    const shell = pre.find((l) => l.tool === 'Bash')!;
+    expect(shell.sessionId).not.toBe(agent.sessionId);
+    expect(shell).toMatchObject({ agentId: shell.sessionId, agentType: 'explore' });
+  });
+});
+
 describe.each([
   [
     'kiro-cli',
