@@ -223,6 +223,16 @@ describe('sanitizeCaptures', () => {
     expect(hookEnvNames).toEqual(['COPILOT_GH_ACCOUNT_github_2E_com_user']);
   });
 
+  it('refuses a name to scrub too short to replace safely, instead of leaving it in', () => {
+    expect(() =>
+      sanitizeCaptures([makeKiroPre()], {
+        platform: 'copilot-app',
+        homeDir: HOME,
+        scrubNames: ['ab'],
+      }),
+    ).toThrow(/too short/);
+  });
+
   it('refuses a name to scrub that would corrupt a placeholder', () => {
     expect(() =>
       sanitizeCaptures([makeKiroPre()], {

@@ -296,16 +296,16 @@ export function sanitizeCaptures(
     ...roots.map((r) => [r, FIXTURE_PROJECT_DIR] as const),
   ].sort(([a], [b]) => b.length - a.length);
   const accountName = accountNamePattern(options.homeDir, 'gi');
-  // A name shorter than three letters would match inside ordinary words, as for the account name.
-  const scrubPatterns = (options.scrubNames ?? [])
-    .filter((name) => name.length >= 3)
-    .map((name) => {
-      // The names are replaced after the paths, so one inside a placeholder would corrupt it.
-      if (PLACEHOLDER_TEXT.includes(name.toLowerCase())) {
-        throw new Error(`Scrub name ${name} appears in a fixture placeholder`);
-      }
-      return new RegExp(escapeRegExp(name), 'gi');
-    });
+  const scrubPatterns = (options.scrubNames ?? []).map((name) => {
+    // A name shorter than three letters would match inside ordinary words, and skipping it would
+    // leave it in the fixture, so the capture has to be scrubbed by hand instead.
+    if (name.length < 3) throw new Error(`Scrub name ${name} is too short to replace safely`);
+    // The names are replaced after the paths, so one inside a placeholder would corrupt it.
+    if (PLACEHOLDER_TEXT.includes(name.toLowerCase())) {
+      throw new Error(`Scrub name ${name} appears in a fixture placeholder`);
+    }
+    return new RegExp(escapeRegExp(name), 'gi');
+  });
   const scrubName = (s: string): string =>
     scrubPatterns.reduce((out, pattern) => out.replace(pattern, FIXTURE_ACCOUNT_NAME), s);
   // A tool that names a per-project directory after the project path, with
