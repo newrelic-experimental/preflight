@@ -449,6 +449,13 @@ describe('collector replaying Copilot app calls that fail', () => {
   });
 });
 
+describe('collector replaying a Copilot app skill load', () => {
+  it('records the name of the skill the lowercase skill tool loaded', () => {
+    const pre = toolLines(replayCopilotApp('skill-load'), 'pre');
+    expect(pre.find((l) => l.tool === 'skill')!.toolInput).toMatchObject({ skill: 'greet' });
+  });
+});
+
 describe('collector replaying a Copilot app subagent', () => {
   it("records the subagent's call under its own session, with the agent that ran it", () => {
     const pre = toolLines(replayCopilotApp('subagent'), 'pre');
