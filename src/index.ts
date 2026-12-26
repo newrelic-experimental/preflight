@@ -148,6 +148,7 @@ import { purgeOldSessions, purgeOldWeeklySummaries } from './storage/retention.j
 import {
   buildContribution,
   buildSessionSummary,
+  hasRecordedUsage,
   type BuildSessionSummarySources,
   type FullSessionSummary,
   SessionStore,
@@ -3178,6 +3179,9 @@ async function main(): Promise<void> {
               ...builtOwn,
               summary: { ...builtOwn.summary, sessionName: null, sessionNameSource: null },
             };
+        // A usage-less share of a session this engine hasn't confirmed would
+        // only restamp its end time, outranking the owner's earlier outcome.
+        if (!assertsIdentity && !hasRecordedUsage(builtOwn.summary)) return;
         const rolledUp = rolledUpAtAdoption.get(summary.sessionId);
         const saved = saveOwnContribution({
           ...own,
@@ -3710,9 +3714,16 @@ async function main(): Promise<void> {
     // the adoption via the same adoptRealSessionId() used for the pending ->
     // real transition. Only a cwd guess holds back checkpoints meanwhile: an
     // ancestor adoption was already seeded and checkpointed.
-    const ppidIsNpmExecWrapper = (): boolean => {
+    // Whether an ancestor adoption still needs our own hooks' breadcrumb to
+    // confirm it. An ancestor one level above our ppid is the host that ran
+    // `npx`, whose own hooks wrote it, but only behind an `npm exec` wrapper:
+    // otherwise it is whatever launched us, which other sessions may share.
+    // A failed lookup counts as confirmed: that is what an adoption was
+    // before it needed confirming.
+    const ancestorNeedsConfirmation = (depth: number | undefined): boolean => {
+      if (depth !== 1) return true;
       const lookup = readParentAndCommand(process.ppid);
-      return lookup !== null && isNpmExecWrapper(lookup.command);
+      return lookup !== null && !isNpmExecWrapper(lookup.command);
     };
     const startPpidCorrectionWatch = (
       staleId: string,
@@ -3720,10 +3731,6 @@ async function main(): Promise<void> {
       readsParentLevel = true,
     ): void => {
       if (source === 'cwd') armPendingConfirmation(() => seedCwdGuessFromRollup(staleId));
-      // An ancestor one level above our ppid is the host that ran `npx`
-      // whose own hooks wrote it, but only behind an `npm exec` wrapper:
-      // otherwise it is whatever launched us, which other sessions may share.
-      else if (readsParentLevel || !ppidIsNpmExecWrapper()) unconfirmedAncestorId = staleId;
       ppidCorrectionAbort = new AbortController();
       // Guards against both watches below firing: in practice only one ever
       // can (see the win32 branch's own comment), but a shared flag makes
@@ -3887,6 +3894,13 @@ async function main(): Promise<void> {
             // eager cost/token seed for a cwd-resolved id (see viaCwdOnly's
             // doc comment there) — startPpidCorrectionWatch below seeds it
             // once confirmed, exactly like the synchronous resolution path.
+            // Set before adopting: adoption itself saves (liftObserverCompleted).
+            if (
+              resolution?.source === 'ppid-ancestor' &&
+              ancestorNeedsConfirmation(resolution.depth)
+            ) {
+              unconfirmedAncestorId = realId;
+            }
             await adoptRealSessionId(realId, { source: resolution?.source });
 
             logger.info('Session ID resolved, full initialization complete', {

@@ -1062,6 +1062,11 @@ describe('stdio integration', () => {
       const storagePath = mkdtempSync(join(tmpdir(), 'nr-engine-writer-storage-'));
       const projectCwd = mkdtempSync(join(tmpdir(), 'nr-engine-writer-project-'));
       const sanitizedCwd = sanitizeCwdForFilename(realpathSync(projectCwd));
+      // A real repo, so a save that asserts the engine's own repo is visible in the tests.
+      spawnSync('git', ['init', '-q'], { cwd: projectCwd });
+      spawnSync('git', ['remote', 'add', 'origin', 'https://example.com/acme/kiro-repo.git'], {
+        cwd: projectCwd,
+      });
       const writeCrumb = (
         writer: string | null,
         kind: 'ppid' | 'cwd',
@@ -1515,6 +1520,49 @@ describe('stdio integration', () => {
     );
 
     itOffWindows(
+      'leaves a completed session an unconfirmed ancestor adoption has no usage for as it was',
+      async () => {
+        const now = Date.now();
+        const engine = await startEngine({
+          MCP_CLIENT: 'kiro',
+          NR_AI_SESSION_PERSIST_INTERVAL_MS: '200',
+        });
+        try {
+          engine.saveShare({
+            sessionId: 'claude-session-id',
+            startTime: now - 3_600_000,
+            endTime: now - 60_000,
+            durationMs: 3_540_000,
+            toolCallCount: 4,
+            estimatedCostUsd: 0.5,
+            platform: 'claude-code',
+            sessionName: 'claude job name',
+            sessionNameSource: 'user',
+            outcome: 'completed',
+            observerCompletedAt: now - 60_000,
+          } as FullSessionSummary);
+          await engine.connect();
+          engine.writeCrumb(null, 'ppid', 'claude-session-id', process.ppid);
+          expect(await engine.waitForSessionId('claude-session-id')).toBe('claude-session-id');
+          await new Promise((r) => setTimeout(r, 1000));
+          const saved = engine.loadSession('claude-session-id');
+          expect({
+            platform: saved?.platform,
+            sessionName: saved?.sessionName,
+            outcome: saved?.outcome,
+          }).toEqual({
+            platform: 'claude-code',
+            sessionName: 'claude job name',
+            outcome: 'completed',
+          });
+        } finally {
+          await engine.close();
+        }
+      },
+      30000,
+    );
+
+    itOffWindows(
       "labels an ancestor adoption's checkpoints once its own ppid breadcrumb confirms it",
       async () => {
         const engine = await startEngine({
@@ -1536,6 +1584,7 @@ describe('stdio integration', () => {
             platform = engine.loadSession('kiro-session-id')?.platform;
           }
           expect(platform).toBe('kiro');
+          expect(engine.loadSession('kiro-session-id')?.repoName).toBe('acme/kiro-repo');
         } finally {
           await engine.close();
         }
