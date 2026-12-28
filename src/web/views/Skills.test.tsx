@@ -237,12 +237,11 @@ describe('Skills', () => {
       undefined,
       (_name, days) => ({ windowDays: days, skill: null, versions: [], runs: [] }),
     );
-    expect(
-      await screen.findByText(
-        'No runs of gone in the last 30 days. A run appears here once its outcome is known and its session is next saved.',
-      ),
-    ).toBeInTheDocument();
+    expect(await screen.findByText('No runs of gone in the last 30 days.')).toBeInTheDocument();
     expect(screen.getByText('No skill runs in the last 30 days.')).toBeInTheDocument();
+    expect(
+      screen.getAllByText(/A run appears here once its outcome is known/, { exact: false }),
+    ).toHaveLength(1);
   });
 
   it('opens the window named in ?days=', async () => {

@@ -142,9 +142,12 @@ function adoption(skill: SkillRow, sessionCount: number): string {
 function SkillDetailPanels({
   name,
   days,
+  explainEmpty = true,
 }: {
   readonly name: string;
   readonly days: number;
+  /** False when the page's empty state above already says when a run appears. */
+  readonly explainEmpty?: boolean;
 }): JSX.Element {
   const { data, error } = useQuery({
     queryKey: qk.skillDetail(name, days),
@@ -155,7 +158,7 @@ function SkillDetailPanels({
   if (!data.skill) {
     return (
       <div className="text-xs text-ink-muted">
-        No runs of {name} in the last {days} days. {RUN_APPEARS}
+        No runs of {name} in the last {days} days.{explainEmpty && ` ${RUN_APPEARS}`}
       </div>
     );
   }
@@ -277,7 +280,7 @@ export function Skills(): JSX.Element {
       )}
       {data && data.totalRuns === 0 && selected && (
         <div className="mt-3">
-          <SkillDetailPanels name={selected} days={days} />
+          <SkillDetailPanels name={selected} days={days} explainEmpty={false} />
         </div>
       )}
 
