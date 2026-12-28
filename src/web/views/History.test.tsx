@@ -736,6 +736,21 @@ describe('History — window', () => {
     );
   });
 
+  it("links a Skills row with History's window", async () => {
+    renderHistory();
+    expect(await screen.findByRole('link', { name: 'code-review' })).toHaveAttribute(
+      'href',
+      '/skills?skill=code-review&days=30',
+    );
+    fireEvent.click(screen.getByRole('tab', { name: '90d' }));
+    await waitFor(() =>
+      expect(screen.getByRole('link', { name: 'code-review' })).toHaveAttribute(
+        'href',
+        '/skills?skill=code-review&days=90',
+      ),
+    );
+  });
+
   it('labels every window-scoped breakdown panel with the current window', async () => {
     renderHistory();
     for (const title of [

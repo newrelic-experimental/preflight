@@ -951,6 +951,7 @@ function SpendBreakdownPanel({
       isError={usageError}
       title="Where today's spend went"
       subtitle="Since midnight"
+      windowDays={7}
       modelRows={modelRows}
       toolRows={toolRows}
       toolCostAvailable={true}

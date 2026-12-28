@@ -147,6 +147,7 @@ export function UsageContributionPanel({
   toolRows,
   toolCostAvailable = false,
   toolCoverageCaveat = null,
+  windowDays,
 }: {
   data: UsageInsightsReport | undefined;
   isError: boolean;
@@ -159,6 +160,8 @@ export function UsageContributionPanel({
   toolCostAvailable?: boolean;
   /** Set only when the Tools table's cost/token coverage is partial — e.g. "N of M sessions in this window have attribution data". Rendered as its own caveat line, mirroring History's dailySpendTruncated caveat. */
   toolCoverageCaveat?: string | null;
+  /** The panel's window in days, carried into each skill link so the Skills page opens on a window that holds the run. */
+  windowDays?: number;
 }): JSX.Element {
   if (isError) {
     return (
@@ -255,7 +258,7 @@ export function UsageContributionPanel({
                   align: 'left',
                   cell: (row) => (
                     <Link
-                      href={`/skills?skill=${encodeURIComponent(row.key)}`}
+                      href={`/skills?skill=${encodeURIComponent(row.key)}${windowDays === undefined ? '' : `&days=${windowDays}`}`}
                       className="text-accent-cyan hover:underline transition-colors duration-150"
                     >
                       {row.key}

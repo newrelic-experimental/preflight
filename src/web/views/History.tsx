@@ -483,6 +483,7 @@ export function History(): JSX.Element {
           toolRows={toolTableRows}
           toolCostAvailable={toolCostAvailable}
           toolCoverageCaveat={toolCoverageCaveat}
+          windowDays={windowNum}
         />
       </div>
 

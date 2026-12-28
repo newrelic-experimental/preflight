@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import type { JSX, ReactNode } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useLocation } from 'wouter';
@@ -19,6 +18,15 @@ import { Panel, Pill, Tabs } from '../components/ui';
 import { formatPct, formatRelativeTime, formatUsd, formatUsdOrDash } from '../lib/format';
 
 type SkillsWindow = '7' | '30' | '90';
+
+const SKILLS_WINDOWS: readonly SkillsWindow[] = ['7', '30', '90'];
+const DEFAULT_WINDOW: SkillsWindow = '30';
+
+const RUN_APPEARS = 'A run appears here once its outcome is known and its session is next saved.';
+
+function parseWindow(value: string | null): SkillsWindow {
+  return SKILLS_WINDOWS.find((w) => w === value) ?? DEFAULT_WINDOW;
+}
 
 // Partial is hatched as well: in the light theme its amber sits too close to failed's red.
 const HATCH =
@@ -147,7 +155,7 @@ function SkillDetailPanels({
   if (!data.skill) {
     return (
       <div className="text-xs text-ink-muted">
-        No runs of {name} in the last {days} days.
+        No runs of {name} in the last {days} days. {RUN_APPEARS}
       </div>
     );
   }
@@ -206,18 +214,23 @@ function SkillDetailPanels({
 }
 
 export function Skills(): JSX.Element {
-  const [windowDays, setWindowDays] = useState<SkillsWindow>('30');
-  // The open skill lives in ?skill= so a link can open it and a reload keeps it open.
+  // The open skill and the window live in ?skill= and ?days= so a link can open them and a
+  // reload keeps them. The default window is left out of the URL.
   const search = useSearch();
   const [location, navigate] = useLocation();
-  const selected = new URLSearchParams(search).get('skill') || null;
-  const setSelected = (name: string | null): void => {
+  const query = new URLSearchParams(search);
+  const selected = query.get('skill') || null;
+  const windowDays = parseWindow(query.get('days'));
+  const setParam = (key: 'skill' | 'days', value: string | null): void => {
     const params = new URLSearchParams(search);
-    if (name === null) params.delete('skill');
-    else params.set('skill', name);
-    const query = params.toString();
-    navigate(query ? `${location}?${query}` : location, { replace: true });
+    if (value === null) params.delete(key);
+    else params.set(key, value);
+    const next = params.toString();
+    navigate(next ? `${location}?${next}` : location, { replace: true });
   };
+  const setSelected = (name: string | null): void => setParam('skill', name);
+  const setWindowDays = (w: SkillsWindow): void =>
+    setParam('days', w === DEFAULT_WINDOW ? null : w);
   const days = Number(windowDays);
   const { data, isLoading, isPlaceholderData, error, refetch } = useQuery({
     queryKey: qk.skills(days),
@@ -259,7 +272,7 @@ export function Skills(): JSX.Element {
         <EmptyState
           icon="code"
           title={`No skill runs in the last ${data.windowDays} days.`}
-          subtitle="A run appears here once its outcome is known and its session is next saved."
+          subtitle={RUN_APPEARS}
         />
       )}
       {data && data.totalRuns === 0 && selected && (
