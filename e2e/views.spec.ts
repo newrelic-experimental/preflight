@@ -335,7 +335,8 @@ test.describe('store with one session', () => {
   test('Skills opens the run a History skill row links to', async ({ page, log }) => {
     await page.goto('/history');
     await page.getByRole('link', { name: FIXTURE_SKILL_NAME }).click();
-    await expect(page).toHaveURL(`/skills?skill=${FIXTURE_SKILL_NAME}`);
+    await expect(page).toHaveURL(`/skills?skill=${FIXTURE_SKILL_NAME}&days=30`);
+    await expect(page.getByRole('tab', { name: '30d' })).toHaveAttribute('aria-selected', 'true');
     await expect(page.getByRole('button', { name: FIXTURE_SKILL_NAME })).toHaveAttribute(
       'aria-pressed',
       'true',

@@ -2122,6 +2122,16 @@ describe("Today view — Where today's spend went panel", () => {
     expect(screen.getAllByText('code-review')).toHaveLength(1);
   });
 
+  it('links a Skills row to the Skills page at 7 days', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: 0 } } });
+    qc.setQueryData(qk.usageInsights('today'), SAMPLE_USAGE_INSIGHTS);
+    renderToday(qc);
+    expect(await screen.findByRole('link', { name: 'code-review' })).toHaveAttribute(
+      'href',
+      '/skills?skill=code-review&days=7',
+    );
+  });
+
   it('renders a Models table row with requests, cost per million tokens, cost, and share', async () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: 0 } } });
     qc.setQueryData(qk.usageInsights('today'), SAMPLE_USAGE_INSIGHTS);

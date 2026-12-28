@@ -214,7 +214,11 @@ describe('Skills', () => {
       versions: [],
       runs: [],
     }));
-    expect(await screen.findByText('No runs of gone in the last 30 days.')).toBeInTheDocument();
+    expect(
+      await screen.findByText(
+        'No runs of gone in the last 30 days. A run appears here once its outcome is known and its session is next saved.',
+      ),
+    ).toBeInTheDocument();
   });
 
   it('opens a linked skill whose name holds an escape sequence as written', async () => {
@@ -235,6 +239,43 @@ describe('Skills', () => {
     );
     expect(await screen.findByText('No runs of gone in the last 30 days.')).toBeInTheDocument();
     expect(screen.getByText('No skill runs in the last 30 days.')).toBeInTheDocument();
+    expect(
+      screen.getAllByText(/A run appears here once its outcome is known/, { exact: false }),
+    ).toHaveLength(1);
+  });
+
+  it('opens the window named in ?days=', async () => {
+    window.history.replaceState(null, '', '/skills?skill=deploy&days=90');
+    const requests = renderSkills();
+    await screen.findByRole('table', { name: 'Versions' });
+    expect(screen.getByRole('tab', { name: '90d' })).toHaveAttribute('aria-selected', 'true');
+    expect(requests).toEqual(['/api/skills?days=90', '/api/skills?days=90&skill=deploy']);
+  });
+
+  it.each(['14', 'abc', ''])('falls back to 30 days when ?days= is %j', async (days) => {
+    window.history.replaceState(null, '', `/skills?days=${days}`);
+    const requests = renderSkills();
+    await screen.findByRole('table', { name: 'Skills' });
+    expect(screen.getByRole('tab', { name: '30d' })).toHaveAttribute('aria-selected', 'true');
+    expect(requests).toEqual(['/api/skills?days=30']);
+  });
+
+  it('writes the window to ?days= without adding history entries, keeping ?skill=', async () => {
+    const name = 'team/review & fix';
+    window.history.replaceState(null, '', `/skills?skill=${encodeURIComponent(name)}`);
+    const before = window.history.length;
+    renderSkills(() => ({ ...AGGREGATE, skills: [makeRow({ skillName: name })] }));
+    await screen.findByRole('table', { name: 'Versions' });
+    await userEvent.click(screen.getByRole('tab', { name: '7d' }));
+    let params = new URLSearchParams(window.location.search);
+    expect(params.get('days')).toBe('7');
+    expect(params.get('skill')).toBe(name);
+    await userEvent.click(screen.getByRole('button', { name }));
+    expect(window.location.search).toBe('?days=7');
+    await userEvent.click(screen.getByRole('tab', { name: '30d' }));
+    params = new URLSearchParams(window.location.search);
+    expect(params.has('days')).toBe(false);
+    expect(window.history.length).toBe(before);
   });
 
   it('offers a retry when the list fails to load', async () => {
