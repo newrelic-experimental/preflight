@@ -41,21 +41,47 @@ function snippetSource(): string {
 }
 
 /**
- * Evaluates the snippet with `spawn` replaced by a stand-in that collects what
- * the snippet writes to the collector's stdin.
+ * How long a stand-in collector takes to write its line and exit. A pre's is
+ * slower than a post's, as for a fast call whose two collectors start a moment
+ * apart, so a snippet that does not wait for one before starting the next
+ * delivers the post first.
  */
-function loadSnippet(): { plugin: () => Promise<PluginHooks>; sent: Sent[] } {
+const COLLECTOR_MS = { PreToolUse: 20, PostToolUse: 1 } as Record<string, number>;
+
+/**
+ * Evaluates the snippet with `spawn` replaced by a stand-in collector that
+ * records what the snippet wrote to its stdin when it exits.
+ */
+function loadSnippet(): {
+  plugin: () => Promise<PluginHooks>;
+  sent: Sent[];
+  running: () => number;
+} {
   const sent: Sent[] = [];
+  let running = 0;
   const spawn = (command: string, _args: unknown, options: { env: Sent['env'] }) => {
     if (command !== 'preflight-collector') throw new Error(`Snippet spawned ${command}`);
+    running += 1;
     let text = '';
+    const onClose: Array<() => void> = [];
     return {
+      on: (event: string, listener: () => void) => {
+        if (event === 'close') onClose.push(listener);
+      },
       stdin: {
         write: (chunk: string) => {
           text += chunk;
         },
         end: () => {
-          sent.push({ payload: JSON.parse(text) as Sent['payload'], env: options.env });
+          const payload = JSON.parse(text) as Sent['payload'];
+          setTimeout(
+            () => {
+              sent.push({ payload, env: options.env });
+              running -= 1;
+              for (const listener of onClose) listener();
+            },
+            COLLECTOR_MS[String(payload.hook_event_name)] ?? 0,
+          );
         },
       },
     };
@@ -68,16 +94,29 @@ function loadSnippet(): { plugin: () => Promise<PluginHooks>; sent: Sent[] } {
     process: { env: {} },
   };
   runInNewContext(body, context);
-  return { plugin: context.plugin as () => Promise<PluginHooks>, sent };
+  return {
+    plugin: context.plugin as () => Promise<PluginHooks>,
+    sent,
+    running: () => running,
+  };
 }
 
-/** The hook payloads the snippet sends for every plugin event in `fixture`, in order. */
+const tick = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * The hook payloads the snippet sends for every plugin event in `fixture`, in
+ * the order its collectors wrote them, once the last one has exited.
+ */
 export async function runOpencodeSnippet(fixture: PlatformFixture): Promise<readonly Sent[]> {
-  const { plugin, sent } = loadSnippet();
+  const { plugin, sent, running } = loadSnippet();
   const hooks = await plugin();
+  let reported = 0;
   for (const event of fixture.events) {
     if (event.hook !== 'tool.execute.before' && event.hook !== 'tool.execute.after') continue;
     await hooks[event.hook](event.payload.input, event.payload.output);
+    reported += 1;
   }
+  // A snippet that queues its reports starts the next collector only after the last one exits.
+  while (sent.length < reported || running() > 0) await tick(5);
   return sent;
 }

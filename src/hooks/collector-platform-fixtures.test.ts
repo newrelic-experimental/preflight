@@ -1259,6 +1259,15 @@ describe.each(
     expect(toolLines(lines, 'pre').map((l) => l.toolUseId)).toEqual(callIds('tool.execute.before'));
     expect(toolLines(lines, 'post').map((l) => l.toolUseId)).toEqual(callIds('tool.execute.after'));
   });
+
+  it("writes each call's pre before its post, even when the pre's collector is slower", async () => {
+    const lines = await replayOpencode(scenario);
+    for (const post of toolLines(lines, 'post')) {
+      const preAt = lines.findIndex((l) => l.mode === 'pre' && l.toolUseId === post.toolUseId);
+      expect(preAt).toBeGreaterThanOrEqual(0);
+      expect(preAt).toBeLessThan(lines.indexOf(post));
+    }
+  });
 });
 
 describe('collector replaying opencode file and shell tools', () => {
