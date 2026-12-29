@@ -9,6 +9,8 @@ import type { Resettable } from './tracker-contracts.js';
 const NULL_SESSION_KEY = '__no_session__';
 const MAIN_AGENT_KEY = '';
 const DEFAULT_MAX_SESSIONS = 50;
+/** Sessions the session cap evicted while a run was open, kept so the run survives. */
+const MAX_EVICTED_SESSIONS_WITH_RUNS = 1000;
 const MAX_AGENTS_PER_SESSION = 100;
 const MAX_STARTED_CALLS = 2000;
 const MAX_RUN_CHANGES = 32;
@@ -44,7 +46,10 @@ interface RunHistory {
   complete: boolean;
 }
 
-/** What the tracker keeps per session; evicting the session drops all of it. */
+/**
+ * What the tracker keeps per session. Evicting a session with an open run
+ * moves all of it to the evicted tier, and its next use moves it back.
+ */
 interface SessionRuns {
   /** Per agent; `null` pins a subagent that appeared outside any run. */
   readonly runs: Map<string, SkillStamp | null>;
@@ -82,8 +87,15 @@ export interface SkillActivationTrackerOptions {
  * ends that run is read first.
  */
 export class SkillActivationTracker implements Resettable {
+  /** Sessions evicted with an open run; their open runs still count as open. */
+  private readonly evictedWithRuns = new BoundedMap<string, SessionRuns>({
+    maxEntries: MAX_EVICTED_SESSIONS_WITH_RUNS,
+  });
   private readonly sessions = new BoundedMap<string, SessionRuns>({
     maxEntries: DEFAULT_MAX_SESSIONS,
+    onEvict: (key, session) => {
+      if (hasOpenRun(session)) this.evictedWithRuns.set(key, session);
+    },
   });
   /** Runs a subagent's own Skill call opened, which a spawn pin must not replace. */
   private readonly subagentOpenedRuns = new WeakSet<SkillStamp>();
@@ -102,7 +114,8 @@ export class SkillActivationTracker implements Resettable {
     const key = sessionId ?? NULL_SESSION_KEY;
     let session = this.sessions.get(key);
     if (session === undefined) {
-      session = { runs: new Map(), prompted: false };
+      session = this.evictedWithRuns.peek(key) ?? { runs: new Map(), prompted: false };
+      this.evictedWithRuns.delete(key);
       this.sessions.set(key, session);
     }
     return session;
@@ -110,7 +123,8 @@ export class SkillActivationTracker implements Resettable {
 
   /** The session's state, without touching its eviction order. */
   private peekSession(sessionId: string | null | undefined): SessionRuns | undefined {
-    return this.sessions.peek(sessionId ?? NULL_SESSION_KEY);
+    const key = sessionId ?? NULL_SESSION_KEY;
+    return this.sessions.peek(key) ?? this.evictedWithRuns.peek(key);
   }
 
   /** Remembers the run open as a call starts, for its record to carry. */
@@ -302,7 +316,9 @@ export class SkillActivationTracker implements Resettable {
 
   getMetrics(sessionId?: string): SkillActivationMetrics {
     const sessions =
-      sessionId === undefined ? [...this.sessions.values()] : [this.sessions.peek(sessionId)];
+      sessionId === undefined
+        ? [...this.evictedWithRuns.values(), ...this.sessions.values()]
+        : [this.peekSession(sessionId)];
     // A subagent pinned to the main run holds the same stamp, so key by run id.
     const openRuns = new Map<string, SkillStamp>();
     for (const session of sessions) {
@@ -313,11 +329,17 @@ export class SkillActivationTracker implements Resettable {
 
   reset(_sessionId?: string): void {
     this.sessions.clear();
+    this.evictedWithRuns.clear();
   }
 }
 
 function startKey(sessionId: string | null | undefined, toolUseId: string): string {
   return `${sessionId ?? NULL_SESSION_KEY}\0${toolUseId}`;
+}
+
+function hasOpenRun(session: SessionRuns): boolean {
+  for (const stamp of session.runs.values()) if (stamp) return true;
+  return false;
 }
 
 /** Adds a subagent's run, evicting the oldest subagent past the per-session cap. */
