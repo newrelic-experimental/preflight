@@ -288,6 +288,56 @@ describe('UsageLedger', () => {
     expect(after.costByDayUsd[DAY]).toBeCloseTo(before.costByDayUsd[DAY]!, 6);
   });
 
+  it('saves a ledger past the cap with its oldest entries folded into the base', () => {
+    const cap = 200_000;
+    const ledger = new UsageLedger();
+    for (let i = 0; i < cap + 5; i++) {
+      ledger.insert(makeEntry({ id: `save_${i}`, ts: 1_000 + i, costUsd: 0.01 }));
+    }
+    const stderr = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const persisted = JSON.parse(JSON.stringify(ledger.toPersisted()));
+    const again = ledger.toPersisted();
+    const warnings = stderr.mock.calls.filter((c) => String(c[0]).includes('oldest entries'));
+    stderr.mockRestore();
+    expect(warnings).toHaveLength(1);
+    expect(again.entries).toHaveLength(cap);
+    expect(ledger.size).toBe(cap + 5);
+    const { entries: kept, base } = decodeUsageLedger(parsePersistedUsageLedger(persisted)!);
+    expect(kept).toHaveLength(cap);
+    expect(kept.map((e) => e.id)).not.toContain('save_0');
+    expect(kept.map((e) => e.id)).toContain(`save_${cap + 4}`);
+    const before = ledger.fold().totals;
+    const after = foldUsage(kept, base).totals;
+    expect(after.costUsd).toBeCloseTo(before.costUsd, 6);
+    expect(after.inputTokens).toBe(before.inputTokens);
+    expect(after.costByDayUsd[DAY]).toBeCloseTo(before.costByDayUsd[DAY]!, 6);
+    expect(after.costByModel).toEqual({
+      'claude-sonnet-4-5': expect.closeTo(before.costByModel['claude-sonnet-4-5']!, 6),
+    });
+  });
+
+  it('keeps an estimate retired when its replacement stays and the estimate is folded', () => {
+    const cap = 200_000;
+    const ledger = new UsageLedger();
+    ledger.insert(
+      makeEntry({
+        id: 'legacy-est:2026-09-10',
+        provisional: true,
+        replaces: false,
+        ts: 1,
+        costUsd: 7,
+      }),
+    );
+    for (let i = 0; i < cap; i++) {
+      ledger.insert(makeEntry({ id: `r_${i}`, ts: 10 + i, costUsd: 0.01 }));
+    }
+    const before = ledger.fold().totals;
+    const { entries: kept, base } = decodeUsageLedger(ledger.toPersisted());
+    const after = foldUsage(kept, base).totals;
+    expect(after.costUsd).toBeCloseTo(before.costUsd, 6);
+    expect(after.costUsd).toBeCloseTo(cap * 0.01, 6);
+  });
+
   it('keeps a prior base when it folds the overflow, and warns once per ledger', () => {
     const cap = 200_000;
     const entries = Array.from({ length: cap + 3 }, (_, i) =>

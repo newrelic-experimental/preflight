@@ -674,6 +674,7 @@ export class UsageLedger {
   private readonly ranges = new Map<string, CounterRange[]>();
   private base: CostTotals = ZERO_TOTALS;
   private cache: UsageFold | null = null;
+  private warnedFold = false;
 
   /**
    * The part of a usage this ledger does not already hold. A Copilot app range
@@ -842,8 +843,28 @@ export class UsageLedger {
     return this.entries.size === 0 && isZeroTotals(this.base);
   }
 
+  /**
+   * The ledger as saved. Past `MAX_ENTRIES`, the oldest entries are folded into
+   * the saved `base`, so the file stays bounded and only the oldest ids lose
+   * per-call dedup. This ledger itself is unchanged.
+   */
   toPersisted(): PersistedUsageLedger {
-    return encodeUsageLedger(this.entries.values(), this.base);
+    const excess = this.entries.size - MAX_ENTRIES;
+    if (excess <= 0) return encodeUsageLedger(this.entries.values(), this.base);
+    const oldest: UsageEntry[] = [];
+    const kept: UsageEntry[] = [];
+    for (const e of this.entries.values()) (oldest.length < excess ? oldest : kept).push(e);
+    // An estimate the kept entries retire must not stay live in the saved base.
+    const base = foldUsage(oldest, this.base, { retireUpTo: retireMark(kept) }).totals;
+    if (!this.warnedFold) {
+      this.warnedFold = true;
+      logger.warn('Usage ledger past the entry cap; folded the oldest entries into its base', {
+        entries: this.entries.size,
+        cap: MAX_ENTRIES,
+        folded: excess,
+      });
+    }
+    return encodeUsageLedger(kept, base);
   }
 }
 
