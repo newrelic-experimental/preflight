@@ -211,8 +211,8 @@ describe('SkillActivationTracker', () => {
 
   it('evicts the least recently recorded session, and reads do not count as a use', () => {
     const t = new SkillActivationTracker();
-    t.recordPrompt('kept', 'lint', 1000);
-    t.recordPrompt('read-only', 'deploy', 1000);
+    t.recordPrompt('kept', null, 1000);
+    t.recordPrompt('read-only', null, 1000);
     for (let i = 0; i < 48; i++) t.recordToolCall(makeRecord({ sessionId: `other-${i}` }));
     t.recordToolCall(makeRecord({ sessionId: 'kept', toolUseId: 'u2' }));
     t.openRun('read-only');
@@ -222,10 +222,87 @@ describe('SkillActivationTracker', () => {
 
     t.recordToolCall(makeRecord({ sessionId: 'new' }));
 
-    expect(t.openRun('kept')?.name).toBe('lint');
-    expect(t.openRun('read-only')).toBeNull();
-    expect(t.runAt('read-only', 1000)).toBeNull();
-    expect(t.getMetrics().openRuns.map((run) => run.name)).toEqual(['lint']);
+    // An evicted session with no open run is forgotten, so it is back in gap mode.
+    const afterGap = 1100 + DEFAULT_IDLE_TIMEOUT_MS + 1;
+    for (const sessionId of ['kept', 'read-only']) {
+      t.recordToolCall(makeRecord({ sessionId, toolName: 'Skill', skillName: 'eslint' }));
+    }
+    const kept = t.recordToolCall(
+      makeRecord({ sessionId: 'kept', toolUseId: 'u3', timestamp: afterGap }),
+    );
+    const readOnly = t.recordToolCall(
+      makeRecord({ sessionId: 'read-only', toolUseId: 'u3', timestamp: afterGap }),
+    );
+    expect(kept?.name).toBe('eslint');
+    expect(readOnly).toBeNull();
+  });
+
+  it('keeps an open run when its session is evicted by the session cap', () => {
+    const t = new SkillActivationTracker();
+    const opened = t.recordToolCall(
+      makeRecord({ toolName: 'Skill', skillName: 'review-pr', timestamp: 1000 }),
+    );
+    for (let i = 0; i < 60; i++) {
+      t.recordToolCall(makeRecord({ sessionId: `other-${i}`, timestamp: 1000 }));
+    }
+
+    expect(t.openRun('s1')).toBe(opened);
+    expect(t.runAt('s1', 1050)).toBe(opened);
+    expect(t.getMetrics().openRuns).toEqual([opened]);
+    expect(t.recordToolCall(makeRecord({ toolUseId: 'u2', timestamp: 2000 }))).toBe(opened);
+  });
+
+  it('restores an evicted session with its prompt mode and subagent pins', () => {
+    const t = new SkillActivationTracker();
+    const opened = t.recordPrompt('s1', 'lint', 1000);
+    t.recordToolCall(makeRecord({ agentId: 'a1', timestamp: 1100 }));
+    for (let i = 0; i < 60; i++) t.recordToolCall(makeRecord({ sessionId: `other-${i}` }));
+
+    const later = 1200 + DEFAULT_IDLE_TIMEOUT_MS * 2;
+    const main = t.recordToolCall(makeRecord({ toolUseId: 'u2', timestamp: later }));
+    t.recordPrompt('s1', null, later + 1);
+    const sub = t.recordToolCall(makeRecord({ agentId: 'a1', toolUseId: 'u3', timestamp: later }));
+
+    expect(main).toBe(opened);
+    expect(sub).toBe(opened);
+    expect(t.hasAgent('s1', 'a1')).toBe(true);
+  });
+
+  it('forgets a restored session once it is evicted again with no open run', () => {
+    const t = new SkillActivationTracker();
+    t.recordPrompt('s1', 'lint', 1000);
+    for (let i = 0; i < 60; i++) t.recordToolCall(makeRecord({ sessionId: `first-${i}` }));
+    t.recordPrompt('s1', null, 2000);
+    for (let i = 0; i < 60; i++) t.recordToolCall(makeRecord({ sessionId: `second-${i}` }));
+
+    t.recordToolCall(makeRecord({ toolName: 'Skill', skillName: 'eslint', timestamp: 3000 }));
+    const stamp = t.recordToolCall(
+      makeRecord({ toolUseId: 'u2', timestamp: 3100 + DEFAULT_IDLE_TIMEOUT_MS + 1 }),
+    );
+
+    expect(stamp).toBeNull();
+  });
+
+  it('clears the open runs of evicted sessions on reset', () => {
+    const t = new SkillActivationTracker();
+    t.recordToolCall(makeRecord({ toolName: 'Skill', skillName: 'lint' }));
+    for (let i = 0; i < 60; i++) t.recordToolCall(makeRecord({ sessionId: `other-${i}` }));
+
+    t.reset();
+
+    expect(t.openRun('s1')).toBeNull();
+    expect(t.getMetrics().openRuns).toEqual([]);
+  });
+
+  it('drops the oldest evicted open run once the evicted sessions reach their own cap', () => {
+    const t = new SkillActivationTracker();
+    for (let i = 0; i < 2000; i++) {
+      t.recordToolCall(makeRecord({ sessionId: `s-${i}`, toolName: 'Skill', skillName: 'lint' }));
+    }
+
+    expect(t.openRun('s-0')).toBeNull();
+    expect(t.openRun('s-1999')?.name).toBe('lint');
+    expect(t.getMetrics().openRuns).toHaveLength(1050);
   });
 
   it('returns an evicted prompted session to gap mode when it reappears', () => {
