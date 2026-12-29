@@ -9,7 +9,6 @@ import type { Resettable } from './tracker-contracts.js';
 const NULL_SESSION_KEY = '__no_session__';
 const MAIN_AGENT_KEY = '';
 const DEFAULT_MAX_SESSIONS = 50;
-/** Sessions the session cap evicted while a run was open, kept so the run survives. */
 const MAX_EVICTED_SESSIONS_WITH_RUNS = 1000;
 const MAX_AGENTS_PER_SESSION = 100;
 const MAX_STARTED_CALLS = 2000;
@@ -46,10 +45,7 @@ interface RunHistory {
   complete: boolean;
 }
 
-/**
- * What the tracker keeps per session. Evicting a session with an open run
- * moves all of it to the evicted tier, and its next use moves it back.
- */
+/** What the tracker keeps per session. */
 interface SessionRuns {
   /** Per agent; `null` pins a subagent that appeared outside any run. */
   readonly runs: Map<string, SkillStamp | null>;
@@ -87,14 +83,17 @@ export interface SkillActivationTrackerOptions {
  * ends that run is read first.
  */
 export class SkillActivationTracker implements Resettable {
-  /** Sessions evicted with an open run; their open runs still count as open. */
+  /**
+   * Sessions the session cap evicted while one of their runs was open. Their
+   * runs still count as open, and the session's next use moves it back whole.
+   */
   private readonly evictedWithRuns = new BoundedMap<string, SessionRuns>({
     maxEntries: MAX_EVICTED_SESSIONS_WITH_RUNS,
   });
   private readonly sessions = new BoundedMap<string, SessionRuns>({
     maxEntries: DEFAULT_MAX_SESSIONS,
     onEvict: (key, session) => {
-      if (hasOpenRun(session)) this.evictedWithRuns.set(key, session);
+      if ([...session.runs.values()].some(Boolean)) this.evictedWithRuns.set(key, session);
     },
   });
   /** Runs a subagent's own Skill call opened, which a spawn pin must not replace. */
@@ -335,11 +334,6 @@ export class SkillActivationTracker implements Resettable {
 
 function startKey(sessionId: string | null | undefined, toolUseId: string): string {
   return `${sessionId ?? NULL_SESSION_KEY}\0${toolUseId}`;
-}
-
-function hasOpenRun(session: SessionRuns): boolean {
-  for (const stamp of session.runs.values()) if (stamp) return true;
-  return false;
 }
 
 /** Adds a subagent's run, evicting the oldest subagent past the per-session cap. */
