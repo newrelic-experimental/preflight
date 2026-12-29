@@ -268,6 +268,32 @@ describe('SkillActivationTracker', () => {
     expect(t.hasAgent('s1', 'a1')).toBe(true);
   });
 
+  it('forgets a restored session once it is evicted again with no open run', () => {
+    const t = new SkillActivationTracker();
+    t.recordPrompt('s1', 'lint', 1000);
+    for (let i = 0; i < 60; i++) t.recordToolCall(makeRecord({ sessionId: `first-${i}` }));
+    t.recordPrompt('s1', null, 2000);
+    for (let i = 0; i < 60; i++) t.recordToolCall(makeRecord({ sessionId: `second-${i}` }));
+
+    t.recordToolCall(makeRecord({ toolName: 'Skill', skillName: 'eslint', timestamp: 3000 }));
+    const stamp = t.recordToolCall(
+      makeRecord({ toolUseId: 'u2', timestamp: 3100 + DEFAULT_IDLE_TIMEOUT_MS + 1 }),
+    );
+
+    expect(stamp).toBeNull();
+  });
+
+  it('clears the open runs of evicted sessions on reset', () => {
+    const t = new SkillActivationTracker();
+    t.recordToolCall(makeRecord({ toolName: 'Skill', skillName: 'lint' }));
+    for (let i = 0; i < 60; i++) t.recordToolCall(makeRecord({ sessionId: `other-${i}` }));
+
+    t.reset();
+
+    expect(t.openRun('s1')).toBeNull();
+    expect(t.getMetrics().openRuns).toEqual([]);
+  });
+
   it('drops the oldest evicted open run once the evicted sessions reach their own cap', () => {
     const t = new SkillActivationTracker();
     for (let i = 0; i < 2000; i++) {

@@ -86,6 +86,7 @@ export class SkillActivationTracker implements Resettable {
   /**
    * Sessions the session cap evicted while one of their runs was open. Their
    * runs still count as open, and the session's next use moves it back whole.
+   * A session that ended with a run open stays here until the cap drops it.
    */
   private readonly evictedWithRuns = new BoundedMap<string, SessionRuns>({
     maxEntries: MAX_EVICTED_SESSIONS_WITH_RUNS,
