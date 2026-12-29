@@ -1097,6 +1097,9 @@ function parseCostTotals(v: unknown): CostTotals | undefined {
   return out as unknown as CostTotals;
 }
 
+/** First overflow entry of each ledger already warned about, so a file warns once per process. */
+const warnedOverflow = new Set<string>();
+
 /** Validates an untrusted persisted ledger. Entries are decoded lazily, by `decodeUsageLedger`. */
 export function parsePersistedUsageLedger(v: unknown): PersistedUsageLedger | undefined {
   if (typeof v !== 'object' || v === null || Array.isArray(v)) return undefined;
@@ -1115,11 +1118,15 @@ export function parsePersistedUsageLedger(v: unknown): PersistedUsageLedger | un
       if (e) overflow.push(e);
     }
     base = foldUsage(overflow, base ?? ZERO_TOTALS).totals;
-    logger.warn('Usage ledger past the entry cap; folded the overflow into its base totals', {
-      entries: o.entries.length,
-      cap: MAX_ENTRIES,
-      folded: overflow.length,
-    });
+    const warnKey = o.entries[MAX_ENTRIES] as string;
+    if (!warnedOverflow.has(warnKey)) {
+      warnedOverflow.add(warnKey);
+      logger.warn('Usage ledger past the entry cap; folded the overflow into its base totals', {
+        entries: o.entries.length,
+        cap: MAX_ENTRIES,
+        folded: overflow.length,
+      });
+    }
   }
   return {
     v: 1,

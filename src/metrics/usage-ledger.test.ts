@@ -287,6 +287,23 @@ describe('UsageLedger', () => {
     expect(after.inputTokens).toBe(before.inputTokens);
     expect(after.costByDayUsd[DAY]).toBeCloseTo(before.costByDayUsd[DAY]!, 6);
   });
+
+  it('keeps a prior base when it folds the overflow, and warns once per ledger', () => {
+    const cap = 200_000;
+    const entries = Array.from({ length: cap + 3 }, (_, i) =>
+      makeEntry({ id: `again_${i}`, costUsd: 0.01 }),
+    );
+    const prior = foldUsage([makeEntry({ id: 'old', costUsd: 5 })]).totals;
+    const persisted = JSON.parse(JSON.stringify(encodeUsageLedger(entries, prior)));
+    const stderr = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    parsePersistedUsageLedger(persisted);
+    const parsed = parsePersistedUsageLedger(persisted);
+    const warnings = stderr.mock.calls.filter((c) => String(c[0]).includes('past the entry cap'));
+    stderr.mockRestore();
+    expect(warnings).toHaveLength(1);
+    const { entries: kept, base } = decodeUsageLedger(parsed!);
+    expect(foldUsage(kept, base).totals.costUsd).toBeCloseTo(5 + (cap + 3) * 0.01, 6);
+  });
 });
 
 describe('per-day call counts', () => {
