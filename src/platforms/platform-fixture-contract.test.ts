@@ -5,7 +5,10 @@ import {
   loadPlatformFixture,
   pluginInput,
 } from '../../test/fixtures/platforms/platform-fixture.js';
-import { runOpencodeSnippet } from '../../test/fixtures/platforms/opencode-snippet.js';
+import {
+  runOpencodeSnippet,
+  type CollectorFailure,
+} from '../../test/fixtures/platforms/opencode-snippet.js';
 import { CLAUDE_CODE_ENV_SIGNALS, ClaudeCodeAdapter } from './claude-code-adapter.js';
 import { CopilotAdapter } from './copilot-adapter.js';
 import { CopilotAppAdapter } from './copilot-app-adapter.js';
@@ -241,6 +244,21 @@ describe.each(listPlatformFixtures().filter(([dir]) => dir === 'opencode'))(
       const sent = await runOpencodeSnippet(fixture);
       expect(sent.map(({ payload }) => payload.tool_name)).toEqual(
         fixture.events.map((e) => adapter.mapToolName(String(pluginInput(e.payload)?.tool))),
+      );
+    });
+  },
+);
+
+describe.each<CollectorFailure>(['no-stdin', 'error'])(
+  'opencode plugin snippet when its first collector fails to start (%s)',
+  (failure) => {
+    const fixture = loadPlatformFixture('opencode', 'read-edit-shell');
+
+    it('still sends every later event, in order', async () => {
+      const all = await runOpencodeSnippet(fixture);
+      const rest = await runOpencodeSnippet(fixture, { failing: { 0: failure } });
+      expect(rest.map(({ payload }) => payload)).toEqual(
+        all.slice(1).map(({ payload }) => payload),
       );
     });
   },

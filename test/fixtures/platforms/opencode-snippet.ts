@@ -49,36 +49,60 @@ function snippetSource(): string {
 const COLLECTOR_MS = { PreToolUse: 20, PostToolUse: 1 } as Record<string, number>;
 
 /**
- * Evaluates the snippet with `spawn` replaced by a stand-in collector that
- * records what the snippet wrote to its stdin when it exits.
+ * How a stand-in collector can fail to start, as Node reports it: `no-stdin`
+ * is the child `spawn` returns when no file descriptor is free, and `error` is
+ * a command that cannot run (`ENOENT`), which emits `error` and never `close`.
  */
-function loadSnippet(): {
+export type CollectorFailure = 'no-stdin' | 'error';
+
+/**
+ * Evaluates the snippet with `spawn` replaced by a stand-in collector that
+ * records what the snippet wrote to its stdin when it exits. `failing` names
+ * the collectors, by the order they are started from 0, that fail instead.
+ */
+function loadSnippet(failing: Readonly<Record<number, CollectorFailure>>): {
   plugin: () => Promise<PluginHooks>;
   sent: Sent[];
+  settled: () => number;
   running: () => number;
 } {
   const sent: Sent[] = [];
   let running = 0;
+  let failed = 0;
+  let started = 0;
   const spawn = (command: string, _args: unknown, options: { env: Sent['env'] }) => {
     if (command !== 'preflight-collector') throw new Error(`Snippet spawned ${command}`);
+    const failure = failing[started++];
+    if (failure === 'no-stdin') {
+      failed += 1;
+      return { on: () => undefined, stdin: null };
+    }
     running += 1;
     let text = '';
-    const onClose: Array<() => void> = [];
+    const listeners: Record<string, Array<() => void>> = { close: [], error: [] };
+    if (failure === 'error') {
+      setTimeout(() => {
+        failed += 1;
+        running -= 1;
+        for (const listener of listeners.error!) listener();
+      }, 1);
+    }
     return {
       on: (event: string, listener: () => void) => {
-        if (event === 'close') onClose.push(listener);
+        listeners[event]?.push(listener);
       },
       stdin: {
         write: (chunk: string) => {
           text += chunk;
         },
         end: () => {
+          if (failure === 'error') return;
           const payload = JSON.parse(text) as Sent['payload'];
           setTimeout(
             () => {
               sent.push({ payload, env: options.env });
               running -= 1;
-              for (const listener of onClose) listener();
+              for (const listener of listeners.close!) listener();
             },
             COLLECTOR_MS[String(payload.hook_event_name)] ?? 0,
           );
@@ -97,18 +121,25 @@ function loadSnippet(): {
   return {
     plugin: context.plugin as () => Promise<PluginHooks>,
     sent,
+    settled: () => sent.length + failed,
     running: () => running,
   };
 }
 
 const tick = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** Longer than any recording takes to deliver, so a snippet that stops sending ends the wait. */
+const DELIVERY_DEADLINE_MS = 2_000;
+
 /**
  * The hook payloads the snippet sends for every plugin event in `fixture`, in
  * the order its collectors wrote them, once the last one has exited.
  */
-export async function runOpencodeSnippet(fixture: PlatformFixture): Promise<readonly Sent[]> {
-  const { plugin, sent, running } = loadSnippet();
+export async function runOpencodeSnippet(
+  fixture: PlatformFixture,
+  options: { readonly failing?: Readonly<Record<number, CollectorFailure>> } = {},
+): Promise<readonly Sent[]> {
+  const { plugin, sent, settled, running } = loadSnippet(options.failing ?? {});
   const hooks = await plugin();
   let reported = 0;
   for (const event of fixture.events) {
@@ -117,6 +148,7 @@ export async function runOpencodeSnippet(fixture: PlatformFixture): Promise<read
     reported += 1;
   }
   // A snippet that queues its reports starts the next collector only after the last one exits.
-  while (sent.length < reported || running() > 0) await tick(5);
+  const deadline = Date.now() + DELIVERY_DEADLINE_MS;
+  while ((settled() < reported || running() > 0) && Date.now() < deadline) await tick(5);
   return sent;
 }
