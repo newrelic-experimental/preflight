@@ -276,7 +276,7 @@ describe('SkillActivationTracker', () => {
 
     expect(t.openRun('s-0')).toBeNull();
     expect(t.openRun('s-1999')?.name).toBe('lint');
-    expect(t.getMetrics().openRuns.length).toBeLessThan(2000);
+    expect(t.getMetrics().openRuns).toHaveLength(1050);
   });
 
   it('returns an evicted prompted session to gap mode when it reappears', () => {

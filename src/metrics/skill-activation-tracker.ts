@@ -15,7 +15,7 @@ const MAX_STARTED_CALLS = 2000;
 const MAX_RUN_CHANGES = 32;
 
 export interface SkillActivationMetrics {
-  /** Every open run, main agent and subagents, across the sessions in view. */
+  /** Every open run, main agent and subagents, including those of sessions evicted with an open run. */
   readonly openRuns: readonly SkillStamp[];
 }
 
