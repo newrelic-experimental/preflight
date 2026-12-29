@@ -13,12 +13,13 @@ import { join } from 'node:path';
 import {
   FIXTURE_NAME_PATTERN,
   parsePlatformFixture,
+  pluginInput,
   type FixtureEvent,
   type PlatformFixture,
 } from './platform-fixture-schema.js';
 
 export type { FixtureEvent, PlatformFixture };
-export { parsePlatformFixture };
+export { parsePlatformFixture, pluginInput };
 
 export const FIXTURE_ROOT = __dirname;
 

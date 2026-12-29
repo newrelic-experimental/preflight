@@ -19,7 +19,7 @@ import {
   LS_TIME_PATTERN,
   USER_ID_PATTERN,
 } from './leak-checks.js';
-import type { FixtureEvent, PlatformFixture } from './platform-fixture-schema.js';
+import { pluginInput, type FixtureEvent, type PlatformFixture } from './platform-fixture-schema.js';
 
 /** One recorder output file: the hook command's argv, selected env var names, and its raw stdin. */
 export interface RawCapture {
@@ -87,8 +87,15 @@ export const PROMPT_PLACEHOLDER_PATTERN = /^fixture-prompt-\d{4}(?:#.*)?$/;
 export const STRAY_PLACEHOLDER_PATTERN = /^00000000-0000-4000-9000-\d{12}$/;
 export const UUID_PATTERN = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 
-const SESSION_ID_KEYS = ['session_id', 'sessionId', 'agent_id', 'parent_agent_id'] as const;
-export const CALL_ID_KEYS = ['tool_use_id', 'tool_call_id', 'toolCallId'] as const;
+// `sessionID` and `callID` are opencode's, which a plugin receives inside its `input` object.
+export const SESSION_ID_KEYS = [
+  'session_id',
+  'sessionId',
+  'sessionID',
+  'agent_id',
+  'parent_agent_id',
+] as const;
+export const CALL_ID_KEYS = ['tool_use_id', 'tool_call_id', 'toolCallId', 'callID'] as const;
 const PROMPT_ID_KEYS = ['prompt_id'] as const;
 /**
  * For every platform but Claude Code, only env names a platform detector could key on survive; the
@@ -97,7 +104,7 @@ const PROMPT_ID_KEYS = ['prompt_id'] as const;
  * Code would otherwise list its names.
  */
 const HOOK_ENV_NAME_PATTERN =
-  /^(?:KIRO|COPILOT|DEVIN|WINDSURF|QWEN|GEMINI_|CLAUDE_PROJECT_DIR$|MCP_CLIENT|NEW_RELIC_AI)/;
+  /^(?:KIRO|COPILOT|DEVIN|WINDSURF|QWEN|GEMINI_|OPENCODE|CLAUDE_PROJECT_DIR$|MCP_CLIENT|NEW_RELIC_AI)/;
 /**
  * A Claude Code capture runs with a clean env, so every `CLAUDE` name its hook saw is Claude Code's,
  * and all of them are kept as a record of what it sets, not only the ones a detector reads.
@@ -152,12 +159,27 @@ function hookFor(
   throw new Error(`Payload for ${platform} has no hook_event_name and no inference rule`);
 }
 
+/**
+ * The `output.metadata` of an opencode plugin event. A `task` call names its
+ * subagent's session there as `sessionId`, which no other event carries when
+ * the subagent made no tool calls.
+ */
+function pluginMetadata(payload: Payload): Payload | undefined {
+  const asObject = (value: unknown): Payload | undefined =>
+    value !== null && typeof value === 'object' && !Array.isArray(value)
+      ? (value as Payload)
+      : undefined;
+  return asObject(asObject(payload.output)?.metadata);
+}
+
 function collectValues(payloads: readonly Payload[], keys: readonly string[]): string[] {
   const seen = new Set<string>();
   for (const payload of payloads) {
-    for (const key of keys) {
-      const value = payload[key];
-      if (typeof value === 'string' && value.length > 0) seen.add(value);
+    for (const obj of [payload, pluginInput(payload), pluginMetadata(payload)]) {
+      for (const key of keys) {
+        const value = obj?.[key];
+        if (typeof value === 'string' && value.length > 0) seen.add(value);
+      }
     }
   }
   return [...seen];

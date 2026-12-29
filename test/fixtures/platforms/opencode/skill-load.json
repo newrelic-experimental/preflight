@@ -1,0 +1,51 @@
+{
+  "meta": {
+    "platform": "opencode",
+    "surface": "cli",
+    "toolVersion": "1.19.6",
+    "capturedOn": "2026-12-29",
+    "scenario": "skill-load",
+    "description": "A skill call that loads a project skill",
+    "hookLabelSource": "hook-command"
+  },
+  "hookEnvNames": ["OPENCODE", "OPENCODE_PID"],
+  "events": [
+    {
+      "hook": "tool.execute.before",
+      "payload": {
+        "input": {
+          "tool": "skill",
+          "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+          "callID": "call_fixture-call-0001"
+        },
+        "output": {
+          "args": {
+            "name": "greet"
+          }
+        }
+      }
+    },
+    {
+      "hook": "tool.execute.after",
+      "payload": {
+        "input": {
+          "tool": "skill",
+          "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+          "callID": "call_fixture-call-0001",
+          "args": {
+            "name": "greet"
+          }
+        },
+        "output": {
+          "title": "Loaded skill: greet",
+          "output": "<skill_content name=\"greet\">\n# Skill: greet\n\nReply with exactly: Hello from the greet skill.\n\nBase directory for this skill: /work/project/.opencode/skills/greet\nRelative paths in this skill (e.g., scripts/, reference/) are relative to this base directory.\nNote: file list is sampled.\n\n<skill_files>\n\n</skill_files>\n</skill_content>",
+          "metadata": {
+            "name": "greet",
+            "dir": "/work/project/.opencode/skills/greet",
+            "truncated": false
+          }
+        }
+      }
+    }
+  ]
+}

@@ -17,7 +17,9 @@ import { canonicalPlatformName } from './platform-names.js';
  * maps to 'TaskCreate' (same precedent as AmazonQAdapter's todo_list ->
  * 'TaskCreate'). `question` maps to 'AskUserQuestion' — opencode's own docs
  * describe it as "Each question includes a header, the question text, and a
- * list of options," matching AskUserQuestion's shape. `lsp` is experimental
+ * list of options," matching AskUserQuestion's shape. `task` starts a subagent
+ * in a session of its own (recorded on 1.19.6, `test/fixtures/platforms/opencode/`)
+ * and maps to 'Agent', the same as KiloCodeAdapter's `task`. `lsp` is experimental
  * (gated behind OPENCODE_EXPERIMENTAL_LSP_TOOL) with no confirmed Preflight
  * canonical equivalent and is left unmapped -> falls through to 'Unknown',
  * same treatment as Codex's update_plan.
@@ -35,6 +37,7 @@ const OPENCODE_TOOL_MAP: Record<string, string> = {
   skill: 'Skill',
   todowrite: 'TaskCreate',
   question: 'AskUserQuestion',
+  task: 'Agent',
 };
 
 interface OpencodeToolCallEvent {
@@ -136,7 +139,7 @@ export class OpencodeAdapter implements PlatformAdapter {
       '     bash: "Bash", read: "Read", write: "Write", edit: "Edit",',
       '     apply_patch: "Edit", grep: "Grep", glob: "Glob",',
       '     webfetch: "WebFetch", websearch: "WebSearch", skill: "Skill",',
-      '     todowrite: "TaskCreate", question: "AskUserQuestion",',
+      '     todowrite: "TaskCreate", question: "AskUserQuestion", task: "Agent",',
       '   }',
       '',
       '   function report(payload) {',
@@ -173,11 +176,12 @@ export class OpencodeAdapter implements PlatformAdapter {
       '',
       '4. Restart opencode.',
       '',
-      "Known gaps: opencode's hook payload has no success/error field, so every",
-      'tool call reports success unconditionally. Only bash/read/edit/write',
-      "get structured input metadata; other tools' arg shapes (including apply_patch)",
-      'are undocumented and forwarded as-is. No output-side metadata (exit codes,',
-      'match counts, etc.) is captured — see https://newrelic-experimental.github.io/preflight/adapters/ for details.',
+      'Known gaps: a call that fails sends no tool.execute.after, so it is recorded',
+      'as a timeout once it expires, and a shell command that exits non-zero is',
+      'recorded as a success. Only bash/read/edit/write get structured input metadata, with no',
+      "edit or write sizes; other tools' args are forwarded as-is. No output-side",
+      'metadata (exit codes, match counts, etc.) is captured. MCP tools are',
+      'reported as Unknown — see https://newrelic-experimental.github.io/preflight/adapters/ for details.',
     ].join('\n');
   }
 

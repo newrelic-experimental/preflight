@@ -9,6 +9,7 @@ import {
   listPlatformFixtures,
   loadPlatformFixture,
   parsePlatformFixture,
+  pluginInput,
 } from './platform-fixture.js';
 import {
   CALL_ID_KEYS,
@@ -17,6 +18,7 @@ import {
   fixtureTimestampIso,
   hookEnvNamePattern,
   PROMPT_PLACEHOLDER_PATTERN,
+  SESSION_ID_KEYS,
   SESSION_PLACEHOLDER_PATTERN,
   UUID_PATTERN,
 } from './sanitize-capture.js';
@@ -73,7 +75,11 @@ describe.each(listPlatformFixtures())('corpus fixture %s/%s', (platform, scenari
   // id or several. The ids are numbered from 1 in the order they first appear.
   it('numbers its session ids consecutively from the first event', () => {
     const ids = [
-      ...new Set(fixture.events.map((e) => String(e.payload.session_id ?? e.payload.sessionId))),
+      ...new Set(
+        fixture.events.map((e) =>
+          String(e.payload.session_id ?? e.payload.sessionId ?? pluginInput(e.payload)?.sessionID),
+        ),
+      ),
     ];
     expect(ids[0]).toMatch(/00000000-0000-4000-8000-000000000001$/);
     ids.forEach((id, i) => expect(id).toMatch(new RegExp(`${String(i + 1).padStart(12, '0')}$`)));
@@ -84,11 +90,13 @@ describe.each(listPlatformFixtures())('corpus fixture %s/%s', (platform, scenari
   it('holds only the placeholder ids and timestamps the capture script writes', () => {
     fixture.events.forEach((event, index) => {
       const { payload } = event;
-      for (const key of ['session_id', 'sessionId', 'agent_id', 'parent_agent_id']) {
-        if (key in payload) expect(String(payload[key])).toMatch(SESSION_PLACEHOLDER_PATTERN);
-      }
-      for (const key of CALL_ID_KEYS) {
-        if (key in payload) expect(String(payload[key])).toMatch(CALL_PLACEHOLDER_PATTERN);
+      for (const obj of [payload, pluginInput(payload) ?? {}]) {
+        for (const key of SESSION_ID_KEYS) {
+          if (key in obj) expect(String(obj[key])).toMatch(SESSION_PLACEHOLDER_PATTERN);
+        }
+        for (const key of CALL_ID_KEYS) {
+          if (key in obj) expect(String(obj[key])).toMatch(CALL_PLACEHOLDER_PATTERN);
+        }
       }
       if ('prompt_id' in payload)
         expect(String(payload.prompt_id)).toMatch(PROMPT_PLACEHOLDER_PATTERN);

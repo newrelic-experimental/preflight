@@ -1,0 +1,66 @@
+{
+  "meta": {
+    "platform": "opencode",
+    "surface": "cli",
+    "toolVersion": "1.19.6",
+    "capturedOn": "2026-12-29",
+    "scenario": "failed-shell-missing-read",
+    "description": "A shell command exiting 3, then a read of a missing file",
+    "hookLabelSource": "hook-command"
+  },
+  "hookEnvNames": ["OPENCODE", "OPENCODE_PID"],
+  "events": [
+    {
+      "hook": "tool.execute.before",
+      "payload": {
+        "input": {
+          "tool": "bash",
+          "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+          "callID": "call_fixture-call-0001"
+        },
+        "output": {
+          "args": {
+            "command": "exit 3"
+          }
+        }
+      }
+    },
+    {
+      "hook": "tool.execute.after",
+      "payload": {
+        "input": {
+          "tool": "bash",
+          "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+          "callID": "call_fixture-call-0001",
+          "args": {
+            "command": "exit 3"
+          }
+        },
+        "output": {
+          "title": "exit 3",
+          "metadata": {
+            "output": "(no output)",
+            "exit": 3,
+            "truncated": false
+          },
+          "output": "(no output)"
+        }
+      }
+    },
+    {
+      "hook": "tool.execute.before",
+      "payload": {
+        "input": {
+          "tool": "read",
+          "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+          "callID": "call_fixture-call-0002"
+        },
+        "output": {
+          "args": {
+            "filePath": "/work/project/missing.txt"
+          }
+        }
+      }
+    }
+  ]
+}

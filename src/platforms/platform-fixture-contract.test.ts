@@ -3,12 +3,15 @@ import { afterEach, describe, expect, it } from '@jest/globals';
 import {
   listPlatformFixtures,
   loadPlatformFixture,
+  pluginInput,
 } from '../../test/fixtures/platforms/platform-fixture.js';
+import { runOpencodeSnippet } from '../../test/fixtures/platforms/opencode-snippet.js';
 import { CLAUDE_CODE_ENV_SIGNALS, ClaudeCodeAdapter } from './claude-code-adapter.js';
 import { CopilotAdapter } from './copilot-adapter.js';
 import { CopilotAppAdapter } from './copilot-app-adapter.js';
 import { DevinAdapter } from './devin-adapter.js';
 import { KiroAdapter } from './kiro-adapter.js';
+import { OpencodeAdapter } from './opencode-adapter.js';
 import { QwenCodeAdapter } from './qwen-code-adapter.js';
 import type { PlatformAdapter } from './types.js';
 
@@ -102,6 +105,18 @@ const EXPECTED_RECORDED_NAME: Record<string, Record<string, string>> = {
     grep_search: 'Grep',
     agent: 'Agent',
   },
+  // The names opencode passes its plugins, not the ones the snippet sends on.
+  opencode: {
+    read: 'Read',
+    edit: 'Edit',
+    write: 'Write',
+    bash: 'Bash',
+    glob: 'Glob',
+    grep: 'Grep',
+    task: 'Agent',
+    skill: 'Skill',
+    todowrite: 'TaskCreate',
+  },
 };
 
 /**
@@ -151,6 +166,9 @@ const UNMAPPED_ON_PURPOSE: Record<string, Record<string, string>> = {
     mcp__echo__echo: 'MCP tool named mcp__<server>__<tool>',
     tool_search: 'Qwen meta tool that loads a deferred tool, not a file or shell operation',
   },
+  opencode: {
+    echo_echo: 'MCP tool named <server>_<tool>',
+  },
 };
 
 /**
@@ -165,6 +183,7 @@ function adapterFor(platform: string): PlatformAdapter {
   if (platform.startsWith('devin')) return new DevinAdapter();
   if (platform === 'qwen-code') return new QwenCodeAdapter();
   if (platform === 'copilot-app') return new CopilotAppAdapter();
+  if (platform === 'opencode') return new OpencodeAdapter();
   return new CopilotAdapter();
 }
 
@@ -179,7 +198,8 @@ function toolNamesIn(platform: string): string[] {
   for (const [dir, scenario] of listPlatformFixtures()) {
     if (dir !== platform) continue;
     for (const event of loadPlatformFixture(dir, scenario).events) {
-      const name = event.payload.tool_name ?? event.payload.toolName;
+      const name =
+        event.payload.tool_name ?? event.payload.toolName ?? pluginInput(event.payload)?.tool;
       if (typeof name === 'string') names.add(name);
     }
   }
@@ -209,6 +229,22 @@ describe.each(Object.keys(EXPECTED_RECORDED_NAME))('%s recorded tool names', (pl
     });
   }
 });
+
+// The snippet carries its own copy of the tool map, since it runs inside opencode.
+describe.each(listPlatformFixtures().filter(([dir]) => dir === 'opencode'))(
+  'opencode plugin snippet in %s/%s',
+  (dir, scenario) => {
+    const fixture = loadPlatformFixture(dir, scenario);
+    const adapter = new OpencodeAdapter();
+
+    it("sends each call on under the adapter's name for the tool opencode passed it", async () => {
+      const sent = await runOpencodeSnippet(fixture);
+      expect(sent.map(({ payload }) => payload.tool_name)).toEqual(
+        fixture.events.map((e) => adapter.mapToolName(String(pluginInput(e.payload)?.tool))),
+      );
+    });
+  },
+);
 
 describe.each(listPlatformFixtures().filter(([dir]) => dir === 'claude-code'))(
   'Claude Code hook environment in %s/%s',
