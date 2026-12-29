@@ -1,4 +1,4 @@
-import { describe, expect, it } from '@jest/globals';
+import { describe, expect, it, jest } from '@jest/globals';
 
 import type { TokenUsage } from '../core/index.js';
 
@@ -265,6 +265,27 @@ describe('UsageLedger', () => {
     });
     expect(decodeUsageLedger(parsed!).entries.map((e) => e.id)).toEqual(['ok']);
     expect(parsePersistedUsageLedger({ v: 2, models: [], entries: [] })).toBeUndefined();
+  });
+
+  it('folds entries past the load cap into the base totals', () => {
+    const cap = 200_000;
+    const entries = Array.from({ length: cap + 5 }, (_, i) =>
+      makeEntry({ id: `msg_${i}`, costUsd: 0.01, calls: undefined }),
+    );
+    const stderr = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const before = foldUsage(entries).totals;
+    const parsed = parsePersistedUsageLedger(
+      JSON.parse(JSON.stringify(encodeUsageLedger(entries))),
+    );
+    const { entries: kept, base } = decodeUsageLedger(parsed!);
+    const warned = stderr.mock.calls.some((c) => String(c[0]).includes('past the entry cap'));
+    stderr.mockRestore();
+    expect(warned).toBe(true);
+    expect(kept).toHaveLength(cap);
+    const after = foldUsage(kept, base).totals;
+    expect(after.costUsd).toBeCloseTo(before.costUsd, 6);
+    expect(after.inputTokens).toBe(before.inputTokens);
+    expect(after.costByDayUsd[DAY]).toBeCloseTo(before.costByDayUsd[DAY]!, 6);
   });
 });
 
