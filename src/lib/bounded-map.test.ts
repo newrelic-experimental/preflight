@@ -33,6 +33,26 @@ describe('BoundedMap', () => {
     expect(map.get('d')).toBe(4);
   });
 
+  it('passes each entry the size cap evicts to onEvict, but not deleted or expired ones', () => {
+    const clock = makeClock();
+    const evicted: Array<[string, number]> = [];
+    const map = new BoundedMap<string, number>({
+      maxEntries: 2,
+      ttlMs: 1000,
+      now: clock.now,
+      onEvict: (key, value) => evicted.push([key, value]),
+    });
+    map.set('a', 1);
+    map.set('b', 2);
+    map.set('c', 3);
+    map.delete('b');
+    map.set('d', 4);
+    clock.advance(1000);
+    map.set('e', 5);
+
+    expect(evicted).toEqual([['a', 1]]);
+  });
+
   it('treats get() as a use, so a recently-read entry survives eviction', () => {
     const map = new BoundedMap<string, number>({ maxEntries: 3 });
     map.set('a', 1);

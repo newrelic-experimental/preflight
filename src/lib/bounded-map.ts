@@ -1,4 +1,4 @@
-export interface BoundedMapOptions {
+export interface BoundedMapOptions<K = unknown, V = unknown> {
   /** Hard cap on entries; inserting past it evicts the least-recently-used entry. */
   readonly maxEntries: number;
   /**
@@ -8,6 +8,8 @@ export interface BoundedMapOptions {
   readonly ttlMs?: number;
   /** Clock override for tests. Defaults to `Date.now`. */
   readonly now?: () => number;
+  /** Called with each entry the size cap evicts. Not called for expiry, `delete` or `clear`. */
+  readonly onEvict?: (key: K, value: V) => void;
 }
 
 interface Entry<V> {
@@ -28,8 +30,9 @@ export class BoundedMap<K, V> {
   private readonly maxEntries: number;
   private readonly ttlMs: number | undefined;
   private readonly now: () => number;
+  private readonly onEvict: ((key: K, value: V) => void) | undefined;
 
-  constructor(options: BoundedMapOptions) {
+  constructor(options: BoundedMapOptions<K, V>) {
     if (!Number.isInteger(options.maxEntries) || options.maxEntries < 1) {
       throw new RangeError(`maxEntries must be a positive integer, got ${options.maxEntries}`);
     }
@@ -39,6 +42,7 @@ export class BoundedMap<K, V> {
     this.maxEntries = options.maxEntries;
     this.ttlMs = options.ttlMs;
     this.now = options.now ?? Date.now;
+    this.onEvict = options.onEvict;
   }
 
   get size(): number {
@@ -80,9 +84,11 @@ export class BoundedMap<K, V> {
     this.sweepExpired(now);
     this.entries.set(key, { value, touchedAt: now });
     while (this.entries.size > this.maxEntries) {
-      const oldest = this.entries.keys().next();
+      const oldest = this.entries.entries().next();
       if (oldest.done === true) break;
-      this.entries.delete(oldest.value);
+      const [oldestKey, oldestEntry] = oldest.value;
+      this.entries.delete(oldestKey);
+      this.onEvict?.(oldestKey, oldestEntry.value);
     }
     return this;
   }
