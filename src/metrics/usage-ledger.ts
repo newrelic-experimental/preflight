@@ -29,12 +29,15 @@
  * entries. See `usageLedgerOf` in session-store.ts.
  */
 
+import { createLogger } from '../core/index.js';
 import type { TokenUsage } from '../core/index.js';
 
 import { localDateKey } from '../lib/date.js';
 import { HIGH_CONTEXT_TOKENS } from '../storage/types.js';
 import type { AttributionBucket, UsdBreakdown } from '../storage/types.js';
 import { addCallUsage } from './call-usage.js';
+
+const logger = createLogger('usage-ledger');
 
 export interface UnpricedModelUsage {
   readonly calls: number;
@@ -1094,16 +1097,37 @@ function parseCostTotals(v: unknown): CostTotals | undefined {
   return out as unknown as CostTotals;
 }
 
+/** First overflow entry of each ledger already warned about, so a file warns once per process. */
+const warnedOverflow = new Set<string>();
+
 /** Validates an untrusted persisted ledger. Entries are decoded lazily, by `decodeUsageLedger`. */
 export function parsePersistedUsageLedger(v: unknown): PersistedUsageLedger | undefined {
   if (typeof v !== 'object' || v === null || Array.isArray(v)) return undefined;
   const o = v as Record<string, unknown>;
   if (o.v !== 1 || !Array.isArray(o.models) || !Array.isArray(o.entries)) return undefined;
   if (!o.models.every((m) => typeof m === 'string' && m.length <= MAX_ID)) return undefined;
-  const entries = o.entries
-    .slice(0, MAX_ENTRIES)
-    .filter((e): e is string => typeof e === 'string' && e.length <= 4096);
-  const base = parseCostTotals(o.base);
+  const isEntry = (e: unknown): e is string => typeof e === 'string' && e.length <= 4096;
+  const entries = o.entries.slice(0, MAX_ENTRIES).filter(isEntry);
+  let base = parseCostTotals(o.base);
+  if (o.entries.length > MAX_ENTRIES) {
+    // Entries past the cap keep their cost, tokens, day buckets and call
+    // counts in `base`; only their per-call dedup is lost.
+    const overflow: UsageEntry[] = [];
+    for (const raw of o.entries.slice(MAX_ENTRIES).filter(isEntry)) {
+      const e = decodeEntry(raw, o.models as string[]);
+      if (e) overflow.push(e);
+    }
+    base = foldUsage(overflow, base ?? ZERO_TOTALS).totals;
+    const warnKey = o.entries[MAX_ENTRIES] as string;
+    if (!warnedOverflow.has(warnKey)) {
+      warnedOverflow.add(warnKey);
+      logger.warn('Usage ledger past the entry cap; folded the overflow into its base totals', {
+        entries: o.entries.length,
+        cap: MAX_ENTRIES,
+        folded: overflow.length,
+      });
+    }
+  }
   return {
     v: 1,
     models: o.models as string[],
