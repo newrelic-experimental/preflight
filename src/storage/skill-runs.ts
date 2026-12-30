@@ -131,6 +131,18 @@ export function toOpenSkillRun(run: PendingSkillRun): OpenSkillRun {
   return { ...runFields(run), lastActivityAt: run.endedAt };
 }
 
+/** Both sides' runs that `keep` accepts, one per run id, `b`'s copy winning, ordered by `at` and capped. */
+function unionById<R extends { readonly runId: string }>(
+  a: readonly R[] | undefined,
+  b: readonly R[] | undefined,
+  at: (run: R) => number,
+  keep: (run: R) => boolean = () => true,
+): R[] {
+  const byId = new Map<string, R>();
+  for (const run of [...(a ?? []), ...(b ?? [])]) if (keep(run)) byId.set(run.runId, run);
+  return [...byId.values()].sort((x, y) => at(x) - at(y)).slice(-MAX_PERSISTED_SKILL_RUNS);
+}
+
 /**
  * Both sides' runs, one per run id, `b`'s copy winning, oldest first and
  * capped. A run is the same record in every file that holds it, so merging two
@@ -141,9 +153,7 @@ export function unionSkillRuns(
   b: readonly PersistedSkillRun[] | undefined,
 ): readonly PersistedSkillRun[] | undefined {
   if (!a?.length && !b?.length) return a ?? b;
-  const byId = new Map<string, PersistedSkillRun>();
-  for (const run of [...(a ?? []), ...(b ?? [])]) byId.set(run.runId, run);
-  return [...byId.values()].sort((x, y) => x.endedAt - y.endedAt).slice(-MAX_PERSISTED_SKILL_RUNS);
+  return unionById(a, b, (run) => run.endedAt);
 }
 
 /**
@@ -156,15 +166,13 @@ export function unionOpenSkillRuns(
   b: readonly OpenSkillRun[] | undefined,
   closed: readonly PersistedSkillRun[] | undefined,
 ): readonly OpenSkillRun[] | undefined {
-  if (!a?.length && !b?.length) return undefined;
   const closedIds = new Set(closed?.map((run) => run.runId));
-  const byId = new Map<string, OpenSkillRun>();
-  for (const run of [...(a ?? []), ...(b ?? [])]) {
-    if (!closedIds.has(run.runId)) byId.set(run.runId, run);
-  }
-  const open = [...byId.values()]
-    .sort((x, y) => x.startedAt - y.startedAt)
-    .slice(-MAX_PERSISTED_SKILL_RUNS);
+  const open = unionById(
+    a,
+    b,
+    (run) => run.startedAt,
+    (run) => !closedIds.has(run.runId),
+  );
   return open.length > 0 ? open : undefined;
 }
 
@@ -189,19 +197,17 @@ const OPTIONAL_TEXT = {
 };
 const COUNTS = ['toolCallCount', 'errorCount', 'costUsd', 'inputTokens', 'outputTokens'] as const;
 
-/** The fields both run shapes share, or null when a required one is missing or malformed. */
+/** The fields both run shapes share plus `required`, or null when one of those is missing or malformed. */
 function parseRunFields(
-  raw: unknown,
-  required: (r: Record<string, unknown>) => Record<string, unknown>,
-): { r: Record<string, unknown>; run: Record<string, unknown> } | null {
-  if (typeof raw !== 'object' || raw === null) return null;
-  const r = raw as Record<string, unknown>;
+  r: Record<string, unknown>,
+  required: Record<string, unknown>,
+): Record<string, unknown> | null {
   const fields = {
     runId: text(r.runId, 200),
     skillName: text(r.skillName, 256),
     source: oneOf(SOURCES, r.source),
     startedAt: count(r.startedAt),
-    ...required(r),
+    ...required,
   };
   if (Object.values(fields).some((v) => v === undefined)) return null;
   const run: Record<string, unknown> = { ...fields };
@@ -212,18 +218,24 @@ function parseRunFields(
   const origin = oneOf(ORIGINS, r.origin);
   if (origin) run.origin = origin;
   for (const key of COUNTS) run[key] = count(r[key]) ?? 0;
-  return { r, run };
+  return run;
+}
+
+function asRecord(raw: unknown): Record<string, unknown> | null {
+  return typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : null;
 }
 
 function parseRun(raw: unknown): PersistedSkillRun | null {
-  const parsed = parseRunFields(raw, (r) => ({
-    outcome: oneOf(OUTCOMES, r.outcome),
-    outcomeSource: oneOf(OUTCOME_SOURCES, r.outcomeSource),
-    inferredOutcome: oneOf(OUTCOMES, r.inferredOutcome),
-    endedAt: count(r.endedAt),
-  }));
-  if (!parsed) return null;
-  const { r, run } = parsed;
+  const r = asRecord(raw);
+  const run =
+    r &&
+    parseRunFields(r, {
+      outcome: oneOf(OUTCOMES, r.outcome),
+      outcomeSource: oneOf(OUTCOME_SOURCES, r.outcomeSource),
+      inferredOutcome: oneOf(OUTCOMES, r.inferredOutcome),
+      endedAt: count(r.endedAt),
+    });
+  if (!run) return null;
   const reason = text(r.reason, 64);
   if (reason) run.reason = reason;
   run.retryAlertCount = count(r.retryAlertCount) ?? 0;
@@ -232,8 +244,9 @@ function parseRun(raw: unknown): PersistedSkillRun | null {
 }
 
 function parseOpenRun(raw: unknown): OpenSkillRun | null {
-  const parsed = parseRunFields(raw, (r) => ({ lastActivityAt: count(r.lastActivityAt) }));
-  return parsed ? (parsed.run as unknown as OpenSkillRun) : null;
+  const r = asRecord(raw);
+  const run = r && parseRunFields(r, { lastActivityAt: count(r.lastActivityAt) });
+  return run ? (run as unknown as OpenSkillRun) : null;
 }
 
 /**

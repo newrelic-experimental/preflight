@@ -177,7 +177,7 @@ describe('Skills', () => {
       'row',
     );
     expect(first).toHaveTextContent('Started 5m ago');
-    expect(within(first!).getByText('running')).toBeInTheDocument();
+    expect(within(first!).getByText('Running')).toBeInTheDocument();
     expect(first).toHaveTextContent('$0.42');
     expect(first).toHaveTextContent('session-');
   });
@@ -288,6 +288,7 @@ describe('Skills', () => {
       skill: null,
       versions: [],
       runs: [],
+      openRuns: [],
     }));
     expect(
       await screen.findByText(
@@ -310,7 +311,7 @@ describe('Skills', () => {
     renderSkills(
       (days) => ({ windowDays: days, sessionCount: 1, totalRuns: 0, openRuns: 0, skills: [] }),
       undefined,
-      (_name, days) => ({ windowDays: days, skill: null, versions: [], runs: [] }),
+      (_name, days) => ({ windowDays: days, skill: null, versions: [], runs: [], openRuns: [] }),
     );
     expect(await screen.findByText('No runs of gone in the last 30 days.')).toBeInTheDocument();
     expect(screen.getByText('No skill runs in the last 30 days.')).toBeInTheDocument();
