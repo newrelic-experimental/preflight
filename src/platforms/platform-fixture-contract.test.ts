@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from '@jest/globals';
 import {
   listPlatformFixtures,
   loadPlatformFixture,
+  type PlatformFixture,
 } from '../../test/fixtures/platforms/platform-fixture.js';
 import {
   runPluginSnippet,
@@ -199,6 +200,8 @@ const UNMAPPED_ON_PURPOSE: Record<string, Record<string, string>> = {
   },
   kilocode: {
     echo_echo: 'MCP tool named <server>_<tool>',
+    goal_report:
+      'Kilo meta tool that reports whether the run met its goal; it reached the event hook only, as an errored part',
   },
   pi: {
     ls: "lists a directory's entries, not a file read",
@@ -269,19 +272,27 @@ describe.each(Object.keys(EXPECTED_RECORDED_NAME))('%s recorded tool names', (pl
 });
 
 // The snippet carries its own copy of the tool map, since it runs inside the tool.
+const SNIPPET_MCP_NAMES: Record<string, string> = { echo_echo: 'mcp__echo__echo' };
+
 describe.each(listPlatformFixtures().filter(([dir]) => SNIPPET_PLATFORMS.includes(dir)))(
   'plugin snippet in %s/%s',
   (dir, scenario) => {
     const fixture = loadPlatformFixture(dir, scenario);
     const adapter = adapterFor(dir);
     // Pi names MCP tools as Claude Code does, and its snippet sends those names on unchanged.
+    // opencode and Kilo name one <server>_<tool>, and their snippets send it as Claude Code names it.
     const expectedName = (tool: string) =>
-      dir === 'pi' && tool.startsWith('mcp__') ? tool : adapter.mapToolName(tool);
+      SNIPPET_MCP_NAMES[tool] ??
+      (dir === 'pi' && tool.startsWith('mcp__') ? tool : adapter.mapToolName(tool));
 
     it("sends each call on under the adapter's name for the tool it was passed", async () => {
       const sent = await runPluginSnippet(fixture);
+      const toolOf = new Map(
+        fixture.events.map((e) => snippetCall(dir, e.payload)).map((c) => [c.callId, c.tool]),
+      );
+      expect(sent.length).toBeGreaterThan(0);
       expect(sent.map(({ payload }) => payload.tool_name)).toEqual(
-        fixture.events.map((e) => expectedName(String(snippetCall(dir, e.payload).tool))),
+        sent.map(({ payload }) => expectedName(String(toolOf.get(payload.tool_use_id)))),
       );
     });
   },
@@ -310,6 +321,133 @@ describe.each(SNIPPET_PLATFORMS)('%s plugin snippet', (platform) => {
       });
     },
   );
+});
+
+/**
+ * A hand-built opencode or Kilo fixture: a `before` for each tool name, and the
+ * answers `client.mcp.status()` gives, in order, `{error}` for one that throws.
+ */
+function mcpNamingFixture(
+  platform: string,
+  tools: readonly string[],
+  answers: readonly Record<string, unknown>[],
+): PlatformFixture {
+  return {
+    meta: {
+      platform,
+      surface: 'cli',
+      toolVersion: 'hand-built',
+      capturedOn: '2026-12-30',
+      scenario: 'mcp-naming',
+      description: 'Hand-built MCP tool names',
+      hookLabelSource: 'hook-command',
+    },
+    hookEnvNames: [],
+    events: [
+      ...answers.map((payload) => ({ hook: 'client.mcp.status', payload })),
+      ...tools.map((tool, i) => ({
+        hook: 'tool.execute.before',
+        payload: {
+          input: { tool, sessionID: 'ses_1', callID: `call_${i}` },
+          output: { args: {} },
+        },
+      })),
+    ],
+  };
+}
+
+const servers = (...names: string[]) => ({
+  response: { data: Object.fromEntries(names.map((n) => [n, { status: 'connected' }])) },
+});
+
+async function sentNames(fixture: PlatformFixture): Promise<unknown[]> {
+  return (await runPluginSnippet(fixture)).map(({ payload }) => payload.tool_name);
+}
+
+describe.each(['opencode', 'kilocode'])('%s plugin snippet sending a file call', (platform) => {
+  const call = (hook: string, tool: string, args: Record<string, unknown>) =>
+    hook === 'tool.execute.before'
+      ? {
+          hook,
+          payload: { input: { tool, sessionID: 'ses_1', callID: 'call_1' }, output: { args } },
+        }
+      : {
+          hook,
+          payload: {
+            input: { tool, sessionID: 'ses_1', callID: 'call_1', args },
+            output: { title: '', output: '', metadata: {} },
+          },
+        };
+  const fixture = (tool: string, args: Record<string, unknown>): PlatformFixture => ({
+    ...mcpNamingFixture(platform, [], []),
+    events: [call('tool.execute.before', tool, args), call('tool.execute.after', tool, args)],
+  });
+
+  it("sends a read's file, offset and limit", async () => {
+    const sent = await runPluginSnippet(
+      fixture('read', { filePath: '/work/project/a.txt', offset: 2, limit: 5 }),
+    );
+    expect(sent[0]!.payload.tool_input).toEqual({
+      file_path: '/work/project/a.txt',
+      offset: 2,
+      limit: 5,
+    });
+  });
+
+  it("sends a write's content on its pre only", async () => {
+    const sent = await runPluginSnippet(
+      fixture('write', { filePath: '/work/project/a.txt', content: 'buy milk' }),
+    );
+    expect(sent.map(({ payload }) => payload.tool_input)).toEqual([
+      { file_path: '/work/project/a.txt', content: 'buy milk' },
+      { file_path: '/work/project/a.txt' },
+    ]);
+  });
+});
+
+describe.each(['opencode', 'kilocode'])('%s plugin snippet naming an MCP tool', (platform) => {
+  it('names the server as the tool spells it, the longest matching name winning', async () => {
+    const fixture = mcpNamingFixture(
+      platform,
+      ['my-echo_srv_echo', 'my_echo_ping'],
+      [servers('my', 'my_echo', 'my-echo.srv'), servers('my', 'my_echo', 'my-echo.srv')],
+    );
+    expect(await sentNames(fixture)).toEqual(['mcp__my-echo_srv__echo', 'mcp__my_echo__ping']);
+  });
+
+  it('asks for the servers once per tool name', async () => {
+    // The runner throws if the snippet asks for more answers than were recorded.
+    const fixture = mcpNamingFixture(platform, ['echo_echo', 'echo_echo'], [servers('echo')]);
+    expect(await sentNames(fixture)).toEqual(['mcp__echo__echo', 'mcp__echo__echo']);
+  });
+
+  it('sends Unknown when the tool cannot list its servers, and asks again next time', async () => {
+    const fixture = mcpNamingFixture(
+      platform,
+      ['echo_echo', 'echo_echo'],
+      [{ error: 'server not ready' }, servers('echo')],
+    );
+    expect(await sentNames(fixture)).toEqual(['Unknown', 'mcp__echo__echo']);
+  });
+
+  // The SDK client answers a failed request with `{error}` and no `data` instead of throwing.
+  it('sends Unknown when the answer holds no servers, and asks again next time', async () => {
+    const fixture = mcpNamingFixture(
+      platform,
+      ['echo_echo', 'echo_echo'],
+      [{ response: { error: {} } }, servers('echo')],
+    );
+    expect(await sentNames(fixture)).toEqual(['Unknown', 'mcp__echo__echo']);
+  });
+
+  it('sends Unknown for a name no server prefixes, up to an underscore', async () => {
+    const fixture = mcpNamingFixture(
+      platform,
+      ['lsp', 'echo_echo'],
+      [servers('echo'), servers('ech')],
+    );
+    expect(await sentNames(fixture)).toEqual(['Unknown', 'Unknown']);
+  });
 });
 
 describe.each<ExtensionCtx>(['none', 'no-session-manager'])(

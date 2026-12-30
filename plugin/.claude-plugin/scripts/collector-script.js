@@ -2504,6 +2504,8 @@ function processHook(raw, cliEvent) {
     const detailsSuccess = details !== null && typeof details === "object" && !Array.isArray(details) ? details.success : void 0;
     const textExitCode = copilotShellExitCode(toolName, toolResponse) ?? devinShellExitCode(toolName, toolResponse) ?? qwenShellExitCode(toolName, responseObj?.llmContent);
     const kiroExitCode = kiroShellExitCode(toolName, details);
+    const outputMeta = extractOutputMeta(toolName, toolResponse, data.tool_input);
+    const shellExitCode = kiroExitCode ?? (typeof outputMeta?.exitCode === "number" ? outputMeta.exitCode : void 0);
     event = {
       mode: "post",
       tool: toolName,
@@ -2512,8 +2514,8 @@ function processHook(raw, cliEvent) {
       success: textExitCode !== void 0 && isShellFailure(
         textExitCode,
         data.tool_input?.command
-      ) ? false : kiroExitCode !== void 0 ? !isShellFailure(
-        kiroExitCode,
+      ) ? false : shellExitCode !== void 0 ? !isShellFailure(
+        shellExitCode,
         data.tool_input?.command
       ) : typeof responseSuccess === "boolean" ? responseSuccess : typeof detailsSuccess === "boolean" ? detailsSuccess : true
     };
@@ -2522,7 +2524,6 @@ function processHook(raw, cliEvent) {
     }
     const postInputMeta = extractInputMeta(toolName, data.tool_input);
     if (postInputMeta !== void 0) event.toolInput = postInputMeta;
-    const outputMeta = extractOutputMeta(toolName, toolResponse, data.tool_input);
     if (outputMeta !== void 0 || textExitCode !== void 0 || kiroExitCode !== void 0) {
       event.toolOutput = {
         ...outputMeta,

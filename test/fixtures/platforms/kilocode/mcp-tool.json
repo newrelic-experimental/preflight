@@ -19,6 +19,32 @@
   ],
   "events": [
     {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c78c12b4001dHKHjClA5McfZF",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "id": "prt_2c78c12b3001BSzrtRXq76D2hz",
+              "messageID": "msg_2c78b8a72001j7tn2NModuApB8",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "type": "tool",
+              "tool": "echo_echo",
+              "callID": "call_fixture-call-0001",
+              "state": {
+                "status": "pending",
+                "input": {},
+                "raw": ""
+              }
+            },
+            "time": 1798644175540
+          }
+        }
+      }
+    },
+    {
       "hook": "tool.execute.before",
       "payload": {
         "input": {
@@ -29,6 +55,89 @@
         "output": {
           "args": {
             "text": "hi"
+          }
+        }
+      }
+    },
+    {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c78c12b9001IxE7YheRqbFe64",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "type": "tool",
+              "tool": "echo_echo",
+              "callID": "call_fixture-call-0001",
+              "state": {
+                "status": "running",
+                "input": {
+                  "text": "hi"
+                },
+                "time": {
+                  "start": 1798644175545
+                }
+              },
+              "id": "prt_2c78c12b3001BSzrtRXq76D2hz",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "messageID": "msg_2c78b8a72001j7tn2NModuApB8"
+            },
+            "time": 1798644175545
+          }
+        }
+      }
+    },
+    {
+      "hook": "client.mcp.status",
+      "payload": {
+        "response": {
+          "data": {
+            "echo": {
+              "status": "connected"
+            }
+          }
+        }
+      }
+    },
+    {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c78c12c3001PWzBojpe7uuWto",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "type": "tool",
+              "tool": "echo_echo",
+              "callID": "call_fixture-call-0001",
+              "state": {
+                "status": "running",
+                "input": {
+                  "text": "hi"
+                },
+                "time": {
+                  "start": 1798644175545
+                },
+                "metadata": {
+                  "approval": {
+                    "source": "agent",
+                    "agent": "code",
+                    "rule": {
+                      "permission": "*",
+                      "pattern": "*",
+                      "action": "allow"
+                    }
+                  }
+                }
+              },
+              "id": "prt_2c78c12b3001BSzrtRXq76D2hz",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "messageID": "msg_2c78b8a72001j7tn2NModuApB8"
+            },
+            "time": 1798644175555
           }
         }
       }
@@ -51,6 +160,183 @@
               "text": "hi"
             }
           ]
+        }
+      }
+    },
+    {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c78c12ca001lqtsakqyXHB2C3",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "type": "tool",
+              "tool": "echo_echo",
+              "callID": "call_fixture-call-0001",
+              "state": {
+                "status": "running",
+                "input": {
+                  "text": "hi"
+                },
+                "time": {
+                  "start": 1798644175545
+                },
+                "metadata": {
+                  "output": "hi",
+                  "approval": {
+                    "source": "agent",
+                    "agent": "code",
+                    "rule": {
+                      "permission": "*",
+                      "pattern": "*",
+                      "action": "allow"
+                    }
+                  }
+                }
+              },
+              "id": "prt_2c78c12b3001BSzrtRXq76D2hz",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "messageID": "msg_2c78b8a72001j7tn2NModuApB8"
+            },
+            "time": 1798644175562
+          }
+        }
+      }
+    },
+    {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c78c12d0001KsA6LVrMNq0HQz",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "type": "tool",
+              "tool": "echo_echo",
+              "callID": "call_fixture-call-0001",
+              "state": {
+                "status": "completed",
+                "input": {
+                  "text": "hi"
+                },
+                "output": "hi",
+                "metadata": {
+                  "truncated": false,
+                  "approval": {
+                    "source": "agent",
+                    "agent": "code",
+                    "rule": {
+                      "permission": "*",
+                      "pattern": "*",
+                      "action": "allow"
+                    }
+                  }
+                },
+                "title": "",
+                "time": {
+                  "start": 1798644175545,
+                  "end": 1798644175568
+                }
+              },
+              "id": "prt_2c78c12b3001BSzrtRXq76D2hz",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "messageID": "msg_2c78b8a72001j7tn2NModuApB8"
+            },
+            "time": 1798644175568
+          }
+        }
+      }
+    },
+    {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c78c1802001ixDqK6g2rLbBVs",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "id": "prt_2c78c18020019kkvLN2wzStqHV",
+              "messageID": "msg_2c78b8a72001j7tn2NModuApB8",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "type": "tool",
+              "tool": "goal_report",
+              "callID": "call_fixture-call-0002",
+              "state": {
+                "status": "pending",
+                "input": {},
+                "raw": ""
+              }
+            },
+            "time": 1798644176898
+          }
+        }
+      }
+    },
+    {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c78c1805001AHe1rswqbKLfa3",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "type": "tool",
+              "tool": "goal_report",
+              "callID": "call_fixture-call-0002",
+              "state": {
+                "status": "running",
+                "input": {
+                  "status": "complete",
+                  "reason": "Called the echo tool with text 'hi' as requested"
+                },
+                "time": {
+                  "start": 1798644176901
+                }
+              },
+              "id": "prt_2c78c18020019kkvLN2wzStqHV",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "messageID": "msg_2c78b8a72001j7tn2NModuApB8"
+            },
+            "time": 1798644176901
+          }
+        }
+      }
+    },
+    {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c78c18070010fRb3jPUErjWup",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "type": "tool",
+              "tool": "goal_report",
+              "callID": "call_fixture-call-0002",
+              "state": {
+                "status": "error",
+                "input": {
+                  "status": "complete",
+                  "reason": "Called the echo tool with text 'hi' as requested"
+                },
+                "error": "Tool 'goal_report' is unavailable in the current Goal state.",
+                "time": {
+                  "start": 1798644176901,
+                  "end": 1798644176903
+                }
+              },
+              "id": "prt_2c78c18020019kkvLN2wzStqHV",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "messageID": "msg_2c78b8a72001j7tn2NModuApB8"
+            },
+            "time": 1798644176903
+          }
         }
       }
     }

@@ -15,13 +15,14 @@ import {
   FIXTURE_NAME_PATTERN,
   idCarriers,
   parsePlatformFixture,
+  pluginEventPart,
   pluginInput,
   type FixtureEvent,
   type PlatformFixture,
 } from './platform-fixture-schema.js';
 
 export type { FixtureEvent, PlatformFixture };
-export { extensionEvent, idCarriers, parsePlatformFixture, pluginInput };
+export { extensionEvent, idCarriers, parsePlatformFixture, pluginEventPart, pluginInput };
 
 export const FIXTURE_ROOT = __dirname;
 
