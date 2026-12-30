@@ -324,11 +324,11 @@ export class WorkflowStore {
       if (!entry || typeof entry !== 'object') continue;
       const e = entry as Record<string, unknown>;
       if (e.type !== 'workflow_agent') continue;
-      const title = typeof e.phaseTitle === 'string' ? e.phaseTitle : '';
+      const title = typeof e.phaseTitle === 'string' ? redactTokens(e.phaseTitle) : '';
       if (title) seenPhaseTitles.add(title);
       agents.push({
         agent_id: typeof e.agentId === 'string' ? e.agentId : '',
-        label: typeof e.label === 'string' ? e.label : '',
+        label: typeof e.label === 'string' ? redactTokens(e.label) : '',
         phase_index: typeof e.phaseIndex === 'number' ? e.phaseIndex : -1,
         phase_title: title,
         model: typeof e.model === 'string' ? e.model : '',
@@ -378,7 +378,13 @@ export class WorkflowStore {
         })();
       if (scriptOk) {
         const result = parseWorkflowScript(resolved);
-        if (result.status === 'ok') topology = result.topology;
+        if (result.topology) {
+          const { workflowName } = result.topology;
+          topology = {
+            ...result.topology,
+            workflowName: workflowName && redactTokens(workflowName),
+          };
+        }
       }
     }
 
@@ -394,7 +400,7 @@ export class WorkflowStore {
       workflow_run_id: runId,
       parent_session_id: parentSessionId,
       task_id: taskId ?? null,
-      workflow_name: redactTokens(topology?.workflowName ?? wfName),
+      workflow_name: topology?.workflowName ?? redactTokens(wfName),
       status,
       incomplete,
       error_reason: errorReason,
