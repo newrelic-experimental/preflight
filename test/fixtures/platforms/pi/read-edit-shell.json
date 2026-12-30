@@ -1,0 +1,143 @@
+{
+  "meta": {
+    "platform": "pi",
+    "surface": "cli",
+    "toolVersion": "1.12.0",
+    "capturedOn": "2026-12-30",
+    "scenario": "read-edit-shell",
+    "description": "Read a file, edit it, then run a shell command",
+    "hookLabelSource": "hook-command"
+  },
+  "hookEnvNames": ["PI_CODING_AGENT", "PI_CODING_AGENT_DIR", "PI_MANAGED_INSTALL_ROOT"],
+  "events": [
+    {
+      "hook": "tool_call",
+      "payload": {
+        "event": {
+          "type": "tool_call",
+          "toolName": "read",
+          "toolCallId": "call_fixture-call-0001",
+          "input": {
+            "path": "notes.txt"
+          }
+        },
+        "sessionId": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    {
+      "hook": "tool_result",
+      "payload": {
+        "event": {
+          "type": "tool_result",
+          "toolName": "read",
+          "toolCallId": "call_fixture-call-0001",
+          "input": {
+            "path": "notes.txt"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "alpha\nbeta\ngamma\n"
+            }
+          ],
+          "structuredContent": "alpha\nbeta\ngamma\n",
+          "isError": false
+        },
+        "sessionId": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    {
+      "hook": "tool_call",
+      "payload": {
+        "event": {
+          "type": "tool_call",
+          "toolName": "edit",
+          "toolCallId": "call_fixture-call-0002",
+          "input": {
+            "path": "notes.txt",
+            "edits": [
+              {
+                "newText": "alpha\nBETA\ngamma",
+                "oldText": "alpha\nbeta\ngamma"
+              }
+            ]
+          }
+        },
+        "sessionId": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    {
+      "hook": "tool_result",
+      "payload": {
+        "event": {
+          "type": "tool_result",
+          "toolName": "edit",
+          "toolCallId": "call_fixture-call-0002",
+          "input": {
+            "path": "notes.txt",
+            "edits": [
+              {
+                "newText": "alpha\nBETA\ngamma",
+                "oldText": "alpha\nbeta\ngamma"
+              }
+            ]
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in notes.txt."
+            }
+          ],
+          "details": {
+            "diff": " 1 alpha\n-2 beta\n+2 BETA\n 3 gamma",
+            "patch": "--- notes.txt\n+++ notes.txt\n@@ -1,3 +1,3 @@\n alpha\n-beta\n+BETA\n gamma\n",
+            "firstChangedLine": 2
+          },
+          "isError": false
+        },
+        "sessionId": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    {
+      "hook": "tool_call",
+      "payload": {
+        "event": {
+          "type": "tool_call",
+          "toolName": "bash",
+          "toolCallId": "call_fixture-call-0003",
+          "input": {
+            "command": "wc -l notes.txt"
+          }
+        },
+        "sessionId": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    {
+      "hook": "tool_result",
+      "payload": {
+        "event": {
+          "type": "tool_result",
+          "toolName": "bash",
+          "toolCallId": "call_fixture-call-0003",
+          "input": {
+            "command": "wc -l notes.txt"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "       3 notes.txt\n"
+            }
+          ],
+          "structuredContent": {
+            "output": "       3 notes.txt\n",
+            "truncated": false,
+            "exit_code": 0,
+            "wall_time_seconds": 0
+          },
+          "isError": false
+        },
+        "sessionId": "00000000-0000-4000-8000-000000000001"
+      }
+    }
+  ]
+}

@@ -1,0 +1,168 @@
+{
+  "meta": {
+    "platform": "pi",
+    "surface": "cli",
+    "toolVersion": "1.12.0",
+    "capturedOn": "2026-12-30",
+    "scenario": "failed-shell-missing-read",
+    "description": "A shell command exiting 3 and a read of a missing file, each of which the model started twice",
+    "hookLabelSource": "hook-command"
+  },
+  "hookEnvNames": ["PI_CODING_AGENT", "PI_CODING_AGENT_DIR", "PI_MANAGED_INSTALL_ROOT"],
+  "events": [
+    {
+      "hook": "tool_call",
+      "payload": {
+        "event": {
+          "type": "tool_call",
+          "toolName": "bash",
+          "toolCallId": "call_fixture-call-0001",
+          "input": {
+            "command": "exit 3"
+          }
+        },
+        "sessionId": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    {
+      "hook": "tool_call",
+      "payload": {
+        "event": {
+          "type": "tool_call",
+          "toolName": "read",
+          "toolCallId": "call_fixture-call-0002",
+          "input": {
+            "path": "missing.txt"
+          }
+        },
+        "sessionId": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    {
+      "hook": "tool_call",
+      "payload": {
+        "event": {
+          "type": "tool_call",
+          "toolName": "bash",
+          "toolCallId": "call_fixture-call-0003",
+          "input": {
+            "command": "exit 3"
+          }
+        },
+        "sessionId": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    {
+      "hook": "tool_call",
+      "payload": {
+        "event": {
+          "type": "tool_call",
+          "toolName": "read",
+          "toolCallId": "call_fixture-call-0004",
+          "input": {
+            "path": "missing.txt"
+          }
+        },
+        "sessionId": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    {
+      "hook": "tool_result",
+      "payload": {
+        "event": {
+          "type": "tool_result",
+          "toolName": "read",
+          "toolCallId": "call_fixture-call-0002",
+          "input": {
+            "path": "missing.txt"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "ENOENT: no such file or directory, access '/work/project/missing.txt'"
+            }
+          ],
+          "details": {},
+          "isError": true
+        },
+        "sessionId": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    {
+      "hook": "tool_result",
+      "payload": {
+        "event": {
+          "type": "tool_result",
+          "toolName": "read",
+          "toolCallId": "call_fixture-call-0004",
+          "input": {
+            "path": "missing.txt"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "ENOENT: no such file or directory, access '/work/project/missing.txt'"
+            }
+          ],
+          "details": {},
+          "isError": true
+        },
+        "sessionId": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    {
+      "hook": "tool_result",
+      "payload": {
+        "event": {
+          "type": "tool_result",
+          "toolName": "bash",
+          "toolCallId": "call_fixture-call-0001",
+          "input": {
+            "command": "exit 3"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "(no output)\n\nCommand exited with code 3"
+            }
+          ],
+          "structuredContent": {
+            "output": "",
+            "truncated": false,
+            "exit_code": 3,
+            "wall_time_seconds": 0
+          },
+          "isError": true
+        },
+        "sessionId": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    {
+      "hook": "tool_result",
+      "payload": {
+        "event": {
+          "type": "tool_result",
+          "toolName": "bash",
+          "toolCallId": "call_fixture-call-0003",
+          "input": {
+            "command": "exit 3"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "(no output)\n\nCommand exited with code 3"
+            }
+          ],
+          "structuredContent": {
+            "output": "",
+            "truncated": false,
+            "exit_code": 3,
+            "wall_time_seconds": 0
+          },
+          "isError": true
+        },
+        "sessionId": "00000000-0000-4000-8000-000000000001"
+      }
+    }
+  ]
+}

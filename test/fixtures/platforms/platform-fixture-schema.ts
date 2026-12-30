@@ -40,8 +40,36 @@ export function parsePlatformFixture(raw: unknown): PlatformFixture {
  * plus `args` after the call), which holds the ids other platforms send at the top.
  */
 export function pluginInput(payload: Record<string, unknown>): Record<string, unknown> | undefined {
-  const { input } = payload;
-  return input !== null && typeof input === 'object' && !Array.isArray(input)
-    ? (input as Record<string, unknown>)
+  return asRecord(payload.input);
+}
+
+/**
+ * The event object a Pi extension handler receives (`{type, toolName, toolCallId, input}`,
+ * plus the result after the call). A Pi payload is `{event, sessionId}`, the session id being
+ * what the handler's `ctx.sessionManager.getSessionId()` returned, since the event holds none.
+ */
+export function extensionEvent(
+  payload: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+  return asRecord(payload.event);
+}
+
+/**
+ * Every object in a payload that can hold a session or call id: the payload, an opencode
+ * plugin event's `input` and `output.metadata` (where a `task` call names its subagent's
+ * session), and a Pi payload's `event`.
+ */
+export function idCarriers(payload: Record<string, unknown>): Record<string, unknown>[] {
+  return [
+    payload,
+    pluginInput(payload),
+    asRecord(asRecord(payload.output)?.metadata),
+    extensionEvent(payload),
+  ].filter((obj): obj is Record<string, unknown> => obj !== undefined);
+}
+
+export function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
     : undefined;
 }

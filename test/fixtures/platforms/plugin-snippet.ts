@@ -1,12 +1,14 @@
 /**
- * Runs the plugin snippet Preflight documents for opencode or Kilo CLI over
+ * Runs the plugin snippet Preflight documents for opencode, Kilo CLI or Pi over
  * recorded plugin events, so tests exercise the snippet a user copies instead
  * of a copy of it.
  *
- * Neither tool has a hook command: each hands a plugin's `tool.execute.before`
- * and `tool.execute.after` hooks an `input` and an `output` object in-process.
- * A fixture records those two objects, and the snippet turns them into the
- * hook payloads it pipes to `preflight-collector`.
+ * None of these tools has a hook command. opencode and Kilo hand a plugin's
+ * `tool.execute.before` and `tool.execute.after` hooks an `input` and an
+ * `output` object in-process, and Pi hands an extension's `tool_call` and
+ * `tool_result` handlers an event and a `ctx`. A fixture records those
+ * arguments, and the snippet turns them into the hook payloads it pipes to
+ * `preflight-collector`.
  */
 import { runInNewContext } from 'node:vm';
 
@@ -14,11 +16,81 @@ import ts from 'typescript';
 
 import { KiloCodeAdapter } from '../../../src/platforms/kilo-code-adapter.js';
 import { OpencodeAdapter } from '../../../src/platforms/opencode-adapter.js';
+import { PiAdapter } from '../../../src/platforms/pi-adapter.js';
 
-import type { PlatformFixture } from './platform-fixture-schema.js';
+import { extensionEvent, pluginInput, type PlatformFixture } from './platform-fixture-schema.js';
 
+type Payload = PlatformFixture['events'][number]['payload'];
+/** Calls the snippet's handler for one recorded event, keyed by the event's hook label. */
+type Handlers = Record<string, (payload: Payload) => Promise<void>>;
 type Hook = (input: unknown, output: unknown) => Promise<void>;
-type PluginHooks = Record<'tool.execute.before' | 'tool.execute.after', Hook>;
+
+/** The hook labels of a call's start and finish, which are also the tool's own event names. */
+export interface SnippetHooks {
+  readonly pre: string;
+  readonly post: string;
+}
+
+/** The tool call a recorded plugin event names. */
+export interface SnippetCall {
+  readonly tool: unknown;
+  readonly sessionId: unknown;
+  readonly callId: unknown;
+}
+
+const PLUGIN_HOOKS: SnippetHooks = { pre: 'tool.execute.before', post: 'tool.execute.after' };
+const EXTENSION_HOOKS: SnippetHooks = { pre: 'tool_call', post: 'tool_result' };
+
+/** The `tool.execute.*` hooks an opencode-style plugin function returns, given `{input, output}`. */
+async function pluginHandlers(plugin: unknown): Promise<Handlers> {
+  const hooks = await (plugin as () => Promise<Record<string, Hook>>)();
+  return Object.fromEntries(
+    [PLUGIN_HOOKS.pre, PLUGIN_HOOKS.post].map((hook) => [
+      hook,
+      (p: Payload) => hooks[hook]!(p.input, p.output),
+    ]),
+  );
+}
+
+/** An opencode plugin event's ids, which it holds inside `input`. */
+function pluginCall(payload: Payload): SnippetCall {
+  const input = pluginInput(payload);
+  return { tool: input?.tool, sessionId: input?.sessionID, callId: input?.callID };
+}
+
+/**
+ * The handlers a Pi extension registers with `pi.on()`. Each gets the recorded
+ * event and a `ctx` whose session manager reports the recorded session id.
+ */
+async function extensionHandlers(extension: unknown): Promise<Handlers> {
+  const registered: Record<string, (event: unknown, ctx: unknown) => unknown> = {};
+  (extension as (pi: unknown) => void)({
+    on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) => {
+      registered[name] = handler;
+    },
+  });
+  return Object.fromEntries(
+    [EXTENSION_HOOKS.pre, EXTENSION_HOOKS.post].map((name) => [
+      name,
+      async (p: Payload) => {
+        await registered[name]!(p.event, { sessionManager: { getSessionId: () => p.sessionId } });
+      },
+    ]),
+  );
+}
+
+/** A Pi payload's ids: the session beside the event, and the call inside it. */
+function extensionCall(payload: Payload): SnippetCall {
+  const event = extensionEvent(payload);
+  return { tool: event?.toolName, sessionId: payload.sessionId, callId: event?.toolCallId };
+}
+
+/**
+ * The env of the tool process the snippet runs in. A collector started without
+ * the tool's `PATH` cannot find the commands its hook calls, so tests check a
+ * snippet passes it on.
+ */
+export const SNIPPET_HOST_ENV: Readonly<Record<string, string>> = { PATH: '/host/bin' };
 
 /** One payload the snippet piped to the collector, with the env it started the collector with. */
 export interface Sent {
@@ -29,19 +101,31 @@ export interface Sent {
 const IMPORT_LINE = 'import { spawn } from "node:child_process"';
 
 /**
- * How each snippet hands over its plugin. opencode's is a named export, while
- * Kilo's is TypeScript whose default export holds the plugin as `server`.
+ * How each snippet hands over its plugin. opencode's is a named export, Kilo's
+ * is TypeScript whose default export holds the plugin as `server`, and Pi's
+ * default export is a function that registers its handlers on `pi`.
  */
 const SNIPPETS = {
   opencode: {
     instructions: () => new OpencodeAdapter().getHookInstallInstructions(),
     exportPrefix: 'export const PreflightPlugin = ',
-    plugin: (exported: unknown) => exported,
+    handlers: (exported: unknown) => pluginHandlers(exported),
+    hooks: PLUGIN_HOOKS,
+    call: pluginCall,
   },
   kilocode: {
     instructions: () => new KiloCodeAdapter().getHookInstallInstructions(),
     exportPrefix: 'export default ',
-    plugin: (exported: unknown) => (exported as { server: unknown }).server,
+    handlers: (exported: unknown) => pluginHandlers((exported as { server: unknown }).server),
+    hooks: PLUGIN_HOOKS,
+    call: pluginCall,
+  },
+  pi: {
+    instructions: () => new PiAdapter().getHookInstallInstructions(),
+    exportPrefix: 'export default ',
+    handlers: (exported: unknown) => extensionHandlers(exported),
+    hooks: EXTENSION_HOOKS,
+    call: extensionCall,
   },
 } as const;
 
@@ -49,6 +133,21 @@ type SnippetPlatform = keyof typeof SNIPPETS;
 
 /** The platforms whose fixtures this runner replays. */
 export const SNIPPET_PLATFORMS: readonly string[] = Object.keys(SNIPPETS);
+
+function snippetFor(platform: string): (typeof SNIPPETS)[SnippetPlatform] {
+  if (!(platform in SNIPPETS)) throw new Error(`No plugin snippet for ${platform}`);
+  return SNIPPETS[platform as SnippetPlatform];
+}
+
+/** The hook labels `platform`'s recordings give a call's start and finish. */
+export function snippetHooks(platform: string): SnippetHooks {
+  return snippetFor(platform).hooks;
+}
+
+/** The tool, session and call a recorded event of `platform` names. */
+export function snippetCall(platform: string, payload: Payload): SnippetCall {
+  return snippetFor(platform).call(payload);
+}
 
 /** The snippet's source, exactly as `getHookInstallInstructions()` prints it, without its indent. */
 function snippetSource(platform: SnippetPlatform): string {
@@ -99,8 +198,10 @@ const COLLECTOR_MS = { PreToolUse: 20, PostToolUse: 1 } as Record<string, number
  * is the child `spawn` returns when no file descriptor is free, and `error` is
  * a command that cannot run (`ENOENT`), which emits `error` first. The stand-in
  * emits no `close` after it, so a snippet that waits only for `close` stalls.
+ * `epipe` is a collector that exits before reading what it was sent, so its
+ * stdin emits `error` (`EPIPE`) and then the child emits `close`.
  */
-export type CollectorFailure = 'no-stdin' | 'error';
+export type CollectorFailure = 'no-stdin' | 'error' | 'epipe';
 
 /**
  * Evaluates the snippet with `spawn` replaced by a stand-in collector that
@@ -113,7 +214,7 @@ function loadSnippet(
   platform: SnippetPlatform,
   failing: Readonly<Record<number, CollectorFailure>>,
 ): {
-  plugin: () => Promise<PluginHooks>;
+  handlers: () => Promise<Handlers>;
   sent: Sent[];
   settled: () => number;
   running: () => number;
@@ -124,7 +225,7 @@ function loadSnippet(
   let failed = 0;
   let started = 0;
   let unhandledErrors = 0;
-  const spawn = (command: string, _args: unknown, options: { env: Sent['env'] }) => {
+  const spawn = (command: string, _args: unknown, options: { env?: Sent['env'] }) => {
     if (command !== 'preflight-collector') throw new Error(`Snippet spawned ${command}`);
     const failure = failing[started++];
     if (failure === 'no-stdin') {
@@ -134,12 +235,16 @@ function loadSnippet(
     running += 1;
     let text = '';
     const listeners: Record<string, Array<() => void>> = { close: [], error: [] };
+    const stdinErrorListeners: Array<() => void> = [];
+    const emitError = (on: Array<() => void>) => {
+      if (on.length === 0) unhandledErrors += 1;
+      for (const listener of on) listener();
+    };
     if (failure === 'error') {
       setTimeout(() => {
         failed += 1;
         running -= 1;
-        if (listeners.error!.length === 0) unhandledErrors += 1;
-        for (const listener of listeners.error!) listener();
+        emitError(listeners.error!);
       }, 1);
     }
     return {
@@ -147,15 +252,28 @@ function loadSnippet(
         listeners[event]?.push(listener);
       },
       stdin: {
+        on: (event: string, listener: () => void) => {
+          if (event === 'error') stdinErrorListeners.push(listener);
+        },
         write: (chunk: string) => {
           text += chunk;
         },
         end: () => {
           if (failure === 'error') return;
+          if (failure === 'epipe') {
+            setTimeout(() => {
+              failed += 1;
+              running -= 1;
+              emitError(stdinErrorListeners);
+              for (const listener of listeners.close!) listener();
+            }, 1);
+            return;
+          }
           const payload = JSON.parse(text) as Sent['payload'];
           setTimeout(
             () => {
-              sent.push({ payload, env: options.env });
+              // A snippet that passes no env starts the collector with the tool's own.
+              sent.push({ payload, env: options.env ?? { ...SNIPPET_HOST_ENV } });
               running -= 1;
               for (const listener of listeners.close!) listener();
             },
@@ -167,11 +285,11 @@ function loadSnippet(
   };
   const context: { spawn: typeof spawn; process: { env: object }; exported?: unknown } = {
     spawn,
-    process: { env: {} },
+    process: { env: { ...SNIPPET_HOST_ENV } },
   };
   runInNewContext(snippetScript(platform), context);
   return {
-    plugin: SNIPPETS[platform].plugin(context.exported) as () => Promise<PluginHooks>,
+    handlers: () => SNIPPETS[platform].handlers(context.exported),
     sent,
     settled: () => sent.length + failed,
     running: () => running,
@@ -193,16 +311,17 @@ export async function runPluginSnippet(
   options: { readonly failing?: Readonly<Record<number, CollectorFailure>> } = {},
 ): Promise<readonly Sent[]> {
   const platform = fixture.meta.platform;
-  if (!(platform in SNIPPETS)) throw new Error(`No plugin snippet for ${platform}`);
-  const { plugin, sent, settled, running, unhandledErrors } = loadSnippet(
+  snippetFor(platform);
+  const { handlers, sent, settled, running, unhandledErrors } = loadSnippet(
     platform as SnippetPlatform,
     options.failing ?? {},
   );
-  const hooks = await plugin();
+  const byHook = await handlers();
   let reported = 0;
   for (const event of fixture.events) {
-    if (event.hook !== 'tool.execute.before' && event.hook !== 'tool.execute.after') continue;
-    await hooks[event.hook](event.payload.input, event.payload.output);
+    const handler = byHook[event.hook];
+    if (handler === undefined) continue;
+    await handler(event.payload);
     reported += 1;
   }
   // A snippet that queues its reports starts the next collector only after the last one exits.
