@@ -1522,7 +1522,8 @@ export class NrIngestManager {
    * Every string value is redacted once for token shapes, before the fan-out, so no serializer can
    * send a key unredacted whichever tier or transport receives it. The free-text fields already got
    * the full rules in their serializers; names and ids get token shapes only, which do not clip
-   * words such as `secret:scan`.
+   * words such as `secret:scan`. A new free-text field needs its own redactSensitive() in its
+   * serializer, because this pass would leave a `password=…` or a `curl -u` pair in it.
    *
    * The stamp is spread last so no caller-supplied field can override it.
    *

@@ -12,10 +12,11 @@ var CONTINUATION = String.raw`(?:\\\r?\n|\\\\\\n)`;
 var REDACTION_PATTERNS = [
   // A bare sk- key starts a word. Inside one (task-…, desk-…, risk-…) it is part of a name. An escape
   // ends in a letter or digit, so a key right after one still starts a word. The vendor-specific
-  // sk-ant-, sk-proj-, sk-svcacct- and sk-admin- forms, and the other prefixes, match anywhere: a
-  // token glued to other characters is still a token.
+  // sk-ant-, sk-proj-, sk-svcacct- and sk-admin- forms match anywhere when 40 or more key characters
+  // follow, since real keys are far longer than a name. The other prefixes match anywhere: a token
+  // glued to other characters is still a token.
   new RegExp(
-    String.raw`(?:(?:(?<![A-Za-z0-9])|(?<=${AFTER_ESCAPE}))sk-|sk-(?:ant|proj|svcacct|admin)-|ghp_|gho_|ghs_|github_pat_|xoxb-|xoxp-|Bearer(?:\s|\\{1,2}[ \t])+)[A-Za-z0-9_-]{20,200}`,
+    String.raw`(?:(?:(?<![A-Za-z0-9])|(?<=${AFTER_ESCAPE}))sk-|sk-(?:ant|proj|svcacct|admin)-(?=[A-Za-z0-9_-]{40})|ghp_|gho_|ghs_|github_pat_|xoxb-|xoxp-|Bearer(?:\s|\\{1,2}[ \t])+)[A-Za-z0-9_-]{20,200}`,
     "g"
   ),
   /-----BEGIN[^-\n]{0,100}-----[A-Za-z0-9+/=\r\n. ]{0,65536}-----END[^-\n]{0,100}-----/g,
