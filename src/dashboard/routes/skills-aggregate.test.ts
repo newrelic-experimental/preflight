@@ -106,6 +106,26 @@ describe('buildSkillsAggregate', () => {
     });
   });
 
+  it('takes the owner from the newest run whose file was found, so a removed owner clears', () => {
+    const owners = (runs: ReturnType<typeof makeRun>[]) =>
+      buildSkillsAggregate([makeSummary({ skillRuns: runs })], WINDOW).skills[0]?.owner;
+
+    // The newest run found the file and it named no owner: the older owner is stale.
+    expect(
+      owners([
+        makeRun({ runId: 'old', endedAt: 20_000, origin: 'repo', owner: 'Ada' }),
+        makeRun({ runId: 'new', endedAt: 30_000, origin: 'repo' }),
+      ]),
+    ).toBeNull();
+    // The newest run has no identity at all (for example under highSecurity): keep the last known owner.
+    expect(
+      owners([
+        makeRun({ runId: 'old', endedAt: 20_000, origin: 'repo', owner: 'Ada' }),
+        makeRun({ runId: 'new', endedAt: 30_000 }),
+      ]),
+    ).toBe('Ada');
+  });
+
   it('returns an empty table when no session holds runs', () => {
     const empty = { sessionCount: 1, totalRuns: 0, openRuns: 0, skills: [] };
     expect(buildSkillsAggregate([makeSummary()], WINDOW)).toMatchObject(empty);

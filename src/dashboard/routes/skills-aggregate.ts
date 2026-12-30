@@ -180,7 +180,8 @@ function skillRow(skillName: string, { runs, open }: WindowRuns): SkillRow {
     ...totalsOf(runs, open),
     sessionCount: new Set(newest.map((r) => r.sessionId)).size,
     origin: newest.find((r) => r.origin)?.origin ?? null,
-    owner: newest.find((r) => r.owner)?.owner ?? null,
+    // The newest run that located the skill reports its current owner, or none.
+    owner: newest.find((r) => r.origin)?.owner ?? null,
   };
 }
 
