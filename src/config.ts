@@ -2005,13 +2005,16 @@ function editDistance(a: string, b: string): number {
 
 const MAX_REDACT_LEN = 1_048_576; // 1 MB
 
-/** A copy of `values` with every string run through redactSensitive(). Other values pass through. */
-export function redactStringValues<T extends Record<string, unknown>>(values: T): T {
-  const redacted: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(values)) {
-    redacted[key] = typeof value === 'string' ? redactSensitive(value) : value;
+/** A copy of `value` with every string in it, however deeply nested, run through redactSensitive(). */
+export function redactStringValues<T>(value: T): T {
+  if (typeof value === 'string') return redactSensitive(value) as T;
+  if (Array.isArray(value)) return value.map((item) => redactStringValues(item)) as T;
+  if (value !== null && typeof value === 'object') {
+    const redacted: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value)) redacted[key] = redactStringValues(item);
+    return redacted as T;
   }
-  return redacted as T;
+  return value;
 }
 
 export function redactSensitive(value: string, patterns?: readonly RegExp[]): string {
