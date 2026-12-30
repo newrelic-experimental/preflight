@@ -10,7 +10,12 @@ import { createHash as createHash2 } from "node:crypto";
 var AFTER_ESCAPE = String.raw`\\[nrtbf]|\\u[0-9a-fA-F]{4}|(?:\x1b|\\u001[bB])\[[0-9;]{0,20}m|%[0-9a-fA-F]{2}`;
 var CONTINUATION = String.raw`(?:\\\r?\n|\\\\\\n)`;
 var REDACTION_PATTERNS = [
-  /(?:sk-|ghp_|gho_|ghs_|github_pat_|xoxb-|xoxp-|Bearer(?:\s|\\{1,2}[ \t])+)[A-Za-z0-9_-]{20,200}/g,
+  // An sk- key starts a word. Inside one (task-…, desk-…, risk-…) it is part of a name. A JSON,
+  // ANSI or percent escape ends in a letter or digit, so a key right after one still starts a word.
+  new RegExp(
+    String.raw`(?:(?:(?<![A-Za-z0-9])|(?<=${AFTER_ESCAPE}))sk-|ghp_|gho_|ghs_|github_pat_|xoxb-|xoxp-|Bearer(?:\s|\\{1,2}[ \t])+)[A-Za-z0-9_-]{20,200}`,
+    "g"
+  ),
   /-----BEGIN[^-\n]{0,100}-----[A-Za-z0-9+/=\r\n. ]{0,65536}-----END[^-\n]{0,100}-----/g,
   /\bAKIA[0-9A-Z]{16}\b/g,
   /\bAIzaSy[0-9A-Za-z_-]{33}\b/g,
