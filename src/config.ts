@@ -13,6 +13,7 @@ import {
   REDACTION_PATTERNS as DEFAULT_REDACTION_PATTERNS,
   cutAtWord,
   redactSecrets,
+  redactTokens,
 } from './redaction-patterns.js';
 import { resolveRecordContent } from './record-content-gate.js';
 import { projectIdFromRemote, stripRemoteCredentials } from './lib/git-remote.js';
@@ -2029,6 +2030,24 @@ export function redactStringValues<T>(
     return redacted as T;
   }
   return value;
+}
+
+/** Attributes that were redacted once at config load with redactIdentifier(), which keeps a word like `highs_`. */
+const IDENTIFIER_ATTRIBUTES = ['project_id', 'repo_url'] as const;
+
+/**
+ * A copy of an event, metric or log attribute set with every string redacted for token shapes. A
+ * name or an id is not free text, so the argument rules that clip words such as `secret:scan` do
+ * not apply. project_id and repo_url use redactIdentifier(), as they did when they were set.
+ */
+export function redactAttributes<T extends Record<string, unknown>>(attributes: T): T {
+  const redacted = redactStringValues(attributes, redactTokens);
+  const result: Record<string, unknown> = redacted;
+  for (const key of IDENTIFIER_ATTRIBUTES) {
+    const value = attributes[key];
+    if (typeof value === 'string') result[key] = redactIdentifier(value);
+  }
+  return redacted;
 }
 
 export function redactSensitive(value: string, patterns?: readonly RegExp[]): string {

@@ -1390,7 +1390,6 @@ describe('the sk- key pattern', () => {
       'vercel_get_deployment_build_logs',
       'vercel_search_vercel_documentation',
       'heroku_list_ai_available_models',
-      'acme/highs_and_lows_dashboard_service',
     ])('keeps %s whole', (name) => {
       expect(redactor(name)).toBe(name);
     });
@@ -1404,6 +1403,16 @@ describe('redactTokens()', () => {
     expect(redactTokens(`before ${KEY} after`)).not.toContain('AAAAAAAAAAAAAAAAAAAA');
     expect(redactTokens('Bearer abcdefghijklmnopqrstuvwxyz0123')).toBe('[REDACTED]');
   });
+
+  it.each(['ghp_', 'gho_', 'ghs_', 'github_pat_', 'xoxb-', 'xoxp-'])(
+    'redacts a %s token glued to other characters',
+    (prefix) => {
+      const text = `${'x'.repeat(30)}${prefix}${'a'.repeat(30)}`;
+
+      expect(redactTokens(text)).not.toContain(prefix);
+      expect(redactSensitive(text)).not.toContain(prefix);
+    },
+  );
 
   it.each([
     'secret:scan',

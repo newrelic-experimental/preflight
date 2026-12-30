@@ -21,7 +21,7 @@ import {
 } from '../core/index.js';
 
 const logger = createLogger('nr-ingest');
-import { redactSensitive, redactStringValues } from '../config.js';
+import { redactAttributes, redactSensitive } from '../config.js';
 import { redactTokens } from '../redaction-patterns.js';
 import { isSyntheticSessionId, isUnscopedAggregatorSessionId } from '../hooks/session-resolver.js';
 import { VERSION } from '../version.js';
@@ -1532,7 +1532,7 @@ export class NrIngestManager {
    */
   private routeEvent(event: NrEventData): void {
     const stamped: NrEventData = {
-      ...redactStringValues(event, redactTokens),
+      ...redactAttributes(event),
       ...INSTRUMENTATION_ATTRIBUTES,
     };
     const rawEventType = event.eventType;
@@ -2002,8 +2002,7 @@ export class NrIngestManager {
     value: number,
     attributes?: Record<string, string | number>,
   ): void {
-    const redacted =
-      attributes === undefined ? undefined : redactStringValues(attributes, redactTokens);
+    const redacted = attributes === undefined ? undefined : redactAttributes(attributes);
     for (const scheduler of this.metricSchedulers) {
       scheduler.recordMetric(name, value, redacted);
     }
