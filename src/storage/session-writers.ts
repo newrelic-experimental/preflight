@@ -2,6 +2,7 @@ import { linkSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { randomBytes } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
 import type { ByteEstimateLedger } from '../metrics/cost-tracker.js';
+import { redactTokens } from '../redaction-patterns.js';
 import { renameIntoPlace } from './rename-into-place.js';
 import {
   addSummaries,
@@ -193,7 +194,9 @@ export function captureLegacyIndex(
 ): LegacyCapture[] {
   return index
     .filter((f) => !f.isProjection)
-    .map(({ summary }) => {
+    .map(({ summary: saved }) => {
+      // An older build's index holds names as written, and the writers hold them redacted.
+      const summary = redactStoredSummary(saved);
       const retracted = savedRetraction(summary);
       const held = writers.filter((w) => mayHold(summary, w.summary));
       if (held.length === 0)
@@ -395,7 +398,12 @@ function parseWriterFile(raw: string, sessionId: string): LegacyCapture | null {
   if (typeof summary !== 'object' || summary === null) return null;
   const parsed = deserializeFullSessionSummary(summary as SerializedFullSessionSummary);
   if (parsed.sessionId !== sessionId) return null;
-  return { summary: parsed, retracted, leftToWriters: parseCalls(leftToWriters) };
+  // A file an older build wrote holds names as written. Redacted here, its calls match this build's.
+  return {
+    summary: redactStoredSummary(parsed),
+    retracted,
+    leftToWriters: parseCalls(leftToWriters),
+  };
 }
 
 function parseCalls(raw: unknown): CallIdentity[] {
@@ -403,6 +411,6 @@ function parseCalls(raw: unknown): CallIdentity[] {
   return raw.filter(isSavedCall).map(({ toolUseId, timestamp, toolName }) => ({
     toolUseId: typeof toolUseId === 'string' ? toolUseId : undefined,
     timestamp,
-    toolName,
+    toolName: redactTokens(toolName),
   }));
 }

@@ -2317,7 +2317,7 @@ export class SessionStore {
     // Every index file read is now a capture or a projection, so none is folded again.
     const folded = foldSessionFiles([], after);
     const projection = {
-      ...redactStoredSummary(folded.summary),
+      ...folded.summary,
       contributions: { version: 1, writers: after.writers.length },
     };
     const content = JSON.stringify(projection, null, 2) + '\n';
