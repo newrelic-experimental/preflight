@@ -1307,3 +1307,57 @@ describe('abort mid-stream', () => {
     }
   }, 5000);
 });
+
+describe('secrets in a forwarded payload', () => {
+  const SECRET = 'sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+  const withSecret = `before ${SECRET} after`;
+  const logs = {
+    resourceLogs: [
+      {
+        resource: { attributes: [{ key: 'service.name', value: { stringValue: 'claude-code' } }] },
+        scopeLogs: [
+          {
+            logRecords: [
+              {
+                body: { stringValue: withSecret },
+                attributes: [
+                  { key: 'tool_parameters', value: { stringValue: withSecret } },
+                  { key: 'prompt', value: { stringValue: withSecret } },
+                  { key: 'tool_name', value: { stringValue: 'Bash' } },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  it('redacts a secret in a JSON payload and keeps the rest', () => {
+    const receiver = makeReceiver();
+
+    const forwarded = receiver
+      .enrichPayload(Buffer.from(JSON.stringify(logs)), '/v1/logs', 'application/json')
+      .toString('utf-8');
+
+    expect(forwarded).not.toContain(SECRET);
+    expect(forwarded).toContain('"tool_name"');
+    expect(forwarded).toContain('"Bash"');
+    expect(forwarded).toContain('[REDACTED]');
+  });
+
+  it('redacts a secret in a protobuf payload and keeps the rest', () => {
+    const receiver = makeReceiver();
+
+    const forwarded = receiver.enrichPayload(
+      encodeOtlpRequest('/v1/logs', logs),
+      '/v1/logs',
+      'application/x-protobuf',
+    );
+
+    const decoded = JSON.stringify(decodeOtlpRequest('/v1/logs', forwarded));
+    expect(decoded).not.toContain(SECRET);
+    expect(decoded).toContain('Bash');
+    expect(decoded).toContain('[REDACTED]');
+  });
+});
