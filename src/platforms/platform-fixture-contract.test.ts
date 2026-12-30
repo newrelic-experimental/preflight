@@ -10,6 +10,7 @@ import {
   SNIPPET_HOST_ENV,
   SNIPPET_PLATFORMS,
   type CollectorFailure,
+  type ExtensionCtx,
 } from '../../test/fixtures/platforms/plugin-snippet.js';
 import { CLAUDE_CODE_ENV_SIGNALS, ClaudeCodeAdapter } from './claude-code-adapter.js';
 import { CopilotAdapter } from './copilot-adapter.js';
@@ -307,6 +308,24 @@ describe.each(SNIPPET_PLATFORMS)('%s plugin snippet', (platform) => {
     },
   );
 });
+
+describe.each<ExtensionCtx>(['none', 'no-session-manager'])(
+  'pi extension snippet given a ctx with no session (%s)',
+  (extensionCtx) => {
+    // Pi fails a tool call whose handler throws, so the snippet must not.
+    it('still sends every event, with no session id', async () => {
+      const fixture = loadPlatformFixture('pi', 'read-edit-shell');
+      const withSession = await runPluginSnippet(fixture);
+      const sent = await runPluginSnippet(fixture, { extensionCtx });
+      expect(sent.map(({ payload }) => payload)).toEqual(
+        withSession.map(({ payload }) => {
+          const { session_id: _sessionId, ...rest } = payload;
+          return rest;
+        }),
+      );
+    });
+  },
+);
 
 describe.each(listPlatformFixtures().filter(([dir]) => dir === 'claude-code'))(
   'Claude Code hook environment in %s/%s',

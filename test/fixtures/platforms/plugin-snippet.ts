@@ -59,10 +59,20 @@ function pluginCall(payload: Payload): SnippetCall {
 }
 
 /**
- * The handlers a Pi extension registers with `pi.on()`. Each gets the recorded
- * event and a `ctx` whose session manager reports the recorded session id.
+ * The `ctx` a Pi handler gets: by default one whose session manager reports the
+ * recorded session id, or, to check the snippet tolerates a Pi that offers no
+ * session, no `ctx` at all or one with no session manager.
  */
-async function extensionHandlers(extension: unknown): Promise<Handlers> {
+export type ExtensionCtx = 'session' | 'none' | 'no-session-manager';
+
+function ctxFor(shape: ExtensionCtx, p: Payload): unknown {
+  if (shape === 'none') return undefined;
+  if (shape === 'no-session-manager') return {};
+  return { sessionManager: { getSessionId: () => p.sessionId } };
+}
+
+/** The handlers a Pi extension registers with `pi.on()`, each given the recorded event. */
+async function extensionHandlers(extension: unknown, ctx: ExtensionCtx): Promise<Handlers> {
   const registered: Record<string, (event: unknown, ctx: unknown) => unknown> = {};
   (extension as (pi: unknown) => void)({
     on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) => {
@@ -73,7 +83,7 @@ async function extensionHandlers(extension: unknown): Promise<Handlers> {
     [EXTENSION_HOOKS.pre, EXTENSION_HOOKS.post].map((name) => [
       name,
       async (p: Payload) => {
-        await registered[name]!(p.event, { sessionManager: { getSessionId: () => p.sessionId } });
+        await registered[name]!(p.event, ctxFor(ctx, p));
       },
     ]),
   );
@@ -123,7 +133,7 @@ const SNIPPETS = {
   pi: {
     instructions: () => new PiAdapter().getHookInstallInstructions(),
     exportPrefix: 'export default ',
-    handlers: (exported: unknown) => extensionHandlers(exported),
+    handlers: (exported: unknown, ctx: ExtensionCtx) => extensionHandlers(exported, ctx),
     hooks: EXTENSION_HOOKS,
     call: extensionCall,
   },
@@ -214,7 +224,7 @@ function loadSnippet(
   platform: SnippetPlatform,
   failing: Readonly<Record<number, CollectorFailure>>,
 ): {
-  handlers: () => Promise<Handlers>;
+  handlers: (ctx: ExtensionCtx) => Promise<Handlers>;
   sent: Sent[];
   settled: () => number;
   running: () => number;
@@ -289,7 +299,7 @@ function loadSnippet(
   };
   runInNewContext(snippetScript(platform), context);
   return {
-    handlers: () => SNIPPETS[platform].handlers(context.exported),
+    handlers: (ctx: ExtensionCtx) => SNIPPETS[platform].handlers(context.exported, ctx),
     sent,
     settled: () => sent.length + failed,
     running: () => running,
@@ -308,7 +318,11 @@ const DELIVERY_DEADLINE_MS = 2_000;
  */
 export async function runPluginSnippet(
   fixture: PlatformFixture,
-  options: { readonly failing?: Readonly<Record<number, CollectorFailure>> } = {},
+  options: {
+    readonly failing?: Readonly<Record<number, CollectorFailure>>;
+    /** The `ctx` a Pi handler gets; other platforms ignore it. */
+    readonly extensionCtx?: ExtensionCtx;
+  } = {},
 ): Promise<readonly Sent[]> {
   const platform = fixture.meta.platform;
   snippetFor(platform);
@@ -316,7 +330,7 @@ export async function runPluginSnippet(
     platform as SnippetPlatform,
     options.failing ?? {},
   );
-  const byHook = await handlers();
+  const byHook = await handlers(options.extensionCtx ?? 'session');
   let reported = 0;
   for (const event of fixture.events) {
     const handler = byHook[event.hook];

@@ -143,7 +143,7 @@ export class PiAdapter implements PlatformAdapter {
       '',
       '   // Pi fails a tool call whose handler throws, so a ctx without a session sends none.',
       '   function sessionId(ctx) {',
-      '     return ctx?.sessionManager?.getSessionId?.()',
+      '     return ctx?.sessionManager?.getSessionId()',
       '   }',
       '',
       '   export default function (pi) {',
