@@ -2005,11 +2005,20 @@ function editDistance(a: string, b: string): number {
 
 const MAX_REDACT_LEN = 1_048_576; // 1 MB
 
-/** A copy of `value` with every string in it, however deeply nested, run through redactSensitive(). */
+/**
+ * A copy of `value` with every string in it, however deeply nested in arrays and plain objects,
+ * run through redactSensitive(). Buffers, 64-bit integers and other class instances pass through.
+ */
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object') return false;
+  const prototype: unknown = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
 export function redactStringValues<T>(value: T): T {
   if (typeof value === 'string') return redactSensitive(value) as T;
   if (Array.isArray(value)) return value.map((item) => redactStringValues(item)) as T;
-  if (value !== null && typeof value === 'object') {
+  if (isPlainObject(value)) {
     const redacted: Record<string, unknown> = {};
     for (const [key, item] of Object.entries(value)) redacted[key] = redactStringValues(item);
     return redacted as T;
