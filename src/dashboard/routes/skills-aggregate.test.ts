@@ -166,6 +166,13 @@ describe('buildSkillDetail', () => {
     expect(detail.versions[1]!.costPerRunUsd).toBeCloseTo(0.3);
   });
 
+  it('returns a skill whose only run is open', () => {
+    const open = [makeSummary({ openSkillRuns: [makeOpenRun({ skillName: 'live' })] })];
+    const detail = buildSkillDetail(open, WINDOW, 'live');
+    expect(detail.skill).toMatchObject({ runs: 0, openRuns: 1 });
+    expect(detail.openRuns.map((r) => r.runId)).toEqual(['run-1']);
+  });
+
   it('returns no skill for a name with no runs in the window', () => {
     const none = { skill: null, versions: [], runs: [], openRuns: [] };
     expect(buildSkillDetail(SESSIONS, WINDOW, 'missing')).toMatchObject(none);

@@ -62,6 +62,15 @@ function makeLedger() {
 }
 
 describe('SkillRunLedger', () => {
+  it('marks an open run stopped once its agent stops, before the next prompt closes it', () => {
+    const ledger = new SkillRunLedger(() => {});
+    const stamp = makeStamp('run-1');
+    ledger.recordRunOpened(stamp, { sessionId: SESSION, timestamp: 500 });
+    expect(ledger.pendingRunsOf(SESSION)).toMatchObject([{ stopped: false }]);
+    ledger.recordStop(SESSION, 3_000);
+    expect(ledger.pendingRunsOf(SESSION)).toMatchObject([{ stamp, endedAt: 3_000, stopped: true }]);
+  });
+
   it('lists a run with its totals so far until its summary goes out', () => {
     const summaries: string[] = [];
     const attributor = new TurnCostAttributor();
