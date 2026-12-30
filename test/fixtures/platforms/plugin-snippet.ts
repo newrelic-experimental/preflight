@@ -97,7 +97,8 @@ const COLLECTOR_MS = { PreToolUse: 20, PostToolUse: 1 } as Record<string, number
 /**
  * How a stand-in collector can fail to start, as Node reports it: `no-stdin`
  * is the child `spawn` returns when no file descriptor is free, and `error` is
- * a command that cannot run (`ENOENT`), which emits `error` and never `close`.
+ * a command that cannot run (`ENOENT`), which emits `error` first. The stand-in
+ * emits no `close` after it, so a snippet that waits only for `close` stalls.
  */
 export type CollectorFailure = 'no-stdin' | 'error';
 
