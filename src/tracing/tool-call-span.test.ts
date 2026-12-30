@@ -34,6 +34,23 @@ describe('emitToolCallSpan', () => {
     jest.clearAllMocks();
   });
 
+  test('keeps a snake_case MCP tool name whole', () => {
+    emitToolCallSpan(
+      makeRecord({ toolName: 'vercel_get_deployment_build_logs' }),
+      context.active(),
+    );
+
+    expect(mockTracer.startSpan).toHaveBeenCalledWith(
+      'mcp.tool.vercel_get_deployment_build_logs',
+      expect.objectContaining({
+        attributes: expect.objectContaining({
+          'mcp.tool.name': 'vercel_get_deployment_build_logs',
+        }),
+      }),
+      expect.anything(),
+    );
+  });
+
   test('redacts a secret in the tool name, bash leading word and error', () => {
     const secret = 'sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
     const withSecret = `before ${secret} after`;

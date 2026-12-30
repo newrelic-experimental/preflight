@@ -5206,6 +5206,52 @@ describe('NrIngestManager redacts every string it sends', () => {
     expect(sentMetricAttributeStrings().filter((v) => v.includes(SECRET))).toEqual([]);
   });
 
+  it.each([
+    'vercel_get_deployment_build_logs',
+    'heroku_list_ai_available_models',
+    'mcp__task-master-ai__get_next_task',
+  ])('keeps the tool name %s whole on the event and the metrics', async (toolName) => {
+    const manager = new NrIngestManager(makeIngestOptions());
+
+    manager.ingestToolCall(makeRecord({ toolName }));
+    manager.start();
+    await manager.stop();
+
+    expect(sentEventStrings()).toContain(toolName);
+    expect(sentMetricAttributeStrings()).toContain(toolName);
+  });
+
+  it.each(['secret:scan', '1password:secret-fetcher'])(
+    'keeps the agent type %s whole',
+    async (agentType) => {
+      const manager = new NrIngestManager(makeIngestOptions());
+
+      manager.ingestToolCall(makeRecord({ agentType } as Partial<ToolCallRecord>));
+      manager.start();
+      await manager.stop();
+
+      expect(sentEventStrings()).toContain(agentType);
+    },
+  );
+
+  it('keeps a project id and a repo url whole', async () => {
+    const manager = new NrIngestManager(
+      makeIngestOptions({
+        projectId: 'acme/highs_and_lows_dashboard_service',
+        repoUrl: 'https://github.com/acme/highs_and_lows_dashboard_service.git',
+      }),
+    );
+
+    manager.ingestToolCall(makeRecord());
+    manager.start();
+    await manager.stop();
+
+    expect(sentEventStrings()).toContain('acme/highs_and_lows_dashboard_service');
+    expect(sentEventStrings()).toContain(
+      'https://github.com/acme/highs_and_lows_dashboard_service.git',
+    );
+  });
+
   it('keeps a name that contains sk- inside a word whole on the metrics', async () => {
     const manager = new NrIngestManager(makeIngestOptions());
 

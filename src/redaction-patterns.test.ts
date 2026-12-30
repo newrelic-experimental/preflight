@@ -7,7 +7,7 @@ import { redactSensitive } from './config.js';
 import { classifyBash } from './hooks/bash-classifier.js';
 import { processHook, redact } from './hooks/collector-script.js';
 import { parseToolSpecificFields } from './hooks/tool-parsers.js';
-import { REDACTION_PATTERNS } from './redaction-patterns.js';
+import { REDACTION_PATTERNS, redactTokens } from './redaction-patterns.js';
 
 const AWS_KEY = 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY';
 const PROSE = "Don't paste this: ";
@@ -1373,6 +1373,10 @@ describe('the sk- key pattern', () => {
       ['after a JSON-escaped tab', `first\\t${KEY}`],
       ['after an escaped unicode character', `first\\u000a${KEY}`],
       ['after a percent-escaped newline', `first%0a${KEY}`],
+      ['after a text escape for a colour code', `first\\033[32m${KEY}`],
+      ['after a text escape for a hex colour code', `first\\x1b[32m${KEY}`],
+      ['glued to a letter', `x${KEY}`],
+      ['glued to a digit', `1${KEY}`],
     ])('redacts a key %s', (_where, text) => {
       expect(redactor(text)).not.toContain('AAAAAAAAAAAAAAAAAAAA');
     });
@@ -1383,8 +1387,31 @@ describe('the sk- key pattern', () => {
       'mcp__desk-booking__list_available_rooms',
       'mcp__risk-engine__score_transaction_batch',
       'task-orchestrator-release-notes',
+      'vercel_get_deployment_build_logs',
+      'vercel_search_vercel_documentation',
+      'heroku_list_ai_available_models',
+      'acme/highs_and_lows_dashboard_service',
     ])('keeps %s whole', (name) => {
       expect(redactor(name)).toBe(name);
     });
+  });
+});
+
+describe('redactTokens()', () => {
+  const KEY = 'sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+
+  it('redacts a token shape', () => {
+    expect(redactTokens(`before ${KEY} after`)).not.toContain('AAAAAAAAAAAAAAAAAAAA');
+    expect(redactTokens('Bearer abcdefghijklmnopqrstuvwxyz0123')).toBe('[REDACTED]');
+  });
+
+  it.each([
+    'secret:scan',
+    '1password:secret-fetcher',
+    'password_reset',
+    'mcp__github__create_pull_request',
+    'general-purpose',
+  ])('keeps the name %s whole, because it applies no argument rule', (name) => {
+    expect(redactTokens(name)).toBe(name);
   });
 });
