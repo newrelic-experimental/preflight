@@ -19,6 +19,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 
 import { createLogger } from '../core/index.js';
 import { redactSensitive } from '../config.js';
+import { redactTokens } from '../redaction-patterns.js';
 import { claudeProjectsDir } from '../lib/claude-config-dir.js';
 import { parseWorkflowScript, type DeclaredTopology } from '../hooks/workflow-script-parser.js';
 
@@ -393,7 +394,7 @@ export class WorkflowStore {
       workflow_run_id: runId,
       parent_session_id: parentSessionId,
       task_id: taskId ?? null,
-      workflow_name: topology?.workflowName ?? wfName,
+      workflow_name: redactTokens(topology?.workflowName ?? wfName),
       status,
       incomplete,
       error_reason: errorReason,

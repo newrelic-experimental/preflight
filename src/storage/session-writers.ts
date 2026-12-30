@@ -12,6 +12,7 @@ import {
   exactTotalsOf,
   heldIn,
   isSavedCall,
+  redactStoredSummary,
   subtractCallUsageParts,
   subtractSummaries,
   withSharedLedgerCost,
@@ -60,7 +61,8 @@ export function newWriterId(producer: Producer): string {
 }
 
 export function writerFileBody(file: WriterContribution | LegacyCapture): string {
-  return JSON.stringify({ version: 1, ...file }, null, 2) + '\n';
+  const body = { version: 1, ...file, summary: redactStoredSummary(file.summary) };
+  return JSON.stringify(body, null, 2) + '\n';
 }
 
 function tmpPathFor(path: string): string {

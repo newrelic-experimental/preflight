@@ -19,6 +19,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { createLogger } from '../core/index.js';
+import { redactTokens } from '../redaction-patterns.js';
 import type { SessionStore } from './session-store.js';
 import {
   loadSessionsActiveIn,
@@ -425,8 +426,10 @@ function aggregateDeveloperSessions(sessions: readonly WindowedSession[]): Devel
       efficiencyCount += share.weight;
     }
 
+    // A file from an older build can hold a key in a tool name.
     for (const [tool, count] of Object.entries(share.toolBreakdown)) {
-      toolBreakdown[tool] = (toolBreakdown[tool] ?? 0) + count;
+      const name = redactTokens(tool);
+      toolBreakdown[name] = (toolBreakdown[name] ?? 0) + count;
     }
 
     for (const ap of session.antiPatterns) {
