@@ -7,7 +7,11 @@
 import { z } from 'zod';
 
 import type { ReportedOutcomeResult } from '../metrics/skill-run-ledger.js';
-import type { ReportedSkillOutcome } from '../metrics/skill-run-outcome.js';
+import {
+  SKILL_OUTCOME_REASON_CODES,
+  type ReportedSkillOutcome,
+  type SkillOutcomeReasonCode,
+} from '../metrics/skill-run-outcome.js';
 import { redactSensitive, type McpServerConfig } from '../config.js';
 import type { NrIngestManager } from '../transport/nr-ingest.js';
 import { errorResult, type ToolCallResult } from './tool-registry.js';
@@ -40,24 +44,7 @@ export function createSkillNotesRecorder(
 
 export const MAX_SKILL_OUTCOME_NOTES_CHARS = 1024;
 
-/** The reason codes a report may carry. Anything else is recorded as `other`. */
-export const SKILL_OUTCOME_REASON_CODES = [
-  'tests_failed',
-  'build_failed',
-  'lint_failed',
-  'missing_input',
-  'permission_denied',
-  'tool_error',
-  'external_service_error',
-  'timeout',
-  'user_cancelled',
-  'user_rejected',
-  'blocked_by_dependency',
-  'not_applicable',
-  'other',
-] as const;
-
-export type SkillOutcomeReasonCode = (typeof SKILL_OUTCOME_REASON_CODES)[number];
+export { SKILL_OUTCOME_REASON_CODES };
 
 /** How much of an unlisted reason the reply echoes back, after redaction. */
 const MAX_ECHOED_REASON_CHARS = 64;

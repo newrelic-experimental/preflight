@@ -45,11 +45,11 @@ describe('withReportedOutcome', () => {
   });
 
   it('lets a reported outcome win and keeps the inferred one beside it', () => {
-    expect(withReportedOutcome(inferred, { outcome: 'succeeded', reason: 'all_green' })).toEqual({
+    expect(withReportedOutcome(inferred, { outcome: 'succeeded', reason: 'other' })).toEqual({
       outcome: 'succeeded',
       outcomeSource: 'reported',
       inferredOutcome: 'failed',
-      reason: 'all_green',
+      reason: 'other',
     });
   });
 

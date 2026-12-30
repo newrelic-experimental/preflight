@@ -674,15 +674,15 @@ describe('SkillRunLedger reported outcome', () => {
     const { ledger, last } = makeSummaryLedger();
     const stamp = makeStamp('run-1');
     openWithCalls(ledger, stamp, 2);
-    expect(
-      ledger.recordReportedOutcome('run-1', { outcome: 'succeeded', reason: 'all_green' }),
-    ).toBe('recorded');
+    expect(ledger.recordReportedOutcome('run-1', { outcome: 'succeeded', reason: 'other' })).toBe(
+      'recorded',
+    );
     ledger.flush();
     expect(last()).toEqual({
       outcome: 'succeeded',
       outcomeSource: 'reported',
       inferredOutcome: 'failed',
-      reason: 'all_green',
+      reason: 'other',
     });
   });
 
