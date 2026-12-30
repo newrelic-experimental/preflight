@@ -60,13 +60,20 @@ function parseSkillName(raw: string): { plugin?: string; skill: string } | null 
 const FRONTMATTER = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
 
 /**
+ * Frontmatter longer than this is not parsed. Real frontmatter is well under
+ * 1 KB, and yaml's duplicate-key check grows with the square of the key count,
+ * so an uncapped block within the 1 MB file cap could take over a minute.
+ */
+const MAX_FRONTMATTER_CHARS = 16 * 1024;
+
+/**
  * `metadata.author` from the frontmatter. The Agent Skills spec makes
- * `metadata` a string-to-string map, so a missing block, invalid YAML or a
- * non-string `author` gives none.
+ * `metadata` a string-to-string map, so a missing or oversized block, invalid
+ * YAML or a non-string `author` gives none.
  */
 function metadataAuthor(text: string): string | undefined {
   const block = FRONTMATTER.exec(text)?.[1];
-  if (block === undefined) return undefined;
+  if (block === undefined || block.length > MAX_FRONTMATTER_CHARS) return undefined;
   try {
     const doc = parseDocument(block);
     if (doc.errors.length > 0) return undefined;

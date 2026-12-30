@@ -249,6 +249,33 @@ describe('resolveSkillIdentity', () => {
       expect(identity.hash).toHaveLength(SKILL_HASH_LENGTH);
     });
 
+    it('reads the author when the body holds a --- rule of its own', () => {
+      writeSkill(home, 'polish', withAuthor('Ada', 'Intro\n---\nMore'));
+
+      expect(resolveSkillIdentity('polish', { homeDir: home }).owner).toBe('Ada');
+    });
+
+    it.each([
+      ['a duplicate author key', '---\nmetadata:\n  author: Ada\n  author: Grace\n---\n'],
+      [
+        'more alias expansions than yaml allows',
+        `---\na: &a [x, x, x, x, x, x, x, x, x, x]\n${['b', 'c', 'd', 'e']
+          .map((k, i) => `${k}: &${k} [${Array(10).fill(`*${'abcd'[i]}`).join(', ')}]`)
+          .join('\n')}\nmetadata:\n  author: Ada\n---\n`,
+      ],
+      [
+        'a block over the 16 KB parse cap',
+        `---\nmetadata:\n  author: Ada\n${Array.from({ length: 2500 }, (_, i) => `k${i}: v`).join('\n')}\n---\n`,
+      ],
+    ])('gives no owner for %s and keeps the hash', (_case, content) => {
+      writeSkill(home, 'polish', content);
+
+      expect(resolveSkillIdentity('polish', { homeDir: home })).toStrictEqual({
+        origin: 'user',
+        hash: expect.stringMatching(/^[0-9a-f]{12}$/),
+      });
+    });
+
     it('raises no process warning holding text from the file', () => {
       writeSkill(
         home,
