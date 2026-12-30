@@ -1410,9 +1410,14 @@ describe('collector replaying Pi calls through the extension snippet', () => {
     ]);
   });
 
-  it('records an MCP call as Unknown, since the snippet maps only built-in tools', async () => {
-    const pre = toolLines(await replayPlugin('pi', 'mcp-tool'), 'pre');
-    expect(pre.map((l) => l.tool)).toEqual(['Unknown', 'Unknown']);
+  it('records an MCP call under the mcp__<server>__<tool> name Pi sends', async () => {
+    const lines = await replayPlugin('pi', 'mcp-tool');
+    expect(lines.map((l) => [l.mode, l.tool])).toEqual([
+      ['pre', 'mcp__echo__echo'],
+      ['pre', 'mcp__echo__echo'],
+      ['post', 'mcp__echo__echo'],
+      ['post', 'mcp__echo__echo'],
+    ]);
   });
 });
 

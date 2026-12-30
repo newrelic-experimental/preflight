@@ -274,11 +274,14 @@ describe.each(listPlatformFixtures().filter(([dir]) => SNIPPET_PLATFORMS.include
   (dir, scenario) => {
     const fixture = loadPlatformFixture(dir, scenario);
     const adapter = adapterFor(dir);
+    // Pi names MCP tools as Claude Code does, and its snippet sends those names on unchanged.
+    const expectedName = (tool: string) =>
+      dir === 'pi' && tool.startsWith('mcp__') ? tool : adapter.mapToolName(tool);
 
     it("sends each call on under the adapter's name for the tool it was passed", async () => {
       const sent = await runPluginSnippet(fixture);
       expect(sent.map(({ payload }) => payload.tool_name)).toEqual(
-        fixture.events.map((e) => adapter.mapToolName(String(snippetCall(dir, e.payload).tool))),
+        fixture.events.map((e) => expectedName(String(snippetCall(dir, e.payload).tool))),
       );
     });
   },
