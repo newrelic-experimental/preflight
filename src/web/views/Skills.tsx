@@ -11,7 +11,9 @@ import {
   type SkillOutcome,
   type SkillOutcomeMix,
   type SkillOutcomeSource,
+  type OpenSkillRunRow,
   type SkillRow,
+  type SkillRunRow,
 } from '../api/client';
 import { EmptyState } from '../components/EmptyState';
 import { Panel, Pill, Tabs } from '../components/ui';
@@ -22,7 +24,8 @@ type SkillsWindow = '7' | '30' | '90';
 const SKILLS_WINDOWS: readonly SkillsWindow[] = ['7', '30', '90'];
 const DEFAULT_WINDOW: SkillsWindow = '30';
 
-const RUN_APPEARS = 'A run appears here once its outcome is known and its session is next saved.';
+const RUN_APPEARS =
+  'A run appears here once its session is next saved, in progress until its outcome is known.';
 
 function parseWindow(value: string | null): SkillsWindow {
   return SKILLS_WINDOWS.find((w) => w === value) ?? DEFAULT_WINDOW;
@@ -135,8 +138,47 @@ function plural(n: number, noun: string): string {
   return `${n} ${noun}${n === 1 ? '' : 's'}`;
 }
 
+/** Finished runs, and the running ones beside them when there are any. */
+function runCount(
+  runs: number,
+  openRuns: number,
+  finished: (n: number) => string = String,
+): string {
+  return openRuns > 0 ? `${runs} finished · ${openRuns} in progress` : finished(runs);
+}
+
 function adoption(skill: SkillRow, sessionCount: number): string {
   return `${skill.sessionCount} of ${sessionCount} (${formatPct((skill.sessionCount / sessionCount) * 100)})`;
+}
+
+/** One row of a skill's newest runs; a running run and a finished one differ in `when` and `outcome`. */
+function RunRow({
+  run,
+  at,
+  when,
+  outcome,
+}: {
+  readonly run: SkillRunRow | OpenSkillRunRow;
+  /** The time `when` describes, shown in full on hover. */
+  readonly at: number;
+  readonly when: string;
+  readonly outcome: ReactNode;
+}): JSX.Element {
+  return (
+    <tr>
+      <td className={`${TD} text-ink-subtle`} title={new Date(at).toLocaleString()}>
+        {when}
+      </td>
+      <td className={TD}>{run.source === 'slash' ? 'Slash command' : 'Skill tool'}</td>
+      <td className={TD}>{outcome}</td>
+      <td className={TD}>{run.toolCallCount}</td>
+      <td className={TD}>{run.errorCount}</td>
+      <td className={TD}>{formatUsd(run.costUsd)}</td>
+      <td className={`${TD} font-mono text-ink-muted`} title={run.sessionId}>
+        {run.sessionId.slice(0, 8)}
+      </td>
+    </tr>
+  );
 }
 
 function SkillDetailPanels({
@@ -174,7 +216,7 @@ function SkillDetailPanels({
               <td className={`${TD} font-mono`} title={v.hash ?? undefined}>
                 {v.hash ? v.hash.slice(0, 12) : 'No file hash recorded'}
               </td>
-              <td className={TD}>{v.runs}</td>
+              <td className={TD}>{runCount(v.runs, v.openRuns)}</td>
               <td className={TD}>{formatUsdOrDash(v.costPerRunUsd)}</td>
               <td className="px-3 py-2">
                 <OutcomeMix mix={v.outcomes} />
@@ -184,31 +226,44 @@ function SkillDetailPanels({
           ))}
         </Table>
       </Panel>
-      <Panel title={`Newest runs of ${name}`} subtitle={`${data.runs.length} shown`}>
+      <Panel
+        title={`Newest runs of ${name}`}
+        subtitle={`${data.openRuns.length + data.runs.length} shown`}
+        tooltip="A run in progress shows its tool calls and cost so far. It is Running while its agent works, then Awaiting outcome until the next prompt or skill shows how it went."
+      >
         <Table
           label="Runs"
           head={['Ended', 'Started by', 'Outcome', 'Tool calls', 'Errors', 'Cost', 'Session']}
         >
+          {data.openRuns.map((r) => (
+            <RunRow
+              key={r.runId}
+              run={r}
+              at={r.startedAt}
+              when={`Not yet (started ${formatRelativeTime(r.startedAt)})`}
+              outcome={
+                <Pill tone={r.stopped ? 'neutral' : 'info'} size="sm" bordered>
+                  {r.stopped ? 'Awaiting outcome' : 'Running'}
+                </Pill>
+              }
+            />
+          ))}
           {data.runs.map((r) => (
-            <tr key={r.runId}>
-              <td className={`${TD} text-ink-subtle`} title={new Date(r.endedAt).toLocaleString()}>
-                {formatRelativeTime(r.endedAt)}
-              </td>
-              <td className={TD}>{r.source === 'slash' ? 'Slash command' : 'Skill tool'}</td>
-              <td className={TD}>
-                {r.outcome} <span className="text-ink-muted">({r.outcomeSource})</span>
-                {r.outcomeSource === 'reported' && r.inferredOutcome !== r.outcome && (
-                  <span className="text-ink-muted"> · inferred {r.inferredOutcome}</span>
-                )}
-                {r.reason && <span className="text-ink-muted"> · {r.reason}</span>}
-              </td>
-              <td className={TD}>{r.toolCallCount}</td>
-              <td className={TD}>{r.errorCount}</td>
-              <td className={TD}>{formatUsd(r.costUsd)}</td>
-              <td className={`${TD} font-mono text-ink-muted`} title={r.sessionId}>
-                {r.sessionId.slice(0, 8)}
-              </td>
-            </tr>
+            <RunRow
+              key={r.runId}
+              run={r}
+              at={r.endedAt}
+              when={formatRelativeTime(r.endedAt)}
+              outcome={
+                <>
+                  {r.outcome} <span className="text-ink-muted">({r.outcomeSource})</span>
+                  {r.outcomeSource === 'reported' && r.inferredOutcome !== r.outcome && (
+                    <span className="text-ink-muted"> · inferred {r.inferredOutcome}</span>
+                  )}
+                  {r.reason && <span className="text-ink-muted"> · {r.reason}</span>}
+                </>
+              }
+            />
           ))}
         </Table>
       </Panel>
@@ -240,6 +295,7 @@ export function Skills(): JSX.Element {
     queryFn: ({ signal }) => fetchSkills(days, signal),
     placeholderData: keepPreviousData,
   });
+  const empty = data !== undefined && data.totalRuns + data.openRuns === 0;
 
   return (
     <section>
@@ -271,27 +327,27 @@ export function Skills(): JSX.Element {
         </div>
       )}
 
-      {data && data.totalRuns === 0 && (
+      {data && empty && (
         <EmptyState
           icon="code"
           title={`No skill runs in the last ${data.windowDays} days.`}
           subtitle={RUN_APPEARS}
         />
       )}
-      {data && data.totalRuns === 0 && selected && (
+      {data && empty && selected && (
         <div className="mt-3">
           <SkillDetailPanels name={selected} days={days} explainEmpty={false} />
         </div>
       )}
 
-      {data && data.totalRuns > 0 && (
+      {data && !empty && (
         <div
           aria-busy={isPlaceholderData}
           className={`flex flex-col gap-3 transition-opacity ${isPlaceholderData ? 'opacity-50' : ''}`}
         >
           <Panel
             title="Skills"
-            subtitle={`${plural(data.totalRuns, 'run')} · ${plural(data.sessionCount, 'session')} active in the window`}
+            subtitle={`${runCount(data.totalRuns, data.openRuns, (n) => plural(n, 'run'))} · ${plural(data.sessionCount, 'session')} active in the window`}
             tooltip="Reported outcomes come from the model calling nr_observe_report_skill_outcome. Inferred ones are Preflight's reading of the run's failed calls, retries, anti-patterns and reruns. Select a skill to see its versions and newest runs."
             action={<OutcomeLegend />}
           >
@@ -321,7 +377,7 @@ export function Skills(): JSX.Element {
                       </span>
                     )}
                   </td>
-                  <td className={TD}>{s.runs}</td>
+                  <td className={TD}>{runCount(s.runs, s.openRuns)}</td>
                   <td className={TD}>{adoption(s, data.sessionCount)}</td>
                   <td className={TD}>{formatUsdOrDash(s.costPerRunUsd)}</td>
                   <td className={TD}>{s.errorCount}</td>

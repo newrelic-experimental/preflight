@@ -1,5 +1,10 @@
 import type { ClosedSkillRun } from '../metrics/skill-run-ledger.js';
-import { toPersistedSkillRun, type PersistedSkillRun } from '../storage/skill-runs.js';
+import {
+  toOpenSkillRun,
+  toPersistedSkillRun,
+  type OpenSkillRun,
+  type PersistedSkillRun,
+} from '../storage/skill-runs.js';
 
 export const SKILL_RUN_SESSION_ID = 'a143754c-f742-40b7-bf1a-7dc01ad1932f';
 
@@ -33,4 +38,9 @@ export function makePersistedRun(overrides: Partial<PersistedSkillRun> = {}): Pe
     }),
     ...overrides,
   };
+}
+
+/** A `review` run with no outcome yet, as a session file keeps it. */
+export function makeOpenRun(overrides: Partial<OpenSkillRun> = {}): OpenSkillRun {
+  return { ...toOpenSkillRun({ ...makeClosedRun(), stopped: false }), ...overrides };
 }

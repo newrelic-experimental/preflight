@@ -1581,6 +1581,7 @@ async function main(): Promise<void> {
     const localSessionAggregator = new LocalSessionAggregator({
       instructionFilePaths: activePlatform.capabilities.instructionFilePaths,
       estimator: sessionByteEstimator(sessionStore, costTracker, config.model),
+      pendingSkillRuns: (sessionId) => skillRunLedger.pendingRunsOf(sessionId),
     });
     const usageSinks = { costTracker, modelUsageTracker, localSessionAggregator };
     const markOwnTaskBoundary = (timestamp: number): void =>
@@ -3144,6 +3145,7 @@ async function main(): Promise<void> {
           teamName: team?.teamName,
           teammateName: team?.teammateName,
           skillRuns: localSessionAggregator.skillRunsOf(sessionTraceId),
+          openSkillRuns: localSessionAggregator.openSkillRunsOf(sessionTraceId),
           backfillRecord: (record) => subagentAttribution.backfill(record),
         };
         const builtSummary = buildSessionSummary(sources);

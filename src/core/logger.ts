@@ -1,4 +1,5 @@
 import { redact } from './redact.js';
+import { redactSecrets } from '../redaction-patterns.js';
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 
@@ -104,6 +105,33 @@ export interface Logger {
  *   resolves from the env (cached) and tracks
  *   process-wide changes via `__resetLogLevelCache()`.
  */
+/**
+ * Redacts secret-shaped values, not just secret-named keys. An array of strings is also checked as
+ * one command line, because a flag and its value arrive as separate elements; when that line holds
+ * a secret the array becomes the single redacted line.
+ */
+function redactValues<T>(value: T): T {
+  if (typeof value === 'string') return redactSecrets(value) as T;
+  if (Array.isArray(value)) {
+    if (value.length > 1 && value.every((item) => typeof item === 'string')) {
+      const line = value.join(' ');
+      const redactedLine = redactSecrets(line);
+      if (redactedLine !== line) return [redactedLine] as T;
+    }
+    return value.map((item) => redactValues(item)) as T;
+  }
+  if (
+    value !== null &&
+    typeof value === 'object' &&
+    Object.getPrototypeOf(value) === Object.prototype
+  ) {
+    const redacted: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value)) redacted[key] = redactValues(item);
+    return redacted as T;
+  }
+  return value;
+}
+
 export function createLogger(component: string, levelOverride?: LogLevel): Logger {
   return createLoggerInternal(component, levelOverride, undefined);
 }
@@ -130,7 +158,7 @@ function createLoggerInternal(
     // config objects (`{ ...config }`) or response payloads that contain
     // licenseKey / authorization headers; without this guard those fields
     // would land in stderr verbatim.
-    const safeData = data === undefined ? undefined : redact(data);
+    const safeData = data === undefined ? undefined : redactValues(redact(data));
 
     const now = new Date();
     const entry = {
@@ -144,7 +172,7 @@ function createLoggerInternal(
       epoch_ms: now.getTime(),
       level,
       component,
-      message,
+      message: redactSecrets(message),
     };
 
     let serialized: string;

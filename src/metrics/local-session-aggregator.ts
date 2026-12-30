@@ -36,8 +36,10 @@ import {
   type ToolCallRecord,
 } from '../storage/types.js';
 import {
+  toOpenSkillRun,
   toPersistedSkillRun,
   unionSkillRuns,
+  type OpenSkillRun,
   type PersistedSkillRun,
 } from '../storage/skill-runs.js';
 import {
@@ -62,7 +64,7 @@ import {
   tokenCount,
 } from './usage-ledger.js';
 import type { PricingMark } from './usage-ledger.js';
-import type { ClosedSkillRun } from './skill-run-ledger.js';
+import type { ClosedSkillRun, PendingSkillRun } from './skill-run-ledger.js';
 import type { SkillRunOutcome } from './skill-run-outcome.js';
 import type { CostAttributionMetrics } from './turn-cost-attributor.js';
 import type { ModelBreakdownEntry } from './model-usage-tracker.js';
@@ -255,16 +257,20 @@ export class LocalSessionAggregator {
   private readonly instanceId = randomUUID().slice(0, 8);
   private readonly instructionFilePaths: readonly string[];
   private readonly estimator?: ByteEstimator;
+  private readonly pendingSkillRuns?: (sessionId: string) => readonly PendingSkillRun[];
   private estimateSeq = 0;
 
   constructor(
     options: {
       readonly instructionFilePaths?: readonly string[];
       readonly estimator?: ByteEstimator;
+      /** The skill runs of a session whose outcome is not known yet, as `SkillRunLedger.pendingRunsOf` holds them. */
+      readonly pendingSkillRuns?: (sessionId: string) => readonly PendingSkillRun[];
     } = {},
   ) {
     this.instructionFilePaths = instructionFilePatterns(options.instructionFilePaths);
     this.estimator = options.estimator;
+    this.pendingSkillRuns = options.pendingSkillRuns;
   }
 
   private static isReal(sessionId: string | null | undefined): sessionId is string {
@@ -358,6 +364,16 @@ export class LocalSessionAggregator {
 
   skillRunsOf(sessionId: string): readonly PersistedSkillRun[] {
     return this.sessions.get(sessionId)?.skillRuns ?? [];
+  }
+
+  /**
+   * The session's runs with no outcome yet, to save beside its closed ones. A
+   * session with no rollup gets none: its runs' closed copies would never join
+   * it, so an open copy saved for it would never be replaced.
+   */
+  openSkillRunsOf(sessionId: string): readonly OpenSkillRun[] {
+    if (!this.sessions.has(sessionId)) return [];
+    return (this.pendingSkillRuns?.(sessionId) ?? []).map(toOpenSkillRun);
   }
 
   isUnsaved(sessionId: string): boolean {
@@ -724,6 +740,7 @@ export class LocalSessionAggregator {
         built && (Object.keys(built.buckets).length > 0 || built.highContextCostUsd > 0)
           ? built
           : undefined;
+      const openSkillRuns = this.openSkillRunsOf(rollup.sessionId);
       out.push({
         sessionId: rollup.sessionId,
         sessionName: null,
@@ -798,6 +815,7 @@ export class LocalSessionAggregator {
         cacheSavingsUsd: cost.cacheSavingsUsd,
         ...(cost.usageLedger && { usageLedger: cost.usageLedger }),
         ...(rollup.skillRuns.length > 0 && { skillRuns: rollup.skillRuns }),
+        ...(openSkillRuns.length > 0 && { openSkillRuns }),
         ...(attribution && { attribution }),
         skillBreakdown: addRecord(
           carried ? carried.skillCounts : {},

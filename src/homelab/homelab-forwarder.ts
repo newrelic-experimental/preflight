@@ -1,5 +1,6 @@
 import { Agent } from 'undici';
 import { createLogger } from '../core/index.js';
+import { redactStringValues } from '../config.js';
 import { isSyntheticSessionId } from '../hooks/synthetic-session-id.js';
 import { validateSsrfUrl, createSsrfSafeLookup } from '../security/ssrf.js';
 import type { ToolCallRecord } from '../storage/types.js';
@@ -95,7 +96,7 @@ export class HomelabForwarder {
     const payload = JSON.stringify({
       developer: this.developer,
       sessionId,
-      records,
+      records: redactStringValues(records),
     });
     try {
       const response = await fetch(`${this.serverUrl}/ingest`, {

@@ -3,6 +3,7 @@ import { createGunzip, createInflate, createBrotliDecompress } from 'node:zlib';
 import { timingSafeEqual } from 'node:crypto';
 import { Agent } from 'undici';
 import { createLogger } from '../core/index.js';
+import { redactStringValues } from '../config.js';
 import { validateSsrfUrl, createSsrfSafeLookup } from '../security/ssrf.js';
 import { decodeOtlpRequest, encodeOtlpRequest } from './otlp-protobuf.js';
 
@@ -369,7 +370,9 @@ export class OtlpReceiver {
       return this.enrichProtobufPayload(body, path ?? '');
     }
     try {
-      const parsed = JSON.parse(body.toString('utf-8')) as Record<string, unknown>;
+      const parsed = redactStringValues(
+        JSON.parse(body.toString('utf-8')) as Record<string, unknown>,
+      );
       this.injectResourceAttributes(parsed, this.options.enrichmentAttributes);
       return Buffer.from(JSON.stringify(parsed));
     } catch {
@@ -384,8 +387,9 @@ export class OtlpReceiver {
     // src/proxy/otlp-descriptor.ts loses those fields here (the JSON path has
     // no such limit). Regenerating the descriptor is documented in that file.
     try {
-      const payload = decodeOtlpRequest(path, body);
-      if (payload === null) return body;
+      const decoded = decodeOtlpRequest(path, body);
+      if (decoded === null) return body;
+      const payload = redactStringValues(decoded);
       this.injectResourceAttributes(payload, this.options.enrichmentAttributes);
       return encodeOtlpRequest(path, payload);
     } catch {

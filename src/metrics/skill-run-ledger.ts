@@ -37,6 +37,15 @@ export interface ClosedSkillRun {
   readonly cacheCreationTokens: number;
 }
 
+/**
+ * A run whose outcome is not known yet, with its totals so far; `endedAt` is
+ * its latest activity. `stopped`: its agent finished its turn or the run
+ * closed, so only the outcome is still to come.
+ */
+export type PendingSkillRun = Omit<ClosedSkillRun, 'antiPatternCount'> & {
+  readonly stopped: boolean;
+};
+
 type Totals = {
   -readonly [
     K in
@@ -276,6 +285,25 @@ export class SkillRunLedger {
     if (!known) return this.sent.has(runId) ? 'already-sent' : 'unknown-run';
     this.reported.set(runId, reported);
     return 'recorded';
+  }
+
+  /**
+   * The session's runs whose summary has not gone out: open, closed and
+   * waiting on pricing, or held for what their agent does next. Each run is
+   * here or has gone to `onSummary`, never both.
+   */
+  pendingRunsOf(sessionId: string): PendingSkillRun[] {
+    const pending: PendingSkillRun[] = [];
+    for (const run of this.runs.values()) {
+      if (run.base.sessionId === sessionId) {
+        const stopped = run.closedAt !== null || run.nextSkill !== undefined;
+        pending.push({ ...run.base, platform: run.platform, ...run.totals, stopped });
+      }
+    }
+    for (const { run } of this.held.values()) {
+      if (run.sessionId === sessionId) pending.push({ ...run, stopped: true });
+    }
+    return pending;
   }
 
   /** Hands over every run, open or not, with what it has so far. */

@@ -7,7 +7,7 @@ import { redactSensitive } from './config.js';
 import { classifyBash } from './hooks/bash-classifier.js';
 import { processHook, redact } from './hooks/collector-script.js';
 import { parseToolSpecificFields } from './hooks/tool-parsers.js';
-import { REDACTION_PATTERNS } from './redaction-patterns.js';
+import { REDACTION_PATTERNS, redactTokens } from './redaction-patterns.js';
 
 const AWS_KEY = 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY';
 const PROSE = "Don't paste this: ";
@@ -1351,5 +1351,81 @@ describe('secret argument redaction against the earlier NAME=\\S+ rule', () => {
       if (digits(stored) > digits(earlier)) worse.push({ command: input, stored, earlier });
     }
     expect(worse).toEqual([]);
+  });
+});
+
+describe('the sk- key pattern', () => {
+  const KEY = 'sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+  const redactors: [string, (text: string) => string][] = [
+    ['redactSensitive()', (text) => redactSensitive(text)],
+    ["the collector's redact()", redact],
+  ];
+
+  describe.each(redactors)('%s', (_path, redactor) => {
+    it.each([
+      ['at the start', KEY],
+      ['after an assignment', `ANTHROPIC_API_KEY=${KEY} ./run`],
+      ['inside quotes', `{"key":"${KEY}"}`],
+      ['after a colon', `Authorization:${KEY}`],
+      ['after an underscore', `KEY_${KEY}`],
+      ['after a hyphen', `key-${KEY}`],
+      ['after a JSON-escaped newline', `first line\\n${KEY}`],
+      ['after a JSON-escaped tab', `first\\t${KEY}`],
+      ['after an escaped unicode character', `first\\u000a${KEY}`],
+      ['after a percent-escaped newline', `first%0a${KEY}`],
+      ['after a text escape for a colour code', `first\\033[32m${KEY}`],
+      ['after a text escape for a hex colour code', `first\\x1b[32m${KEY}`],
+      ['glued to a letter', `x${KEY}`],
+      ['glued to a digit', `1${KEY}`],
+      ['glued to a letter, an OpenAI project key', `x sk-proj-${'B'.repeat(80)}`.replace(' ', '')],
+      ['glued to a digit, an OpenAI admin key', `1sk-admin-${'B'.repeat(80)}`],
+    ])('redacts a key %s', (_where, text) => {
+      expect(redactor(text)).not.toContain('AAAAAAAAAAAAAAAAAAAA');
+    });
+
+    it.each([
+      'acme/task-management-service-api',
+      'mcp__task-master-ai__get_next_task',
+      'mcp__desk-booking__list_available_rooms',
+      'mcp__risk-engine__score_transaction_batch',
+      'task-orchestrator-release-notes',
+      'vercel_get_deployment_build_logs',
+      'vercel_search_vercel_documentation',
+      'heroku_list_ai_available_models',
+      'mcp__helpdesk-admin-tools__list_open_tickets',
+      'task-admin-console-release-notes',
+      'mcp__task-proj-tracker__list_all_open_items',
+    ])('keeps %s whole', (name) => {
+      expect(redactor(name)).toBe(name);
+    });
+  });
+});
+
+describe('redactTokens()', () => {
+  const KEY = 'sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+
+  it('redacts a token shape', () => {
+    expect(redactTokens(`before ${KEY} after`)).not.toContain('AAAAAAAAAAAAAAAAAAAA');
+    expect(redactTokens('Bearer abcdefghijklmnopqrstuvwxyz0123')).toBe('[REDACTED]');
+  });
+
+  it.each(['ghp_', 'gho_', 'ghs_', 'github_pat_', 'xoxb-', 'xoxp-'])(
+    'redacts a %s token glued to other characters',
+    (prefix) => {
+      const text = `${'x'.repeat(30)}${prefix}${'a'.repeat(30)}`;
+
+      expect(redactTokens(text)).not.toContain(prefix);
+      expect(redactSensitive(text)).not.toContain(prefix);
+    },
+  );
+
+  it.each([
+    'secret:scan',
+    '1password:secret-fetcher',
+    'password_reset',
+    'mcp__github__create_pull_request',
+    'general-purpose',
+  ])('keeps the name %s whole, because it applies no argument rule', (name) => {
+    expect(redactTokens(name)).toBe(name);
   });
 });
