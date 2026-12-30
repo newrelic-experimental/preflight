@@ -1,0 +1,104 @@
+{
+  "meta": {
+    "platform": "opencode",
+    "surface": "cli",
+    "toolVersion": "1.19.6",
+    "capturedOn": "2026-12-29",
+    "scenario": "mcp-tool",
+    "description": "A call to a local stdio MCP echo server, then a todowrite",
+    "hookLabelSource": "hook-command"
+  },
+  "hookEnvNames": ["OPENCODE", "OPENCODE_PID"],
+  "events": [
+    {
+      "hook": "tool.execute.before",
+      "payload": {
+        "input": {
+          "tool": "echo_echo",
+          "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+          "callID": "call_fixture-call-0001"
+        },
+        "output": {
+          "args": {
+            "text": "hi"
+          }
+        }
+      }
+    },
+    {
+      "hook": "tool.execute.after",
+      "payload": {
+        "input": {
+          "tool": "echo_echo",
+          "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+          "callID": "call_fixture-call-0001",
+          "args": {
+            "text": "hi"
+          }
+        },
+        "output": {
+          "content": [
+            {
+              "type": "text",
+              "text": "hi"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "hook": "tool.execute.before",
+      "payload": {
+        "input": {
+          "tool": "todowrite",
+          "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+          "callID": "call_fixture-call-0002"
+        },
+        "output": {
+          "args": {
+            "todos": [
+              {
+                "content": "Call the echo tool from the echo MCP server with the text hi",
+                "priority": "high",
+                "status": "completed"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "hook": "tool.execute.after",
+      "payload": {
+        "input": {
+          "tool": "todowrite",
+          "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+          "callID": "call_fixture-call-0002",
+          "args": {
+            "todos": [
+              {
+                "content": "Call the echo tool from the echo MCP server with the text hi",
+                "priority": "high",
+                "status": "completed"
+              }
+            ]
+          }
+        },
+        "output": {
+          "title": "0 todos",
+          "output": "[\n  {\n    \"content\": \"Call the echo tool from the echo MCP server with the text hi\",\n    \"status\": \"completed\",\n    \"priority\": \"high\"\n  }\n]",
+          "metadata": {
+            "todos": [
+              {
+                "content": "Call the echo tool from the echo MCP server with the text hi",
+                "status": "completed",
+                "priority": "high"
+              }
+            ],
+            "truncated": false
+          }
+        }
+      }
+    }
+  ]
+}

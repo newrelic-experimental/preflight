@@ -49,6 +49,7 @@ describe('OpencodeAdapter', () => {
       ['skill', 'Skill'],
       ['todowrite', 'TaskCreate'],
       ['question', 'AskUserQuestion'],
+      ['task', 'Agent'],
     ];
 
     for (const [platformToolName, expected] of cases) {
