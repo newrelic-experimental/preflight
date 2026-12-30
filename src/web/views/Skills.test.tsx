@@ -11,6 +11,7 @@ function makeRow(overrides: Partial<SkillRow> = {}): SkillRow {
   return {
     skillName: 'deploy',
     runs: 4,
+    openRuns: 0,
     costUsd: 0.8,
     costPerRunUsd: 0.2,
     toolCallCount: 20,
@@ -31,6 +32,7 @@ const AGGREGATE: SkillsAggregate = {
   windowDays: 30,
   sessionCount: 8,
   totalRuns: 4,
+  openRuns: 0,
   skills: [makeRow()],
 };
 
@@ -59,6 +61,7 @@ const DETAIL: SkillDetail = {
       inferredOutcome: 'partial',
     },
   ],
+  openRuns: [],
 };
 
 /** The detail for one skill and window, its first version's hash naming both. */
@@ -104,9 +107,56 @@ describe('Skills', () => {
   beforeEach(() => window.history.replaceState(null, '', '/skills'));
 
   it('explains when runs appear when the window has none', async () => {
-    renderSkills((days) => ({ windowDays: days, sessionCount: 3, totalRuns: 0, skills: [] }));
+    renderSkills((days) => ({
+      windowDays: days,
+      sessionCount: 3,
+      totalRuns: 0,
+      openRuns: 0,
+      skills: [],
+    }));
     expect(await screen.findByText('No skill runs in the last 30 days.')).toBeInTheDocument();
-    expect(screen.getByText(/once its outcome is known/)).toBeInTheDocument();
+    expect(screen.getByText(/in progress until its outcome is known/)).toBeInTheDocument();
+  });
+
+  it('lists runs in progress first, Running while the agent works, then Awaiting outcome', async () => {
+    const name = 'pf-verify';
+    window.history.replaceState(null, '', `/skills?skill=${name}&days=7`);
+    const row = makeRow({ skillName: name, runs: 0, openRuns: 2, costPerRunUsd: null });
+    const live = {
+      runId: 'live',
+      sessionId: 'session-cccc-dddd',
+      skillName: name,
+      source: 'tool' as const,
+      startedAt: Date.now() - 5 * 60_000,
+      lastActivityAt: Date.now(),
+      toolCallCount: 3,
+      errorCount: 1,
+      costUsd: 0.42,
+      inputTokens: 100,
+      outputTokens: 50,
+    };
+    const aggregate = { windowDays: 7, sessionCount: 1, totalRuns: 0, openRuns: 2, skills: [row] };
+    renderSkills(
+      () => aggregate,
+      undefined,
+      () => ({
+        ...DETAIL,
+        skill: row,
+        openRuns: [live, { ...live, runId: 'stopped', stopped: true as const }],
+      }),
+    );
+    const table = await screen.findByRole('table', { name: 'Skills' });
+    expect(screen.queryByText(/No skill runs/)).toBeNull();
+    expect(screen.getByText(/^0 finished · 2 in progress · 1 session/)).toBeInTheDocument();
+    const skill = within(table).getByRole('button', { name }).closest('tr')!;
+    expect(skill).toHaveTextContent('0 finished · 2 in progress');
+    const runs = await screen.findByRole('table', { name: 'Runs' });
+    const [, first, second, finished] = within(runs).getAllByRole('row');
+    expect(first).toHaveTextContent('Not yet (started 5m ago)');
+    expect(first).toHaveTextContent('Running');
+    expect(first).toHaveTextContent('$0.42');
+    expect(second).toHaveTextContent('Awaiting outcome');
+    expect(finished).toHaveTextContent('succeeded (reported)');
   });
 
   it('shows runs, adoption, cost per run and outcomes split by source', async () => {
@@ -126,7 +176,9 @@ describe('Skills', () => {
     const gate = new Promise<void>((resolve) => (release = resolve));
     const requests = renderSkills(
       (days) =>
-        days === 7 ? { windowDays: 7, sessionCount: 1, totalRuns: 0, skills: [] } : AGGREGATE,
+        days === 7
+          ? { windowDays: 7, sessionCount: 1, totalRuns: 0, openRuns: 0, skills: [] }
+          : AGGREGATE,
       (days) => (days === 7 ? gate : undefined),
     );
     const table = await screen.findByRole('table', { name: 'Skills' });
@@ -213,10 +265,11 @@ describe('Skills', () => {
       skill: null,
       versions: [],
       runs: [],
+      openRuns: [],
     }));
     expect(
       await screen.findByText(
-        'No runs of gone in the last 30 days. A run appears here once its outcome is known and its session is next saved.',
+        'No runs of gone in the last 30 days. A run appears here once its session is next saved, in progress until its outcome is known.',
       ),
     ).toBeInTheDocument();
   });
@@ -233,14 +286,14 @@ describe('Skills', () => {
   it('says a linked skill has no runs when the window has no runs at all', async () => {
     window.history.replaceState(null, '', '/skills?skill=gone');
     renderSkills(
-      (days) => ({ windowDays: days, sessionCount: 1, totalRuns: 0, skills: [] }),
+      (days) => ({ windowDays: days, sessionCount: 1, totalRuns: 0, openRuns: 0, skills: [] }),
       undefined,
-      (_name, days) => ({ windowDays: days, skill: null, versions: [], runs: [] }),
+      (_name, days) => ({ windowDays: days, skill: null, versions: [], runs: [], openRuns: [] }),
     );
     expect(await screen.findByText('No runs of gone in the last 30 days.')).toBeInTheDocument();
     expect(screen.getByText('No skill runs in the last 30 days.')).toBeInTheDocument();
     expect(
-      screen.getAllByText(/A run appears here once its outcome is known/, { exact: false }),
+      screen.getAllByText(/A run appears here once its session is next saved/, { exact: false }),
     ).toHaveLength(1);
   });
 

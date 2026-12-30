@@ -28,7 +28,14 @@ import { basename, dirname, join, resolve, sep } from 'node:path';
 import { createLogger } from '../core/index.js';
 import { localDateKey } from '../lib/date.js';
 import { renameIntoPlace } from './rename-into-place.js';
-import { parseSkillRuns, unionSkillRuns, type PersistedSkillRun } from './skill-runs.js';
+import {
+  parseOpenSkillRuns,
+  parseSkillRuns,
+  unionOpenSkillRuns,
+  unionSkillRuns,
+  type OpenSkillRun,
+  type PersistedSkillRun,
+} from './skill-runs.js';
 import {
   captureLegacyIndex,
   createOnce,
@@ -322,6 +329,11 @@ export interface FullSessionSummary extends SessionSummary {
   readonly attribution?: SessionAttribution;
   /** The session's closed skill runs with their outcomes, oldest first. Absent on legacy files. */
   readonly skillRuns?: readonly PersistedSkillRun[];
+  /**
+   * The session's skill runs whose outcome was not known when it was saved,
+   * less any run `skillRuns` holds. Absent when there were none.
+   */
+  readonly openSkillRuns?: readonly OpenSkillRun[];
   /**
    * Per-workflow-run cost, split by local-day, keyed by workflow_run_id then
    * day key — the exact shape `CostMetrics.costByWorkflowRunId` already
@@ -1185,6 +1197,7 @@ export function mergeSummaries(
     return out;
   };
   const union = (a: string[] = [], b: string[] = []): string[] => [...new Set([...a, ...b])];
+  const skillRuns = unionSkillRuns(existing.skillRuns, incoming.skillRuns);
   // efficiencyScore/efficiencyScoreSampleCount/efficiencyScoreComponents must
   // always come from the SAME side, atomically — EfficiencyScorer.
   // seedFromPersisted() treats sampleCount as a weight multiplier
@@ -1434,7 +1447,8 @@ export function mergeSummaries(
     modelBreakdown,
     qualityProxy,
     attribution: mergeAttribution(existing.attribution, incoming.attribution),
-    skillRuns: unionSkillRuns(existing.skillRuns, incoming.skillRuns),
+    skillRuns,
+    openSkillRuns: unionOpenSkillRuns(existing.openSkillRuns, incoming.openSkillRuns, skillRuns),
     ...ledgerCost,
     // Each writer saved its own first spend; the merge keeps #1037's rule
     // rather than deriving it from the union, which cannot tell a pre-ledger
@@ -1602,7 +1616,8 @@ type Labels = 'sessionName' | 'sessionNameSource' | 'sessionIntent' | 'repoName'
 type Picks =
   'platform' | 'instructionPromptHash' | 'teamName' | 'teammateName' | 'toolSelectionMetrics';
 // A skill run is the same record in every file that holds it, so its runs union.
-type Unions = 'filesRead' | 'filesModified' | 'firstActivityByDayMs' | 'skillRuns';
+type Unions =
+  'filesRead' | 'filesModified' | 'firstActivityByDayMs' | 'skillRuns' | 'openSkillRuns';
 type Outcome = 'outcome' | 'observerCompletedAt';
 type TranscriptCounts = 'userMessages' | 'assistantMessages' | 'userCorrections';
 type FromMerge = Span | Labels | Picks | Unions | Outcome | TranscriptCounts;
@@ -2522,6 +2537,8 @@ export interface BuildSessionSummarySources {
   teammateName?: string;
   /** This session's closed skill runs, as `LocalSessionAggregator.skillRunsOf` holds them. */
   skillRuns?: readonly PersistedSkillRun[];
+  /** Its runs with no outcome yet, as `LocalSessionAggregator.openSkillRunsOf` holds them. */
+  openSkillRuns?: readonly OpenSkillRun[];
   /**
    * Re-runs the agent attribution join on each tool call before the anti-pattern
    * and tool-selection analyses. By save time `SubagentWatcher` has tailed more
@@ -2899,6 +2916,7 @@ function summaryOf(sources: BuildSessionSummarySources, reads: TrackerReads): Fu
       : ZERO_QUALITY_PROXY_COUNTS,
     attribution,
     ...(sources.skillRuns?.length && { skillRuns: sources.skillRuns }),
+    ...(sources.openSkillRuns?.length && { openSkillRuns: sources.openSkillRuns }),
     ...(usageLedger !== undefined && { usageLedger }),
   };
 }
@@ -3022,6 +3040,7 @@ export interface SerializedFullSessionSummary {
   readonly qualityProxy?: Record<string, unknown>;
   readonly attribution?: Record<string, unknown>;
   readonly skillRuns?: unknown;
+  readonly openSkillRuns?: unknown;
 }
 
 /**
@@ -3386,6 +3405,7 @@ export function deserializeFullSessionSummary(
     };
   })();
 
+  const skillRuns = parseSkillRuns(obj.skillRuns);
   return {
     sessionId:
       typeof obj.sessionId === 'string' && obj.sessionId.length > 0 ? obj.sessionId : 'unknown',
@@ -3502,7 +3522,8 @@ export function deserializeFullSessionSummary(
     costByWorkflowRunId,
     qualityProxy,
     attribution: parseAttribution(obj.attribution),
-    skillRuns: parseSkillRuns(obj.skillRuns),
+    skillRuns,
+    openSkillRuns: parseOpenSkillRuns(obj.openSkillRuns, skillRuns),
   };
 }
 
