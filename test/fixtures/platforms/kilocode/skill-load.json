@@ -1,0 +1,59 @@
+{
+  "meta": {
+    "platform": "kilocode",
+    "surface": "cli",
+    "toolVersion": "7.11.3",
+    "capturedOn": "2026-12-30",
+    "scenario": "skill-load",
+    "description": "Load a project skill with the skill tool",
+    "hookLabelSource": "hook-command"
+  },
+  "hookEnvNames": [
+    "KILO",
+    "KILOCODE_FEATURE",
+    "KILOCODE_VERSION",
+    "KILO_PID",
+    "KILO_PROCESS_ROLE",
+    "KILO_RUN_ID",
+    "OPENCODE"
+  ],
+  "events": [
+    {
+      "hook": "tool.execute.before",
+      "payload": {
+        "input": {
+          "tool": "skill",
+          "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+          "callID": "call_fixture-call-0001"
+        },
+        "output": {
+          "args": {
+            "name": "greet"
+          }
+        }
+      }
+    },
+    {
+      "hook": "tool.execute.after",
+      "payload": {
+        "input": {
+          "tool": "skill",
+          "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+          "callID": "call_fixture-call-0001",
+          "args": {
+            "name": "greet"
+          }
+        },
+        "output": {
+          "title": "Loaded skill: greet",
+          "output": "<skill_content name=\"greet\">\n# Skill: greet\n\nReply with exactly: Hello from the greet skill.\n\nBase directory for this skill: /work/project/.kilo/skills/greet\nRelative paths in this skill (e.g., scripts/, reference/) are relative to this base directory.\nNote: file list is sampled.\n\n<skill_files>\n\n</skill_files>\n</skill_content>",
+          "metadata": {
+            "name": "greet",
+            "dir": "/work/project/.kilo/skills/greet",
+            "truncated": false
+          }
+        }
+      }
+    }
+  ]
+}

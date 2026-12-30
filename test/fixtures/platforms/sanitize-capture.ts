@@ -104,7 +104,7 @@ const PROMPT_ID_KEYS = ['prompt_id'] as const;
  * Code would otherwise list its names.
  */
 const HOOK_ENV_NAME_PATTERN =
-  /^(?:KIRO|COPILOT|DEVIN|WINDSURF|QWEN|GEMINI_|OPENCODE|CLAUDE_PROJECT_DIR$|MCP_CLIENT|NEW_RELIC_AI)/;
+  /^(?:KIRO|COPILOT|DEVIN|WINDSURF|QWEN|GEMINI_|OPENCODE|KILO|CLAUDE_PROJECT_DIR$|MCP_CLIENT|NEW_RELIC_AI)/;
 /**
  * A Claude Code capture runs with a clean env, so every `CLAUDE` name its hook saw is Claude Code's,
  * and all of them are kept as a record of what it sets, not only the ones a detector reads.

@@ -1,0 +1,75 @@
+{
+  "meta": {
+    "platform": "kilocode",
+    "surface": "cli",
+    "toolVersion": "7.11.3",
+    "capturedOn": "2026-12-30",
+    "scenario": "failed-shell-missing-read",
+    "description": "Run a shell command that exits 3, then read a file that does not exist",
+    "hookLabelSource": "hook-command"
+  },
+  "hookEnvNames": [
+    "KILO",
+    "KILOCODE_FEATURE",
+    "KILOCODE_VERSION",
+    "KILO_PID",
+    "KILO_PROCESS_ROLE",
+    "KILO_RUN_ID",
+    "OPENCODE"
+  ],
+  "events": [
+    {
+      "hook": "tool.execute.before",
+      "payload": {
+        "input": {
+          "tool": "bash",
+          "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+          "callID": "call_fixture-call-0001"
+        },
+        "output": {
+          "args": {
+            "command": "exit 3"
+          }
+        }
+      }
+    },
+    {
+      "hook": "tool.execute.after",
+      "payload": {
+        "input": {
+          "tool": "bash",
+          "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+          "callID": "call_fixture-call-0001",
+          "args": {
+            "command": "exit 3"
+          }
+        },
+        "output": {
+          "title": "exit 3",
+          "metadata": {
+            "output": "(no output)",
+            "exit": 3,
+            "description": "exit 3",
+            "truncated": false
+          },
+          "output": "(no output)"
+        }
+      }
+    },
+    {
+      "hook": "tool.execute.before",
+      "payload": {
+        "input": {
+          "tool": "read",
+          "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+          "callID": "call_fixture-call-0002"
+        },
+        "output": {
+          "args": {
+            "filePath": "/work/project/missing.txt"
+          }
+        }
+      }
+    }
+  ]
+}

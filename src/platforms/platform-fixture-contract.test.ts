@@ -6,13 +6,15 @@ import {
   pluginInput,
 } from '../../test/fixtures/platforms/platform-fixture.js';
 import {
-  runOpencodeSnippet,
+  runPluginSnippet,
+  SNIPPET_PLATFORMS,
   type CollectorFailure,
-} from '../../test/fixtures/platforms/opencode-snippet.js';
+} from '../../test/fixtures/platforms/plugin-snippet.js';
 import { CLAUDE_CODE_ENV_SIGNALS, ClaudeCodeAdapter } from './claude-code-adapter.js';
 import { CopilotAdapter } from './copilot-adapter.js';
 import { CopilotAppAdapter } from './copilot-app-adapter.js';
 import { DevinAdapter } from './devin-adapter.js';
+import { KiloCodeAdapter } from './kilo-code-adapter.js';
 import { KiroAdapter } from './kiro-adapter.js';
 import { OpencodeAdapter } from './opencode-adapter.js';
 import { QwenCodeAdapter } from './qwen-code-adapter.js';
@@ -120,6 +122,17 @@ const EXPECTED_RECORDED_NAME: Record<string, Record<string, string>> = {
     skill: 'Skill',
     todowrite: 'TaskCreate',
   },
+  // Kilo CLI passes its plugins the same names as opencode, which it forks.
+  kilocode: {
+    read: 'Read',
+    edit: 'Edit',
+    write: 'Write',
+    bash: 'Bash',
+    glob: 'Glob',
+    grep: 'Grep',
+    task: 'Agent',
+    skill: 'Skill',
+  },
 };
 
 /**
@@ -172,6 +185,9 @@ const UNMAPPED_ON_PURPOSE: Record<string, Record<string, string>> = {
   opencode: {
     echo_echo: 'MCP tool named <server>_<tool>',
   },
+  kilocode: {
+    echo_echo: 'MCP tool named <server>_<tool>',
+  },
 };
 
 /**
@@ -187,6 +203,7 @@ function adapterFor(platform: string): PlatformAdapter {
   if (platform === 'qwen-code') return new QwenCodeAdapter();
   if (platform === 'copilot-app') return new CopilotAppAdapter();
   if (platform === 'opencode') return new OpencodeAdapter();
+  if (platform === 'kilocode') return new KiloCodeAdapter();
   return new CopilotAdapter();
 }
 
@@ -233,15 +250,15 @@ describe.each(Object.keys(EXPECTED_RECORDED_NAME))('%s recorded tool names', (pl
   }
 });
 
-// The snippet carries its own copy of the tool map, since it runs inside opencode.
-describe.each(listPlatformFixtures().filter(([dir]) => dir === 'opencode'))(
-  'opencode plugin snippet in %s/%s',
+// The snippet carries its own copy of the tool map, since it runs inside the tool.
+describe.each(listPlatformFixtures().filter(([dir]) => SNIPPET_PLATFORMS.includes(dir)))(
+  'plugin snippet in %s/%s',
   (dir, scenario) => {
     const fixture = loadPlatformFixture(dir, scenario);
-    const adapter = new OpencodeAdapter();
+    const adapter = adapterFor(dir);
 
-    it("sends each call on under the adapter's name for the tool opencode passed it", async () => {
-      const sent = await runOpencodeSnippet(fixture);
+    it("sends each call on under the adapter's name for the tool it was passed", async () => {
+      const sent = await runPluginSnippet(fixture);
       expect(sent.map(({ payload }) => payload.tool_name)).toEqual(
         fixture.events.map((e) => adapter.mapToolName(String(pluginInput(e.payload)?.tool))),
       );
@@ -249,20 +266,22 @@ describe.each(listPlatformFixtures().filter(([dir]) => dir === 'opencode'))(
   },
 );
 
-describe.each<CollectorFailure>(['no-stdin', 'error'])(
-  'opencode plugin snippet when its first collector fails to start (%s)',
-  (failure) => {
-    const fixture = loadPlatformFixture('opencode', 'read-edit-shell');
+describe.each(SNIPPET_PLATFORMS)('%s plugin snippet', (platform) => {
+  describe.each<CollectorFailure>(['no-stdin', 'error'])(
+    'when its first collector fails to start (%s)',
+    (failure) => {
+      const fixture = loadPlatformFixture(platform, 'read-edit-shell');
 
-    it('still sends every later event, in order', async () => {
-      const all = await runOpencodeSnippet(fixture);
-      const rest = await runOpencodeSnippet(fixture, { failing: { 0: failure } });
-      expect(rest.map(({ payload }) => payload)).toEqual(
-        all.slice(1).map(({ payload }) => payload),
-      );
-    });
-  },
-);
+      it('still sends every later event, in order', async () => {
+        const all = await runPluginSnippet(fixture);
+        const rest = await runPluginSnippet(fixture, { failing: { 0: failure } });
+        expect(rest.map(({ payload }) => payload)).toEqual(
+          all.slice(1).map(({ payload }) => payload),
+        );
+      });
+    },
+  );
+});
 
 describe.each(listPlatformFixtures().filter(([dir]) => dir === 'claude-code'))(
   'Claude Code hook environment in %s/%s',

@@ -640,6 +640,20 @@ describe('sanitizeCaptures an opencode plugin event', () => {
     });
     expect(hookEnvNames).toEqual(['OPENCODE', 'OPENCODE_PID']);
   });
+
+  // Kilo CLI is a fork of opencode and sets OPENCODE alongside its own names.
+  it('keeps the KILO and KILOCODE env names of a Kilo plugin event', () => {
+    const { hookEnvNames } = sanitizeCaptures(
+      [
+        {
+          ...makeEvent('tool.execute.before', {}),
+          envNames: ['AGENT', 'KILO', 'KILOCODE_VERSION', 'KILO_PID', 'OPENCODE', 'PATH'],
+        },
+      ],
+      { platform: 'kilocode', homeDir: HOME },
+    );
+    expect(hookEnvNames).toEqual(['KILO', 'KILOCODE_VERSION', 'KILO_PID', 'OPENCODE']);
+  });
 });
 
 describe('sanitizeCaptures output a tool printed', () => {
