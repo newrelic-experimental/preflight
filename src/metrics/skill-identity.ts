@@ -57,7 +57,7 @@ function parseSkillName(raw: string): { plugin?: string; skill: string } | null 
 }
 
 /** The leading `---` block of a `SKILL.md`, without its fences. */
-const FRONTMATTER = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
+const FRONTMATTER = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
 
 /**
  * `metadata.author` from the frontmatter. The Agent Skills spec makes
@@ -70,9 +70,11 @@ function metadataAuthor(text: string): string | undefined {
   try {
     const doc = parseDocument(block);
     if (doc.errors.length > 0) return undefined;
-    const data: unknown = doc.toJS();
-    const metadata = isRecord(data) ? data.metadata : undefined;
-    const author = isRecord(metadata) ? metadata.author : undefined;
+    // Maps, not objects: an object would stringify a collection key, and yaml
+    // reports that through process.emitWarning with the key's text.
+    const data: unknown = doc.toJS({ mapAsMap: true });
+    const metadata = data instanceof Map ? (data.get('metadata') as unknown) : undefined;
+    const author = metadata instanceof Map ? (metadata.get('author') as unknown) : undefined;
     return typeof author === 'string' ? cleanOwner(author) : undefined;
   } catch {
     return undefined;

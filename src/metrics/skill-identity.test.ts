@@ -1,6 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import nodeProcess from 'node:process';
 import { join } from 'node:path';
 
 import {
@@ -222,6 +223,7 @@ describe('resolveSkillIdentity', () => {
       ['CRLF line endings', '---\r\nmetadata:\r\n  author: Ada\r\n---\r\nBody\r\n'],
       ['a byte order mark', '\uFEFF---\nmetadata:\n  author: Ada\n---\n'],
       ['no body after the block', '---\nmetadata:\n  author: Ada\n---'],
+      ['trailing spaces after the opening fence', '--- \nmetadata:\n  author: Ada\n---\n'],
     ])('reads the author written with %s', (_form, content) => {
       writeSkill(home, 'polish', content);
 
@@ -245,6 +247,24 @@ describe('resolveSkillIdentity', () => {
 
       expect(identity).not.toHaveProperty('owner');
       expect(identity.hash).toHaveLength(SKILL_HASH_LENGTH);
+    });
+
+    it('raises no process warning holding text from the file', () => {
+      writeSkill(
+        home,
+        'polish',
+        '---\nx:\n  ? [SECRET-KEY, b]\n  : c\nmetadata:\n  author: Ada\n---\n',
+      );
+      // The yaml package warns through node:process, not Jest's sandboxed global.
+      const emitWarning = jest
+        .spyOn(nodeProcess, 'emitWarning')
+        .mockImplementation(() => undefined);
+      try {
+        expect(resolveSkillIdentity('polish', { homeDir: home }).owner).toBe('Ada');
+        expect(emitWarning).not.toHaveBeenCalled();
+      } finally {
+        emitWarning.mockRestore();
+      }
     });
 
     it('keeps the owner free of secrets and of the rest of the file', () => {
