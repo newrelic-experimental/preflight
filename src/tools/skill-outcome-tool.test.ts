@@ -189,6 +189,15 @@ describe('nr_observe_report_skill_outcome', () => {
     expect(JSON.stringify(reply)).not.toContain(key);
   });
 
+  it('records no reason, and adds no note, when none is sent', () => {
+    const { ledger, summaries, call, body } = makeHarness();
+    const reply = body(call({ skill: 'review', outcome: 'succeeded' }));
+    expect(reply.reason).toBeNull();
+    expect(reply).not.toHaveProperty('reason_note');
+    ledger.flush();
+    expect(summaries[0]).not.toHaveProperty('reason');
+  });
+
   it('advertises exactly the listed reason codes in its input schema', () => {
     expect(REPORT_SKILL_OUTCOME_TOOL.inputSchema.properties.reason.enum).toEqual([
       ...SKILL_OUTCOME_REASON_CODES,
