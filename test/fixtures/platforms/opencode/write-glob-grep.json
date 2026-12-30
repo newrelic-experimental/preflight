@@ -1,0 +1,128 @@
+{
+  "meta": {
+    "platform": "opencode",
+    "surface": "cli",
+    "toolVersion": "1.19.6",
+    "capturedOn": "2026-12-29",
+    "scenario": "write-glob-grep",
+    "description": "Create a file, then a glob and a grep that run at the same time",
+    "hookLabelSource": "hook-command"
+  },
+  "hookEnvNames": ["OPENCODE", "OPENCODE_PID"],
+  "events": [
+    {
+      "hook": "tool.execute.before",
+      "payload": {
+        "input": {
+          "tool": "write",
+          "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+          "callID": "call_fixture-call-0001"
+        },
+        "output": {
+          "args": {
+            "filePath": "/work/project/todo.txt",
+            "content": "buy milk"
+          }
+        }
+      }
+    },
+    {
+      "hook": "tool.execute.after",
+      "payload": {
+        "input": {
+          "tool": "write",
+          "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+          "callID": "call_fixture-call-0001",
+          "args": {
+            "filePath": "/work/project/todo.txt",
+            "content": "buy milk"
+          }
+        },
+        "output": {
+          "title": "todo.txt",
+          "metadata": {
+            "diagnostics": {},
+            "filepath": "/work/project/todo.txt",
+            "exists": false,
+            "truncated": false
+          },
+          "output": "Wrote file successfully."
+        }
+      }
+    },
+    {
+      "hook": "tool.execute.before",
+      "payload": {
+        "input": {
+          "tool": "glob",
+          "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+          "callID": "call_fixture-call-0002"
+        },
+        "output": {
+          "args": {
+            "pattern": "*.txt"
+          }
+        }
+      }
+    },
+    {
+      "hook": "tool.execute.before",
+      "payload": {
+        "input": {
+          "tool": "grep",
+          "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+          "callID": "call_fixture-call-0003"
+        },
+        "output": {
+          "args": {
+            "pattern": "milk",
+            "include": "*.txt"
+          }
+        }
+      }
+    },
+    {
+      "hook": "tool.execute.after",
+      "payload": {
+        "input": {
+          "tool": "glob",
+          "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+          "callID": "call_fixture-call-0002",
+          "args": {
+            "pattern": "*.txt"
+          }
+        },
+        "output": {
+          "title": "",
+          "metadata": {
+            "count": 2,
+            "truncated": false
+          },
+          "output": "/work/project/notes.txt\n/work/project/todo.txt"
+        }
+      }
+    },
+    {
+      "hook": "tool.execute.after",
+      "payload": {
+        "input": {
+          "tool": "grep",
+          "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+          "callID": "call_fixture-call-0003",
+          "args": {
+            "pattern": "milk",
+            "include": "*.txt"
+          }
+        },
+        "output": {
+          "title": "milk",
+          "metadata": {
+            "matches": 1,
+            "truncated": false
+          },
+          "output": "Found 1 matches\n/work/project/todo.txt:\n  Line 1: buy milk"
+        }
+      }
+    }
+  ]
+}

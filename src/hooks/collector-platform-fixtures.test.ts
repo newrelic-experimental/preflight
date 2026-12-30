@@ -8,9 +8,18 @@ import {
   hookStdin,
   listPlatformFixtures,
   loadPlatformFixture,
+  pluginInput,
   type PlatformFixture,
 } from '../../test/fixtures/platforms/platform-fixture.js';
+import {
+  runPluginSnippet,
+  SNIPPET_PLATFORMS,
+} from '../../test/fixtures/platforms/plugin-snippet.js';
+import { SkillActivationTracker } from '../metrics/skill-activation-tracker.js';
+import { LocalStore } from '../storage/local-store.js';
+import type { HookEvent } from '../storage/types.js';
 import { processHook } from './collector-script.js';
+import { HookEventProcessor } from './event-processor.js';
 
 type BufferLine = Record<string, unknown>;
 
@@ -1213,6 +1222,149 @@ describe('collector replaying an Amazon Q fs_write create', () => {
     });
     expect(pre.toolInput).toMatchObject({ file_path: '/work/project/greeting.txt' });
     expect(pre.toolInput).not.toHaveProperty('contentLength');
+  });
+});
+
+/**
+ * opencode and Kilo CLI have no hook command, so a recording holds the objects
+ * the tool hands a plugin. This runs the documented plugin snippet over them and
+ * pipes what it sends to the collector, under the env it starts the collector with.
+ */
+async function replayPlugin(platform: string, scenario: string): Promise<BufferLine[]> {
+  const sent = await runPluginSnippet(loadPlatformFixture(platform, scenario));
+  for (const { payload, env } of sent) {
+    process.env.MCP_CLIENT = env.MCP_CLIENT;
+    processHook(JSON.stringify(payload));
+  }
+  return readBuffer();
+}
+
+describe.each(listPlatformFixtures().filter(([platform]) => SNIPPET_PLATFORMS.includes(platform)))(
+  'collector replaying %s/%s through the plugin snippet',
+  (platform, scenario) => {
+    it('stamps every line with the platform, under the session the tool named', async () => {
+      const fixture = loadPlatformFixture(platform, scenario);
+      const lines = await replayPlugin(platform, scenario);
+      expect(lines.length).toBeGreaterThan(0);
+      expect(new Set(lines.map((l) => l.platform))).toEqual(new Set([platform]));
+      expect(new Set(lines.map((l) => l.sessionId))).toEqual(
+        new Set(fixture.events.map((e) => pluginInput(e.payload)?.sessionID)),
+      );
+    });
+
+    it('records a pre for every call the tool started and a post for every one it finished', async () => {
+      const fixture = loadPlatformFixture(platform, scenario);
+      const lines = await replayPlugin(platform, scenario);
+      const callIds = (hook: string) =>
+        eventsFor(fixture, hook).map((e) => pluginInput(e.payload)?.callID);
+      expect(toolLines(lines, 'pre').map((l) => l.toolUseId)).toEqual(
+        callIds('tool.execute.before'),
+      );
+      expect(toolLines(lines, 'post').map((l) => l.toolUseId)).toEqual(
+        callIds('tool.execute.after'),
+      );
+    });
+
+    it("writes each call's pre before its post, even when the pre's collector is slower", async () => {
+      const lines = await replayPlugin(platform, scenario);
+      for (const post of toolLines(lines, 'post')) {
+        const preAt = lines.findIndex((l) => l.mode === 'pre' && l.toolUseId === post.toolUseId);
+        expect(preAt).toBeGreaterThanOrEqual(0);
+        expect(preAt).toBeLessThan(lines.indexOf(post));
+      }
+    });
+  },
+);
+
+describe.each(SNIPPET_PLATFORMS)('collector replaying %s file and shell tools', (platform) => {
+  it('records the file of a read and an edit, and the command of a shell call', async () => {
+    const pre = toolLines(await replayPlugin(platform, 'read-edit-shell'), 'pre');
+    expect(pre.map((l) => [l.tool, l.toolInput])).toEqual([
+      ['Read', { file_path: '/work/project/notes.txt' }],
+      // The snippet forwards only the file of an edit, so no sizes are recorded.
+      ['Edit', { file_path: '/work/project/notes.txt' }],
+      ['Bash', expect.objectContaining({ command: 'wc -l notes.txt' })],
+    ]);
+  });
+
+  it('records the file of a write, and the pattern of a glob and a grep', async () => {
+    const pre = toolLines(await replayPlugin(platform, 'write-glob-grep'), 'pre');
+    expect(pre.map((l) => [l.tool, l.toolInput])).toEqual([
+      ['Write', { file_path: '/work/project/todo.txt' }],
+      ['Glob', { pattern: '*.txt' }],
+      ['Grep', expect.objectContaining({ pattern: 'milk' })],
+    ]);
+  });
+
+  it('records the name of a skill the skill tool loaded', async () => {
+    const pre = toolLines(await replayPlugin(platform, 'skill-load'), 'pre');
+    expect(pre.map((l) => [l.tool, l.toolInput])).toEqual([['Skill', { skill: 'greet' }]]);
+  });
+
+  it('opens a skill run for the skill the skill tool loaded', async () => {
+    const lines = await replayPlugin(platform, 'skill-load');
+    const tracker = new SkillActivationTracker();
+    const opened: Array<string | undefined> = [];
+    new HookEventProcessor({
+      store: new LocalStore(tmpDir),
+      onRecord: (record) => opened.push(tracker.recordToolCall(record)?.name),
+    }).processEvents(lines as unknown as HookEvent[]);
+    expect(opened).toEqual(['greet']);
+  });
+
+  it('records a task call as an Agent, and the subagent calls under their own session', async () => {
+    const fixture = loadPlatformFixture(platform, 'subagent');
+    const { args } = eventsFor(fixture, 'tool.execute.before')[0]!.payload.output as {
+      args: { prompt: string };
+    };
+    const pre = toolLines(await replayPlugin(platform, 'subagent'), 'pre');
+    expect(pre.map((l) => [l.tool, l.sessionId])).toEqual([
+      ['Agent', 'ses_00000000-0000-4000-8000-000000000001'],
+      ['Glob', 'ses_00000000-0000-4000-8000-000000000002'],
+    ]);
+    expect(pre[0]!.toolInput).toMatchObject({
+      description: 'Find txt files',
+      subagent_type: 'general',
+      promptLength: args.prompt.length,
+    });
+  });
+});
+
+describe('collector replaying MCP calls through the plugin snippet', () => {
+  // opencode's model also wrote a todo list in its recording.
+  it.each([
+    ['opencode', ['Unknown', 'TaskCreate']],
+    ['kilocode', ['Unknown']],
+  ])(
+    'records a %s MCP call as Unknown, since the snippet maps only built-in tools',
+    async (platform, tools) => {
+      const pre = toolLines(await replayPlugin(platform, 'mcp-tool'), 'pre');
+      expect(pre.map((l) => l.tool)).toEqual(tools);
+    },
+  );
+});
+
+describe.each(SNIPPET_PLATFORMS)('collector replaying %s calls that fail', (platform) => {
+  it('records a shell call that exited 3 as a success, since the snippet sends no exit code', async () => {
+    const fixture = loadPlatformFixture(platform, 'failed-shell-missing-read');
+    const after = eventsFor(fixture, 'tool.execute.after')[0]!.payload.output as {
+      metadata: { exit: number };
+    };
+    expect(after.metadata.exit).toBe(3);
+    const posts = toolLines(await replayPlugin(platform, 'failed-shell-missing-read'), 'post');
+    expect(posts.map((l) => [l.tool, l.success, l.toolOutput])).toEqual([
+      ['Bash', true, undefined],
+    ]);
+  });
+
+  it('records only the pre of a read of a missing file, since the tool sends no after', async () => {
+    const lines = await replayPlugin(platform, 'failed-shell-missing-read');
+    expect(lines.filter((l) => l.tool === 'Read').map((l) => l.mode)).toEqual(['pre']);
+  });
+
+  it('records only the pre of an edit whose text is not found, since the tool sends no after', async () => {
+    const lines = await replayPlugin(platform, 'failed-edit-not-found');
+    expect(lines.filter((l) => l.tool === 'Edit').map((l) => l.mode)).toEqual(['pre']);
   });
 });
 

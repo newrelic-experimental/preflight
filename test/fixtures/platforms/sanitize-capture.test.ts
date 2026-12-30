@@ -577,6 +577,85 @@ describe('sanitizeCaptures the account name a tool printed', () => {
   });
 });
 
+describe('sanitizeCaptures an opencode plugin event', () => {
+  // A plugin gets `{input, output}` with no event name and its ids inside `input`.
+  const makeEvent = (hook: string, output: Record<string, unknown>): RawCapture => ({
+    argv: [hook],
+    envNames: ['OPENCODE', 'OPENCODE_PID', 'AGENT', 'PATH'],
+    stdin: JSON.stringify({
+      input: { tool: 'task', sessionID: 'ses_parentReal', callID: 'call_realcall' },
+      output,
+    }),
+  });
+
+  it('replaces the ids inside input, and the same ids anywhere in the output', () => {
+    const { events } = sanitizeCaptures(
+      [
+        makeEvent('tool.execute.before', { args: { prompt: 'x' } }),
+        makeEvent('tool.execute.after', {
+          metadata: { parentSessionId: 'ses_parentReal' },
+          output: '<task id="ses_parentReal">',
+        }),
+      ],
+      { platform: 'opencode', homeDir: HOME },
+    );
+    expect(events.map((e) => e.hook)).toEqual(['tool.execute.before', 'tool.execute.after']);
+    expect(events[1]!.payload).toEqual({
+      input: {
+        tool: 'task',
+        sessionID: 'ses_00000000-0000-4000-8000-000000000001',
+        callID: 'call_fixture-call-0001',
+      },
+      output: {
+        metadata: { parentSessionId: 'ses_00000000-0000-4000-8000-000000000001' },
+        output: '<task id="ses_00000000-0000-4000-8000-000000000001">',
+      },
+    });
+  });
+
+  it('replaces the session a task subagent ran in when none of its own calls names it', () => {
+    const { events } = sanitizeCaptures(
+      [
+        makeEvent('tool.execute.after', {
+          metadata: { parentSessionId: 'ses_parentReal', sessionId: 'ses_childReal' },
+          output: '<task id="ses_childReal" state="completed">',
+        }),
+      ],
+      { platform: 'opencode', homeDir: HOME },
+    );
+    expect(JSON.stringify(events)).not.toContain('ses_childReal');
+    expect(events[0]!.payload.output).toEqual({
+      metadata: {
+        parentSessionId: 'ses_00000000-0000-4000-8000-000000000001',
+        sessionId: 'ses_00000000-0000-4000-8000-000000000002',
+      },
+      output: '<task id="ses_00000000-0000-4000-8000-000000000002" state="completed">',
+    });
+  });
+
+  it('keeps the OPENCODE env names, and not a generic one such as AGENT', () => {
+    const { hookEnvNames } = sanitizeCaptures([makeEvent('tool.execute.before', {})], {
+      platform: 'opencode',
+      homeDir: HOME,
+    });
+    expect(hookEnvNames).toEqual(['OPENCODE', 'OPENCODE_PID']);
+  });
+
+  // Kilo CLI is a fork of opencode and sets OPENCODE alongside its own names.
+  it('keeps the KILO and KILOCODE env names of a Kilo plugin event', () => {
+    const { hookEnvNames } = sanitizeCaptures(
+      [
+        {
+          ...makeEvent('tool.execute.before', {}),
+          envNames: ['AGENT', 'KILO', 'KILOCODE_VERSION', 'KILO_PID', 'OPENCODE', 'PATH'],
+        },
+      ],
+      { platform: 'kilocode', homeDir: HOME },
+    );
+    expect(hookEnvNames).toEqual(['KILO', 'KILOCODE_VERSION', 'KILO_PID', 'OPENCODE']);
+  });
+});
+
 describe('sanitizeCaptures output a tool printed', () => {
   it('replaces times, file dates and the user id inside a tool response', () => {
     const capture = makeCapture({

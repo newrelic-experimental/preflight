@@ -1,0 +1,103 @@
+{
+  "meta": {
+    "platform": "kilocode",
+    "surface": "cli",
+    "toolVersion": "7.11.3",
+    "capturedOn": "2026-12-30",
+    "scenario": "subagent",
+    "description": "Start a general subagent with the task tool that globs for text files",
+    "hookLabelSource": "hook-command"
+  },
+  "hookEnvNames": [
+    "KILO",
+    "KILOCODE_FEATURE",
+    "KILOCODE_VERSION",
+    "KILO_PID",
+    "KILO_PROCESS_ROLE",
+    "KILO_RUN_ID",
+    "OPENCODE"
+  ],
+  "events": [
+    {
+      "hook": "tool.execute.before",
+      "payload": {
+        "input": {
+          "tool": "task",
+          "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+          "callID": "call_fixture-call-0001"
+        },
+        "output": {
+          "args": {
+            "description": "Find txt files",
+            "prompt": "Use the glob tool with the pattern *.txt to find all text files in the project, then report the results.",
+            "subagent_type": "general"
+          }
+        }
+      }
+    },
+    {
+      "hook": "tool.execute.before",
+      "payload": {
+        "input": {
+          "tool": "glob",
+          "sessionID": "ses_00000000-0000-4000-8000-000000000002",
+          "callID": "call_fixture-call-0002"
+        },
+        "output": {
+          "args": {
+            "pattern": "*.txt"
+          }
+        }
+      }
+    },
+    {
+      "hook": "tool.execute.after",
+      "payload": {
+        "input": {
+          "tool": "glob",
+          "sessionID": "ses_00000000-0000-4000-8000-000000000002",
+          "callID": "call_fixture-call-0002",
+          "args": {
+            "pattern": "*.txt"
+          }
+        },
+        "output": {
+          "title": "",
+          "metadata": {
+            "count": 1,
+            "truncated": false
+          },
+          "output": "/work/project/notes.txt"
+        }
+      }
+    },
+    {
+      "hook": "tool.execute.after",
+      "payload": {
+        "input": {
+          "tool": "task",
+          "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+          "callID": "call_fixture-call-0001",
+          "args": {
+            "description": "Find txt files",
+            "prompt": "Use the glob tool with the pattern *.txt to find all text files in the project, then report the results.",
+            "subagent_type": "general"
+          }
+        },
+        "output": {
+          "title": "Find txt files",
+          "metadata": {
+            "parentSessionId": "ses_00000000-0000-4000-8000-000000000001",
+            "sessionId": "ses_00000000-0000-4000-8000-000000000002",
+            "model": {
+              "modelID": "qwen3-coder:30b",
+              "providerID": "ollama"
+            },
+            "truncated": false
+          },
+          "output": "<task id=\"ses_00000000-0000-4000-8000-000000000002\" state=\"completed\">\n<task_result>\nFound 1 text file in the project:\n- notes.txt\n</task_result>\n</task>"
+        }
+      }
+    }
+  ]
+}

@@ -34,3 +34,14 @@ export type FixtureEvent = PlatformFixture['events'][number];
 export function parsePlatformFixture(raw: unknown): PlatformFixture {
   return PlatformFixtureSchema.parse(raw);
 }
+
+/**
+ * The `input` object of an opencode plugin event (`{tool, sessionID, callID}`,
+ * plus `args` after the call), which holds the ids other platforms send at the top.
+ */
+export function pluginInput(payload: Record<string, unknown>): Record<string, unknown> | undefined {
+  const { input } = payload;
+  return input !== null && typeof input === 'object' && !Array.isArray(input)
+    ? (input as Record<string, unknown>)
+    : undefined;
+}

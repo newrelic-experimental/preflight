@@ -2206,9 +2206,12 @@ function extractInputMeta(toolName, input) {
       break;
     // Copilot CLI and the GitHub Copilot app send the same input under a lowercase
     // `skill` (recorded in test/fixtures/platforms/copilot-app/skill-load.json).
+    // opencode's `skill` tool names the skill as `name`, which its plugin snippet
+    // forwards unchanged (recorded in test/fixtures/platforms/opencode/skill-load.json).
     case "Skill":
     case "skill":
       if (typeof obj.skill === "string") meta.skill = obj.skill.slice(0, 128);
+      else if (typeof obj.name === "string") meta.skill = obj.name.slice(0, 128);
       if (typeof obj.args === "string") meta.argsLength = obj.args.length;
       break;
     // Kiro CLI 3.10.2 (V3 engine) loads a skill, and an auto-included steering
