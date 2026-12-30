@@ -2,6 +2,8 @@ import { SpanStatusCode, context } from '@opentelemetry/api';
 import type { ToolCallRecord } from '../storage/types.js';
 import { getMcpTracer } from './mcp-tracer.js';
 import { createLogger } from '../core/index.js';
+import { redactSensitive } from '../config.js';
+import { redactTokens } from '../redaction-patterns.js';
 
 const logger = createLogger('tool-call-span');
 
@@ -11,11 +13,13 @@ export function emitToolCallSpan(
   taskId?: string,
 ): void {
   const tracer = getMcpTracer();
-  const spanName = `mcp.tool.${record.toolName}`;
+  const toolName = redactTokens(record.toolName);
+  const spanName = `mcp.tool.${toolName}`;
 
   const isBash = record.toolName === 'Bash';
   const bashCategory = typeof record.bashCategory === 'string' ? record.bashCategory : undefined;
-  const bashLeading = typeof record.bashLeading === 'string' ? record.bashLeading : undefined;
+  const bashLeading =
+    typeof record.bashLeading === 'string' ? redactTokens(record.bashLeading) : undefined;
   const bashDestructive =
     typeof record.bashDestructive === 'boolean' ? record.bashDestructive : undefined;
   const bashNetwork = typeof record.bashNetwork === 'boolean' ? record.bashNetwork : undefined;
@@ -25,7 +29,7 @@ export function emitToolCallSpan(
     {
       startTime: record.timestamp,
       attributes: {
-        'mcp.tool.name': record.toolName,
+        'mcp.tool.name': toolName,
         'mcp.tool.use_id': record.toolUseId,
         'ai.session.id': record.sessionId ?? '',
         'mcp.tool.success': record.success,
@@ -47,14 +51,16 @@ export function emitToolCallSpan(
 
   let ended = false;
 
+  const error = record.error === undefined ? undefined : redactSensitive(record.error);
+
   if (record.durationMs != null && Number.isFinite(record.durationMs)) {
     const endTime = record.timestamp + record.durationMs;
     if (!record.success) {
       span.setStatus({
         code: SpanStatusCode.ERROR,
-        message: record.error ?? record.errorType ?? 'tool call failed',
+        message: error ?? record.errorType ?? 'tool call failed',
       });
-      if (record.error) span.recordException(new Error(record.error));
+      if (error) span.recordException(new Error(error));
     } else {
       span.setStatus({ code: SpanStatusCode.OK });
     }
@@ -69,5 +75,5 @@ export function emitToolCallSpan(
     ended = true;
   }
 
-  logger.debug('Tool call span emitted', { tool: record.toolName, success: record.success });
+  logger.debug('Tool call span emitted', { tool: toolName, success: record.success });
 }

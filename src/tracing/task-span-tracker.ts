@@ -1,6 +1,7 @@
 import { type Span, SpanStatusCode, context, trace } from '@opentelemetry/api';
 import { getMcpTracer } from './mcp-tracer.js';
 import { createLogger } from '../core/index.js';
+import { redactTokens } from '../redaction-patterns.js';
 
 const logger = createLogger('task-span-tracker');
 
@@ -10,19 +11,20 @@ export class TaskSpanTracker {
 
   openTask(taskId: string, label: string, parentContext: ReturnType<typeof context.active>): void {
     if (this.activeTasks.has(taskId)) return;
+    const safeLabel = redactTokens(label);
     const span = getMcpTracer().startSpan(
-      `ai.task ${label}`,
+      `ai.task ${safeLabel}`,
       {
         attributes: {
           'ai.task.id': taskId,
-          'ai.task.label': label,
+          'ai.task.label': safeLabel,
         },
       },
       parentContext,
     );
     this.activeTasks.set(taskId, span);
     this.taskContexts.set(taskId, parentContext);
-    logger.debug('Task span opened', { taskId, label });
+    logger.debug('Task span opened', { taskId, label: safeLabel });
   }
 
   closeTask(taskId: string, toolCallCount: number): void {

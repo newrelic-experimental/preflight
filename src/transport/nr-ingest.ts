@@ -21,7 +21,8 @@ import {
 } from '../core/index.js';
 
 const logger = createLogger('nr-ingest');
-import { redactSensitive } from '../config.js';
+import { redactAttributes, redactSensitive } from '../config.js';
+import { redactTokens } from '../redaction-patterns.js';
 import { isSyntheticSessionId, isUnscopedAggregatorSessionId } from '../hooks/session-resolver.js';
 import { VERSION } from '../version.js';
 import type { SkillStamp, ToolCallRecord, SubagentTokenEvent } from '../storage/types.js';
@@ -208,29 +209,6 @@ const STANDARD_KEYS = new Set([
   'transcriptPath',
 ]);
 
-/**
- * Tool-specific string fields that may carry secrets (Bash commands, file paths,
- * grep patterns, sub-agent prompts, audit detail strings). Anything in this set
- * is run through redactSensitive() before leaving the process. New fields that
- * could contain user input must be added here — silent passthrough is the
- * default failure mode and it leaks secrets to NR.
- */
-const REDACT_FIELD_KEYS = new Set([
-  'command',
-  'filePath',
-  'file_path',
-  'pattern',
-  'agentDescription',
-  'agent_description',
-  'detail',
-  'cwd',
-  'commandDescription',
-  'taskSubject',
-  'grepPath',
-  'globPath',
-  'agentTeamName',
-]);
-
 /** The skill-run attributes shared by AiToolCall and AiTurnCost. */
 function skillRunAttributes(stamp: SkillStamp): NrEventData {
   return {
@@ -278,7 +256,7 @@ export function toolCallToNrEvent(
     eventType: 'AiToolCall',
     event_version: 1,
     timestamp: record.timestamp,
-    tool: record.toolName,
+    tool: redactTokens(record.toolName),
     tool_use_id: record.toolUseId,
     success: record.success,
     developer: attrs.developer,
@@ -289,7 +267,7 @@ export function toolCallToNrEvent(
 
   if (attrs.sessionTraceId != null) event.session_id = attrs.sessionTraceId;
   if (record.durationMs != null) event.duration_ms = record.durationMs;
-  if (record.errorType != null) event.error_type = record.errorType;
+  if (record.errorType != null) event.error_type = redactTokens(record.errorType);
   // Tool error messages occasionally include URLs from failed curl commands
   // and similar — possible to embed an Authorization header or token query
   // string in the message. Same redaction policy as the tool-specific fields.
@@ -297,20 +275,20 @@ export function toolCallToNrEvent(
   if (record.inputSizeBytes != null) event.input_size_bytes = record.inputSizeBytes;
   if (record.outputSizeBytes != null) event.output_size_bytes = record.outputSizeBytes;
   if (record.inputHash != null) event.input_hash = record.inputHash;
-  if (typeof record.agentId === 'string') event.agent_id = record.agentId;
-  if (typeof record.agentType === 'string') event.agent_type = record.agentType;
+  if (typeof record.agentId === 'string') event.agent_id = redactTokens(record.agentId);
+  if (typeof record.agentType === 'string') event.agent_type = redactTokens(record.agentType);
 
   // Platform attribution — defaults to 'claude-code' for backward compatibility
   event.platform = typeof record.platform === 'string' ? record.platform : 'claude-code';
 
-  // Include tool-specific fields from parsers. String fields known to potentially
-  // carry secrets (commands, file paths, grep patterns, sub-agent prompts) are
-  // redacted before egress — the auditRecordToNrEvent path already does this for
-  // its own egress channel; the AiToolCall path must do the same.
+  // Include tool-specific fields from parsers. Every string is redacted: the
+  // parsers copy free text from tool input and output (commands, paths, agent
+  // names, edit errors), and a field set that must name each secret-bearing key
+  // leaks whenever a parser gains one it forgot to name.
   for (const [key, value] of Object.entries(record)) {
     if (STANDARD_KEYS.has(key)) continue;
     if (typeof value === 'string') {
-      event[key] = REDACT_FIELD_KEYS.has(key) ? redactSensitive(value) : value;
+      event[key] = redactSensitive(value);
     } else if (typeof value === 'number' || typeof value === 'boolean') {
       event[key] = value;
     }
@@ -792,9 +770,9 @@ export function workflowRunToNrEvent(
     workflow_run_id: metrics.workflow_run_id,
     developer: attrs.developer,
     app_name: attrs.appName,
-    subagent_type: metrics.subagent_type ?? '',
-    agent_name: metrics.agent_name ?? '',
-    agent_model: metrics.agent_model ?? '',
+    subagent_type: redactTokens(metrics.subagent_type ?? ''),
+    agent_name: redactTokens(metrics.agent_name ?? ''),
+    agent_model: redactTokens(metrics.agent_model ?? ''),
     // Same redaction policy as the AiToolCall path — Agent descriptions are
     // user-supplied prompts that occasionally contain secrets.
     agent_description: redactSensitive(metrics.agent_description ?? ''),
@@ -1541,6 +1519,12 @@ export class NrIngestManager {
    * event-type-level only). Neither `HarvestScheduler.addEvent()` nor
    * `TierLocalWriter.addEvent()` mutates it.
    *
+   * Every string value is redacted once for token shapes, before the fan-out, so no serializer can
+   * send a key unredacted whichever tier or transport receives it. The free-text fields already got
+   * the full rules in their serializers; names and ids get token shapes only, which do not clip
+   * words such as `secret:scan`. A new free-text field needs its own redactSensitive() in its
+   * serializer, because this pass would leave a `password=…` or a `curl -u` pair in it.
+   *
    * The stamp is spread last so no caller-supplied field can override it.
    *
    * An event whose type matches no tier is dropped silently: a narrow tier
@@ -1548,7 +1532,10 @@ export class NrIngestManager {
    * flood stderr at tool-call volume.
    */
   private routeEvent(event: NrEventData): void {
-    const stamped: NrEventData = { ...event, ...INSTRUMENTATION_ATTRIBUTES };
+    const stamped: NrEventData = {
+      ...redactAttributes(event),
+      ...INSTRUMENTATION_ATTRIBUTES,
+    };
     const rawEventType = event.eventType;
     const eventType = typeof rawEventType === 'string' ? rawEventType : '';
     for (const tierName of this.router.resolveEventType(eventType)) {
@@ -2016,8 +2003,9 @@ export class NrIngestManager {
     value: number,
     attributes?: Record<string, string | number>,
   ): void {
+    const redacted = attributes === undefined ? undefined : redactAttributes(attributes);
     for (const scheduler of this.metricSchedulers) {
-      scheduler.recordMetric(name, value, attributes);
+      scheduler.recordMetric(name, value, redacted);
     }
   }
 

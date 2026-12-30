@@ -26,6 +26,7 @@ import type {
   SubagentTurnMetrics,
   ObservabilityHealthMetrics,
 } from './nr-ingest.js';
+import { parseToolSpecificFields } from '../hooks/tool-parsers.js';
 import type { ToolCallRecord, SubagentTokenEvent } from '../storage/types.js';
 import type { ProxyToolCallRecord, ProxyRequestRecord } from '../proxy/types.js';
 import type { AiCodingTask } from '../metrics/task-detector.js';
@@ -558,6 +559,91 @@ describe('toolCallToNrEvent()', () => {
       const event = toolCallToNrEvent(record, { developer: 'd', appName: 'a' });
 
       expect(event.skill_parent_run_id).toBe('run-1');
+    });
+
+    it('redacts a secret in every string field the tool parsers can produce', () => {
+      const withSecret = `before ${SECRET_TOKEN} after`;
+      const input = {
+        file_path: withSecret,
+        command: withSecret,
+        description: withSecret,
+        pattern: withSecret,
+        path: withSecret,
+        output_mode: withSecret,
+        prompt: withSecret,
+        name: withSecret,
+        team_name: withSecret,
+        isolation: withSecret,
+        model: withSecret,
+        subject: withSecret,
+        taskId: withSecret,
+        status: withSecret,
+        skill: withSecret,
+        args: withSecret,
+        content: withSecret,
+        old_string: withSecret,
+        new_string: withSecret,
+      };
+      const output = { editError: withSecret, spawnedAgentId: withSecret, exitCode: withSecret };
+      const toolNames = [
+        'Read',
+        'Write',
+        'Edit',
+        'Bash',
+        'Grep',
+        'Glob',
+        'Agent',
+        'AskUserQuestion',
+        'TaskCreate',
+        'TaskUpdate',
+        'Skill',
+      ];
+
+      const leaked: string[] = [];
+      for (const toolName of toolNames) {
+        const fields = parseToolSpecificFields(toolName, input, output);
+        const record = makeRecord({ toolName, ...fields } as unknown as Partial<ToolCallRecord>);
+        const event = toolCallToNrEvent(record, { developer: 'd', appName: 'a' });
+        for (const [key, value] of Object.entries(event)) {
+          if (typeof value === 'string' && value.includes(SECRET_TOKEN)) {
+            leaked.push(`${toolName}.${key}`);
+          }
+        }
+      }
+
+      expect(leaked).toEqual([]);
+    });
+
+    it('redacts a secret in the tool name, agent type, agent id and error type', () => {
+      const withSecret = `before ${SECRET_TOKEN} after`;
+      const record = makeRecord({
+        toolName: withSecret,
+        agentType: withSecret,
+        agentId: withSecret,
+        errorType: withSecret,
+      } as unknown as Partial<ToolCallRecord>);
+
+      const event = toolCallToNrEvent(record, { developer: 'd', appName: 'a' });
+
+      for (const key of ['tool', 'agent_type', 'agent_id', 'error_type']) {
+        expect(event[key] as string).not.toContain(SECRET_TOKEN);
+      }
+    });
+
+    it('leaves a tool name and an agent type unchanged, even when they contain sk-', () => {
+      const names = [
+        ['mcp__task-master-ai__get_next_task', 'task-orchestrator-release-notes'],
+        ['mcp__risk-engine__score_transaction_batch', 'general-purpose'],
+        ['mcp__plugin_nr_nr-mcp-server__execute_nrql_query', 'general-purpose'],
+      ] as const;
+
+      for (const [toolName, agentType] of names) {
+        const record = makeRecord({ toolName, agentType } as unknown as Partial<ToolCallRecord>);
+        const event = toolCallToNrEvent(record, { developer: 'd', appName: 'a' });
+
+        expect(event.tool).toBe(toolName);
+        expect(event.agent_type).toBe(agentType);
+      }
     });
 
     it('does not redact non-sensitive string fields', () => {
@@ -3193,6 +3279,26 @@ describe('workflowRunToNrEvent()', () => {
     expect(event.agent_description).not.toContain('sk-ant-api03-');
   });
 
+  it('redacts agent_name', () => {
+    const run = makeWorkflowRun({
+      agent_name: 'Use api key sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+    });
+    const event = workflowRunToNrEvent(run, { developer: 'd', appName: 'a' });
+
+    expect(event.agent_name).not.toContain('sk-ant-api03-');
+  });
+
+  it('redacts subagent_type and agent_model', () => {
+    const run = makeWorkflowRun({
+      subagent_type: 'Use api key sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+      agent_model: 'Use api key sk-ant-api03-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB',
+    });
+    const event = workflowRunToNrEvent(run, { developer: 'd', appName: 'a' });
+
+    expect(event.subagent_type).not.toContain('sk-ant-api03-');
+    expect(event.agent_model).not.toContain('sk-ant-api03-');
+  });
+
   it('omits exit_error when null', () => {
     const event = workflowRunToNrEvent(makeWorkflowRun({ exit_error: null }), {
       developer: 'd',
@@ -5012,5 +5118,147 @@ describe('AiSkillRunSummary', () => {
         error_count: 1,
       },
     ]);
+  });
+});
+
+describe('NrIngestManager redacts every string it sends', () => {
+  const SECRET = 'sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+  const withSecret = `before ${SECRET} after`;
+
+  function sentEventStrings(): string[] {
+    return mockSendEvents.mock.calls.flatMap((call) =>
+      ((call as unknown[])[0] as Array<Record<string, unknown>>).flatMap((event) =>
+        Object.values(event).filter((v): v is string => typeof v === 'string'),
+      ),
+    );
+  }
+
+  function sentMetricAttributeStrings(): string[] {
+    return mockSendMetrics.mock.calls.flatMap((call) =>
+      ((call as unknown[])[0] as Array<{ attributes?: Record<string, unknown> }>).flatMap((m) =>
+        Object.values(m.attributes ?? {}).filter((v): v is string => typeof v === 'string'),
+      ),
+    );
+  }
+
+  it('redacts a proxied tool call, its server and its error type on the events', async () => {
+    const manager = new NrIngestManager(makeIngestOptions());
+
+    manager.ingestToolCall(
+      makeProxyRecord({
+        toolName: withSecret,
+        serverName: withSecret,
+        errorType: withSecret,
+      } as Partial<ProxyToolCallRecord>),
+    );
+    manager.start();
+    await manager.stop();
+
+    expect(sentEventStrings().filter((v) => v.includes(SECRET))).toEqual([]);
+  });
+
+  it('redacts the agent type, model and stop reason of a subagent turn on the events', async () => {
+    const manager = new NrIngestManager(makeIngestOptions());
+
+    manager.ingestSubagentTurn({
+      workflow_run_id: 'wf-1',
+      agent_id: 'agent-1',
+      parent_session_id: 'sess-1',
+      message_id: 'msg-1',
+      turn_uuid: 'turn-1',
+      timestamp: 1_700_000_000_000,
+      model: withSecret,
+      input_tokens: 1,
+      output_tokens: 1,
+      cache_creation_tokens: 0,
+      cache_read_tokens: 0,
+      reasoning_tokens: 0,
+      usd: 0.01,
+      stop_reason: withSecret,
+      schema_fingerprint: 'fp',
+      agent_type: withSecret,
+    } as unknown as SubagentTurnMetrics);
+    manager.start();
+    await manager.stop();
+
+    expect(sentEventStrings().filter((v) => v.includes(SECRET))).toEqual([]);
+  });
+
+  it('redacts the tool name on the metrics', async () => {
+    const manager = new NrIngestManager(makeIngestOptions());
+
+    manager.ingestToolCall(makeRecord({ toolName: withSecret }));
+    manager.start();
+    await manager.stop();
+
+    expect(sentMetricAttributeStrings().filter((v) => v.includes(SECRET))).toEqual([]);
+  });
+
+  it('redacts the model on the cost gauges', async () => {
+    const sessionTracker = new SessionTracker('model-secret-session');
+    const costTracker = new CostTracker(sessionTracker);
+    costTracker.recordTokenUsage(makeUsage(), withSecret);
+    const manager = new NrIngestManager(makeIngestOptions({ sessionTracker, costTracker }));
+
+    manager.start();
+    await manager.stop();
+
+    expect(sentMetricAttributeStrings().filter((v) => v.includes(SECRET))).toEqual([]);
+  });
+
+  it.each([
+    'vercel_get_deployment_build_logs',
+    'heroku_list_ai_available_models',
+    'mcp__task-master-ai__get_next_task',
+  ])('keeps the tool name %s whole on the event and the metrics', async (toolName) => {
+    const manager = new NrIngestManager(makeIngestOptions());
+
+    manager.ingestToolCall(makeRecord({ toolName }));
+    manager.start();
+    await manager.stop();
+
+    expect(sentEventStrings()).toContain(toolName);
+    expect(sentMetricAttributeStrings()).toContain(toolName);
+  });
+
+  it.each(['secret:scan', '1password:secret-fetcher'])(
+    'keeps the agent type %s whole',
+    async (agentType) => {
+      const manager = new NrIngestManager(makeIngestOptions());
+
+      manager.ingestToolCall(makeRecord({ agentType } as Partial<ToolCallRecord>));
+      manager.start();
+      await manager.stop();
+
+      expect(sentEventStrings()).toContain(agentType);
+    },
+  );
+
+  it('keeps a project id and a repo url whole', async () => {
+    const manager = new NrIngestManager(
+      makeIngestOptions({
+        projectId: 'acme/highs_and_lows_dashboard_service',
+        repoUrl: 'https://github.com/acme/highs_and_lows_dashboard_service.git',
+      }),
+    );
+
+    manager.ingestToolCall(makeRecord());
+    manager.start();
+    await manager.stop();
+
+    expect(sentEventStrings()).toContain('acme/highs_and_lows_dashboard_service');
+    expect(sentEventStrings()).toContain(
+      'https://github.com/acme/highs_and_lows_dashboard_service.git',
+    );
+  });
+
+  it('keeps a name that contains sk- inside a word whole on the metrics', async () => {
+    const manager = new NrIngestManager(makeIngestOptions());
+
+    manager.ingestToolCall(makeRecord({ toolName: 'mcp__risk-engine__score_transaction_batch' }));
+    manager.start();
+    await manager.stop();
+
+    expect(sentMetricAttributeStrings()).toContain('mcp__risk-engine__score_transaction_batch');
   });
 });
