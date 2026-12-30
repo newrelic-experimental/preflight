@@ -1501,15 +1501,25 @@ function processHook(raw: string, cliEvent?: string): void {
     }
   } else if (eventName === 'permissionrequest' || eventName === 'permissiondenied') {
     // A user rejection produces no hook event of its own — the processor
-    // infers it from a permission-requested pre that never completes, and can
-    // only pair these by tool_use_id. Without one the event is unusable.
-    if (typeof data.tool_use_id !== 'string' || data.tool_use_id === '') {
-      process.stderr.write(`[preflight-collector] Dropping ${eventName} without tool_use_id\n`);
+    // infers it from a permission-requested pre that never completes. A
+    // request with no tool_use_id (Claude Code's) is written with its input
+    // hash instead (see PermissionRequestHookEvent). A denial still needs the id.
+    const hasId = typeof data.tool_use_id === 'string' && data.tool_use_id !== '';
+    const canHash = eventName === 'permissionrequest' && data.tool_input !== undefined;
+    if (!hasId && !canHash) {
+      const missing =
+        eventName === 'permissionrequest' ? 'tool_use_id or tool_input' : 'tool_use_id';
+      process.stderr.write(`[preflight-collector] Dropping ${eventName} without ${missing}\n`);
       return;
     }
     event =
       eventName === 'permissionrequest'
-        ? { mode: 'permission_request' as const, tool: toolName, timestamp }
+        ? {
+            mode: 'permission_request' as const,
+            tool: toolName,
+            timestamp,
+            ...(!hasId && { inputHash: hashInput(data.tool_input) }),
+          }
         : {
             mode: 'permission_denied' as const,
             tool: toolName,

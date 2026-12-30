@@ -98,6 +98,15 @@ describe('collector and event processor replaying a recording in the order it wa
     expect(skill.map((r) => r.skillName)).toEqual(['greet']);
   });
 
+  it('records the Edit Claude Code asked approval for and never ran as rejected', () => {
+    const fixture = loadPlatformFixture('claude-code', 'denied-edit');
+    const records = countCalls(fixture.events, 'claude-code');
+    expect(records.map((r) => [r.toolName, r.success, r.errorType])).toEqual([
+      ['Read', true, undefined],
+      ['Edit', false, 'rejected'],
+    ]);
+  });
+
   it('counts a call a deny rule refused once, as unpaired, since no post comes', () => {
     const fixture = loadPlatformFixture('copilot-cli', 'denied');
     const records = countCalls(fixture.events, 'copilot');

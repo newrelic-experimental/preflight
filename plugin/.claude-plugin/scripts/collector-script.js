@@ -2549,12 +2549,20 @@ function processHook(raw, cliEvent) {
       event.nativeDurationMs = data.duration_ms;
     }
   } else if (eventName === "permissionrequest" || eventName === "permissiondenied") {
-    if (typeof data.tool_use_id !== "string" || data.tool_use_id === "") {
-      process.stderr.write(`[preflight-collector] Dropping ${eventName} without tool_use_id
+    const hasId = typeof data.tool_use_id === "string" && data.tool_use_id !== "";
+    const canHash = eventName === "permissionrequest" && data.tool_input !== void 0;
+    if (!hasId && !canHash) {
+      const missing = eventName === "permissionrequest" ? "tool_use_id or tool_input" : "tool_use_id";
+      process.stderr.write(`[preflight-collector] Dropping ${eventName} without ${missing}
 `);
       return;
     }
-    event = eventName === "permissionrequest" ? { mode: "permission_request", tool: toolName, timestamp } : {
+    event = eventName === "permissionrequest" ? {
+      mode: "permission_request",
+      tool: toolName,
+      timestamp,
+      ...!hasId && { inputHash: hashInput(data.tool_input) }
+    } : {
       mode: "permission_denied",
       tool: toolName,
       timestamp,
