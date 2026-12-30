@@ -12,6 +12,8 @@ import {
   createSkillNotesRecorder,
   handleReportSkillOutcome,
   MAX_SKILL_OUTCOME_NOTES_CHARS,
+  REPORT_SKILL_OUTCOME_TOOL,
+  SKILL_OUTCOME_REASON_CODES,
   type SkillOutcomeReporter,
 } from './skill-outcome-tool.js';
 import type { NrIngestManager } from '../transport/nr-ingest.js';
@@ -48,18 +50,23 @@ function makeHarness(options: { openRun?: string | null; keepNotes?: boolean } =
 describe('nr_observe_report_skill_outcome', () => {
   it('sets the outcome of the open run and reports it as reported in the summary', () => {
     const { ledger, summaries, call, body } = makeHarness();
-    const result = call({ skill: 'review', outcome: 'succeeded', reason: 'all_green' });
+    const result = call({ skill: 'review', outcome: 'partial', reason: 'tests_failed' });
     expect(result.isError).toBeUndefined();
     expect(body(result)).toEqual({
       recorded: true,
       skill_run_id: 'run-1',
-      outcome: 'succeeded',
-      reason: 'all_green',
+      outcome: 'partial',
+      reason: 'tests_failed',
       notes_recorded: false,
     });
     ledger.flush();
     expect(summaries).toMatchObject([
-      { outcome: 'succeeded', outcomeSource: 'reported', inferredOutcome: 'unknown' },
+      {
+        outcome: 'partial',
+        outcomeSource: 'reported',
+        inferredOutcome: 'unknown',
+        reason: 'tests_failed',
+      },
     ]);
   });
 
@@ -104,20 +111,7 @@ describe('nr_observe_report_skill_outcome', () => {
     ['an outcome outside the three', { skill: 'review', outcome: 'unknown' }],
     ['no outcome', { skill: 'review' }],
     ['no skill', { outcome: 'failed' }],
-    [
-      'a reason that is free text',
-      { skill: 'review', outcome: 'failed', reason: 'The tests did not pass' },
-    ],
-    ['an over-long reason', { skill: 'review', outcome: 'failed', reason: `a${'b'.repeat(64)}` }],
-    [
-      'a reason that is a secret',
-      { skill: 'review', outcome: 'failed', reason: 'ghp_abcdefghijklmnopqrstuvwxyz0123456789' },
-    ],
-    [
-      'a 32-character hex reason',
-      { skill: 'review', outcome: 'failed', reason: 'a'.repeat(32).replace(/a/g, 'f0') },
-    ],
-    ['a reason with digits', { skill: 'review', outcome: 'failed', reason: 'step_2_failed' }],
+    ['a reason that is not a string', { skill: 'review', outcome: 'failed', reason: 42 }],
     ['an empty run id', { skill: 'review', outcome: 'failed', skill_run_id: '' }],
   ])('rejects %s without recording anything', (_label, args) => {
     const { ledger, summaries, call, body } = makeHarness();
@@ -146,12 +140,59 @@ describe('nr_observe_report_skill_outcome', () => {
     },
   );
 
-  it('accepts reason codes such as tests_failed, missing_input and all_green', () => {
-    for (const reason of ['tests_failed', 'missing_input', 'all_green']) {
-      expect(
-        makeHarness().call({ skill: 'review', outcome: 'partial', reason }).isError,
-      ).toBeUndefined();
-    }
+  it.each(SKILL_OUTCOME_REASON_CODES)('records the listed reason code %s as sent', (reason) => {
+    const { ledger, summaries, call, body } = makeHarness();
+    const reply = body(call({ skill: 'review', outcome: 'failed', reason }));
+    expect(reply.reason).toBe(reason);
+    expect(reply).not.toHaveProperty('reason_note');
+    ledger.flush();
+    expect(summaries[0]).toMatchObject({ outcomeSource: 'reported', reason });
+  });
+
+  it.each([
+    ['a code that is not listed', 'all_green'],
+    ['free text', 'The tests did not pass'],
+    ['an over-long value', `a${'b'.repeat(5_000)}`],
+    ['a value with digits', 'step_2_failed'],
+    ['a 32-character hex value', 'f0'.repeat(16)],
+    ['a value in the wrong case', 'Tests_Failed'],
+    ['an empty string', ''],
+  ])('records %s as other and says so in the reply', (_label, reason) => {
+    const { ledger, summaries, call, body } = makeHarness();
+    const result = call({ skill: 'review', outcome: 'failed', reason });
+    expect(result.isError).toBeUndefined();
+    const reply = body(result);
+    expect(reply).toMatchObject({ recorded: true, reason: 'other' });
+    expect(reply.reason_note).toContain('recorded as other');
+    expect(reply.reason_note).toContain(SKILL_OUTCOME_REASON_CODES.join(', '));
+    expect(String(reply.reason_note).length).toBeLessThan(400);
+    ledger.flush();
+    expect(summaries[0]).toMatchObject({ outcome: 'failed', reason: 'other' });
+  });
+
+  it.each([
+    ['a Slack-token-shaped value the redactor misses', 'xoxb_abcdefghij'],
+    ['a GitHub token', 'ghp_abcdefghijklmnopqrstuvwxyz0123456789'],
+  ])('never records %s as the reason', (_label, reason) => {
+    const { ledger, summaries, call } = makeHarness();
+    call({ skill: 'review', outcome: 'failed', reason });
+    ledger.flush();
+    expect(summaries[0]!.reason).toBe('other');
+    expect(JSON.stringify(summaries[0])).not.toContain(reason);
+  });
+
+  it('does not echo a recognizable secret back in the reply', () => {
+    const { call, body } = makeHarness();
+    const key = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789';
+    const reply = body(call({ skill: 'review', outcome: 'failed', reason: key }));
+    expect(reply.reason_note).toBeDefined();
+    expect(JSON.stringify(reply)).not.toContain(key);
+  });
+
+  it('advertises exactly the listed reason codes in its input schema', () => {
+    expect(REPORT_SKILL_OUTCOME_TOOL.inputSchema.properties.reason.enum).toEqual([
+      ...SKILL_OUTCOME_REASON_CODES,
+    ]);
   });
 
   it('redacts notes before cutting them, so a key across the cut is not left half-visible', () => {
