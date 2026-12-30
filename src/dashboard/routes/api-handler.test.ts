@@ -38,6 +38,7 @@ import { SessionStore, buildSessionSummary } from '../../storage/session-store.j
 
 import type { ToolCallRecord } from '../../storage/types.js';
 import type { SessionTracker } from '../../metrics/session-tracker.js';
+import { SessionTracker as SessionTrackerImpl } from '../../metrics/session-tracker.js';
 import type { FullSessionSummary } from '../../storage/session-store.js';
 import type { GitWorkspaceReport } from '../../metrics/git-workspace-report.js';
 import {
@@ -3431,6 +3432,44 @@ describe('api-handler live session routes holding a key', () => {
       sessionName: '[REDACTED]',
       toolCallCountByTool: { 'mcp__vault__[REDACTED]': 1, 'secret:scan': 2 },
       toolCallTimeline: [{ toolName: 'mcp__vault__[REDACTED]' }],
+    });
+  });
+
+  it('GET /api/session/current adds up the per-tool numbers of two names that redact alike', async () => {
+    const tracker = new SessionTrackerImpl('sess-collide');
+    const otherKey = 'sk-ant-api03-' + 'B'.repeat(40);
+    const calls: Array<[string, boolean]> = [
+      [`mcp__vault__${key}`, true],
+      [`mcp__vault__${key}`, true],
+      [`mcp__vault__${key}`, false],
+      [`mcp__vault__${otherKey}`, true],
+      [`mcp__vault__${otherKey}`, true],
+      ['Read', true],
+    ];
+    calls.forEach(([toolName, success], i) =>
+      tracker.recordToolCall({
+        id: `c${i}`,
+        sessionId: 'sess-collide',
+        toolName,
+        toolUseId: `tu${i}`,
+        timestamp: 1000 + i,
+        durationMs: 10,
+        success,
+      }),
+    );
+    const handler = createApiHandler({ sessionTracker: tracker });
+    const { res, body } = fakeRes();
+    await handler({ method: 'GET', url: '/api/session/current' } as IncomingMessage, res);
+    const parsed = JSON.parse(body()) as {
+      toolCallCountByTool: Record<string, number>;
+      toolSuccessRateByTool: Record<string, number>;
+      toolDurationMsByTool: Record<string, { count: number; sum: number }>;
+    };
+    expect(parsed.toolCallCountByTool).toEqual({ 'mcp__vault__[REDACTED]': 5, Read: 1 });
+    expect(parsed.toolSuccessRateByTool['mcp__vault__[REDACTED]']).toBeCloseTo(0.8);
+    expect(parsed.toolDurationMsByTool['mcp__vault__[REDACTED]']).toMatchObject({
+      count: 5,
+      sum: 50,
     });
   });
 
