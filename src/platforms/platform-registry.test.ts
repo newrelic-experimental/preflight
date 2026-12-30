@@ -791,7 +791,7 @@ describe('capabilities', () => {
       codex: ['codex'],
       opencode: ['opencode'],
       kilocode: ['kilocode'],
-      pi: [],
+      pi: ['pi'],
       antigravity: [],
       'generic-mcp': [],
     });

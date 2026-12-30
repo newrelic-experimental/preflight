@@ -1,0 +1,62 @@
+{
+  "meta": {
+    "platform": "pi",
+    "surface": "cli",
+    "toolVersion": "1.12.0",
+    "capturedOn": "2026-12-30",
+    "scenario": "failed-edit-not-found",
+    "description": "An edit whose text is not in the file",
+    "hookLabelSource": "hook-command"
+  },
+  "hookEnvNames": ["PI_CODING_AGENT", "PI_CODING_AGENT_DIR", "PI_MANAGED_INSTALL_ROOT"],
+  "events": [
+    {
+      "hook": "tool_call",
+      "payload": {
+        "event": {
+          "type": "tool_call",
+          "toolName": "edit",
+          "toolCallId": "call_fixture-call-0001",
+          "input": {
+            "path": "notes.txt",
+            "edits": [
+              {
+                "newText": "ZETA",
+                "oldText": "zeta"
+              }
+            ]
+          }
+        },
+        "sessionId": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    {
+      "hook": "tool_result",
+      "payload": {
+        "event": {
+          "type": "tool_result",
+          "toolName": "edit",
+          "toolCallId": "call_fixture-call-0001",
+          "input": {
+            "path": "notes.txt",
+            "edits": [
+              {
+                "newText": "ZETA",
+                "oldText": "zeta"
+              }
+            ]
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Could not find the exact text in notes.txt. The old text must match exactly including all whitespace and newlines."
+            }
+          ],
+          "details": {},
+          "isError": true
+        },
+        "sessionId": "00000000-0000-4000-8000-000000000001"
+      }
+    }
+  ]
+}

@@ -656,6 +656,50 @@ describe('sanitizeCaptures an opencode plugin event', () => {
   });
 });
 
+describe('sanitizeCaptures a Pi extension event', () => {
+  // The event names no hook and holds no session id, so the recorder adds the one ctx reports.
+  const capture: RawCapture = {
+    argv: ['tool_result'],
+    envNames: ['AI_AGENT', 'PATH', 'PI_CODING_AGENT', 'PI_CODING_AGENT_DIR'],
+    stdin: JSON.stringify({
+      event: {
+        type: 'tool_result',
+        toolName: 'read',
+        toolCallId: 'call_realcall',
+        input: { path: 'notes.txt' },
+        isError: false,
+      },
+      sessionId: '01a2c65c-0f56-7273-bc10-218ace07236f',
+    }),
+  };
+
+  it('replaces the session id and the tool call id inside the event', () => {
+    const { events, hookLabelSource } = sanitizeCaptures([capture], {
+      platform: 'pi',
+      homeDir: HOME,
+    });
+    expect(hookLabelSource).toBe('hook-command');
+    expect(events[0]).toEqual({
+      hook: 'tool_result',
+      payload: {
+        event: {
+          type: 'tool_result',
+          toolName: 'read',
+          toolCallId: 'call_fixture-call-0001',
+          input: { path: 'notes.txt' },
+          isError: false,
+        },
+        sessionId: '00000000-0000-4000-8000-000000000001',
+      },
+    });
+  });
+
+  it('keeps the PI_ env names, and not a generic one such as AI_AGENT', () => {
+    const { hookEnvNames } = sanitizeCaptures([capture], { platform: 'pi', homeDir: HOME });
+    expect(hookEnvNames).toEqual(['PI_CODING_AGENT', 'PI_CODING_AGENT_DIR']);
+  });
+});
+
 describe('sanitizeCaptures output a tool printed', () => {
   it('replaces times, file dates and the user id inside a tool response', () => {
     const capture = makeCapture({
