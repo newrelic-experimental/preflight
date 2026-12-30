@@ -6,6 +6,7 @@ import { findLeaks } from './leak-checks.js';
 import {
   eventsFor,
   hookStdin,
+  idCarriers,
   listPlatformFixtures,
   loadPlatformFixture,
   parsePlatformFixture,
@@ -90,7 +91,7 @@ describe.each(listPlatformFixtures())('corpus fixture %s/%s', (platform, scenari
   it('holds only the placeholder ids and timestamps the capture script writes', () => {
     fixture.events.forEach((event, index) => {
       const { payload } = event;
-      for (const obj of [payload, pluginInput(payload) ?? {}]) {
+      for (const obj of idCarriers(payload)) {
         for (const key of SESSION_ID_KEYS) {
           if (key in obj) expect(String(obj[key])).toMatch(SESSION_PLACEHOLDER_PATTERN);
         }

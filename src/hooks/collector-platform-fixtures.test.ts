@@ -8,11 +8,12 @@ import {
   hookStdin,
   listPlatformFixtures,
   loadPlatformFixture,
-  pluginInput,
   type PlatformFixture,
 } from '../../test/fixtures/platforms/platform-fixture.js';
 import {
   runPluginSnippet,
+  snippetCall,
+  snippetHooks,
   SNIPPET_PLATFORMS,
 } from '../../test/fixtures/platforms/plugin-snippet.js';
 import { SkillActivationTracker } from '../metrics/skill-activation-tracker.js';
@@ -1226,14 +1227,16 @@ describe('collector replaying an Amazon Q fs_write create', () => {
 });
 
 /**
- * opencode and Kilo CLI have no hook command, so a recording holds the objects
- * the tool hands a plugin. This runs the documented plugin snippet over them and
- * pipes what it sends to the collector, under the env it starts the collector with.
+ * opencode, Kilo CLI and Pi have no hook command, so a recording holds the
+ * arguments the tool hands a plugin. This runs the documented plugin snippet
+ * over them and pipes what it sends to the collector, under the env it starts
+ * the collector with.
  */
 async function replayPlugin(platform: string, scenario: string): Promise<BufferLine[]> {
   const sent = await runPluginSnippet(loadPlatformFixture(platform, scenario));
   for (const { payload, env } of sent) {
-    process.env.MCP_CLIENT = env.MCP_CLIENT;
+    if (env.MCP_CLIENT === undefined) delete process.env.MCP_CLIENT;
+    else process.env.MCP_CLIENT = env.MCP_CLIENT;
     processHook(JSON.stringify(payload));
   }
   return readBuffer();
@@ -1248,7 +1251,7 @@ describe.each(listPlatformFixtures().filter(([platform]) => SNIPPET_PLATFORMS.in
       expect(lines.length).toBeGreaterThan(0);
       expect(new Set(lines.map((l) => l.platform))).toEqual(new Set([platform]));
       expect(new Set(lines.map((l) => l.sessionId))).toEqual(
-        new Set(fixture.events.map((e) => pluginInput(e.payload)?.sessionID)),
+        new Set(fixture.events.map((e) => snippetCall(platform, e.payload).sessionId)),
       );
     });
 
@@ -1256,13 +1259,10 @@ describe.each(listPlatformFixtures().filter(([platform]) => SNIPPET_PLATFORMS.in
       const fixture = loadPlatformFixture(platform, scenario);
       const lines = await replayPlugin(platform, scenario);
       const callIds = (hook: string) =>
-        eventsFor(fixture, hook).map((e) => pluginInput(e.payload)?.callID);
-      expect(toolLines(lines, 'pre').map((l) => l.toolUseId)).toEqual(
-        callIds('tool.execute.before'),
-      );
-      expect(toolLines(lines, 'post').map((l) => l.toolUseId)).toEqual(
-        callIds('tool.execute.after'),
-      );
+        eventsFor(fixture, hook).map((e) => snippetCall(platform, e.payload).callId);
+      const hooks = snippetHooks(platform);
+      expect(toolLines(lines, 'pre').map((l) => l.toolUseId)).toEqual(callIds(hooks.pre));
+      expect(toolLines(lines, 'post').map((l) => l.toolUseId)).toEqual(callIds(hooks.post));
     });
 
     it("writes each call's pre before its post, even when the pre's collector is slower", async () => {
@@ -1276,7 +1276,10 @@ describe.each(listPlatformFixtures().filter(([platform]) => SNIPPET_PLATFORMS.in
   },
 );
 
-describe.each(SNIPPET_PLATFORMS)('collector replaying %s file and shell tools', (platform) => {
+// opencode and Kilo CLI share their scenarios and their plugin shapes. Pi's are below.
+const OPENCODE_PLATFORMS = ['opencode', 'kilocode'];
+
+describe.each(OPENCODE_PLATFORMS)('collector replaying %s file and shell tools', (platform) => {
   it('records the file of a read and an edit, and the command of a shell call', async () => {
     const pre = toolLines(await replayPlugin(platform, 'read-edit-shell'), 'pre');
     expect(pre.map((l) => [l.tool, l.toolInput])).toEqual([
@@ -1344,7 +1347,7 @@ describe('collector replaying MCP calls through the plugin snippet', () => {
   );
 });
 
-describe.each(SNIPPET_PLATFORMS)('collector replaying %s calls that fail', (platform) => {
+describe.each(OPENCODE_PLATFORMS)('collector replaying %s calls that fail', (platform) => {
   it('records a shell call that exited 3 as a success, since the snippet sends no exit code', async () => {
     const fixture = loadPlatformFixture(platform, 'failed-shell-missing-read');
     const after = eventsFor(fixture, 'tool.execute.after')[0]!.payload.output as {
@@ -1365,6 +1368,56 @@ describe.each(SNIPPET_PLATFORMS)('collector replaying %s calls that fail', (plat
   it('records only the pre of an edit whose text is not found, since the tool sends no after', async () => {
     const lines = await replayPlugin(platform, 'failed-edit-not-found');
     expect(lines.filter((l) => l.tool === 'Edit').map((l) => l.mode)).toEqual(['pre']);
+  });
+});
+
+describe('collector replaying Pi calls through the extension snippet', () => {
+  it('records the file of a read and an edit, and the command of a shell call, from the path Pi sends', async () => {
+    const pre = toolLines(await replayPlugin('pi', 'read-edit-shell'), 'pre');
+    expect(pre.map((l) => [l.tool, l.toolInput])).toEqual([
+      ['Read', { file_path: 'notes.txt' }],
+      // Pi sends an edit's text as an `edits` array, which the collector reads no sizes from.
+      ['Edit', { file_path: 'notes.txt' }],
+      ['Bash', expect.objectContaining({ command: 'wc -l notes.txt' })],
+    ]);
+  });
+
+  it('records the file and size of a write, the pattern of a find and a grep, and ls as Unknown', async () => {
+    const pre = toolLines(await replayPlugin('pi', 'write-grep-find-ls'), 'pre');
+    expect(pre.map((l) => [l.tool, l.toolInput])).toEqual([
+      ['Write', { file_path: 'todo.txt', contentLength: 8, lineCount: 1 }],
+      ['Glob', { pattern: '*.txt' }],
+      ['Grep', expect.objectContaining({ pattern: 'milk' })],
+      ['Unknown', undefined],
+    ]);
+  });
+
+  it('records a shell call that exited 3 and a read of a missing file as failures', async () => {
+    const posts = toolLines(await replayPlugin('pi', 'failed-shell-missing-read'), 'post');
+    expect(posts.map((l) => [l.tool, l.success])).toEqual([
+      ['Read', false],
+      ['Read', false],
+      ['Bash', false],
+      ['Bash', false],
+    ]);
+  });
+
+  it('records an edit whose text is not found as a failure', async () => {
+    const lines = await replayPlugin('pi', 'failed-edit-not-found');
+    expect(lines.map((l) => [l.tool, l.mode, l.success])).toEqual([
+      ['Edit', 'pre', undefined],
+      ['Edit', 'post', false],
+    ]);
+  });
+
+  it('records an MCP call under the mcp__<server>__<tool> name Pi sends', async () => {
+    const lines = await replayPlugin('pi', 'mcp-tool');
+    expect(lines.map((l) => [l.mode, l.tool])).toEqual([
+      ['pre', 'mcp__echo__echo'],
+      ['pre', 'mcp__echo__echo'],
+      ['post', 'mcp__echo__echo'],
+      ['post', 'mcp__echo__echo'],
+    ]);
   });
 });
 

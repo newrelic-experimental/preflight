@@ -11,7 +11,9 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import {
+  extensionEvent,
   FIXTURE_NAME_PATTERN,
+  idCarriers,
   parsePlatformFixture,
   pluginInput,
   type FixtureEvent,
@@ -19,7 +21,7 @@ import {
 } from './platform-fixture-schema.js';
 
 export type { FixtureEvent, PlatformFixture };
-export { parsePlatformFixture, pluginInput };
+export { extensionEvent, idCarriers, parsePlatformFixture, pluginInput };
 
 export const FIXTURE_ROOT = __dirname;
 

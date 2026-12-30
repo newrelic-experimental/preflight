@@ -1,0 +1,152 @@
+{
+  "meta": {
+    "platform": "pi",
+    "surface": "cli",
+    "toolVersion": "1.12.0",
+    "capturedOn": "2026-12-30",
+    "scenario": "write-grep-find-ls",
+    "description": "Write a file, then find, grep and ls, which --tools enabled",
+    "hookLabelSource": "hook-command"
+  },
+  "hookEnvNames": ["PI_CODING_AGENT", "PI_CODING_AGENT_DIR", "PI_MANAGED_INSTALL_ROOT"],
+  "events": [
+    {
+      "hook": "tool_call",
+      "payload": {
+        "event": {
+          "type": "tool_call",
+          "toolName": "write",
+          "toolCallId": "call_fixture-call-0001",
+          "input": {
+            "path": "todo.txt",
+            "content": "buy milk"
+          }
+        },
+        "sessionId": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    {
+      "hook": "tool_result",
+      "payload": {
+        "event": {
+          "type": "tool_result",
+          "toolName": "write",
+          "toolCallId": "call_fixture-call-0001",
+          "input": {
+            "path": "todo.txt",
+            "content": "buy milk"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully wrote to todo.txt"
+            }
+          ],
+          "isError": false
+        },
+        "sessionId": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    {
+      "hook": "tool_call",
+      "payload": {
+        "event": {
+          "type": "tool_call",
+          "toolName": "find",
+          "toolCallId": "call_fixture-call-0002",
+          "input": {
+            "pattern": "*.txt"
+          }
+        },
+        "sessionId": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    {
+      "hook": "tool_result",
+      "payload": {
+        "event": {
+          "type": "tool_result",
+          "toolName": "find",
+          "toolCallId": "call_fixture-call-0002",
+          "input": {
+            "pattern": "*.txt"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "notes.txt\ntodo.txt"
+            }
+          ],
+          "isError": false
+        },
+        "sessionId": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    {
+      "hook": "tool_call",
+      "payload": {
+        "event": {
+          "type": "tool_call",
+          "toolName": "grep",
+          "toolCallId": "call_fixture-call-0003",
+          "input": {
+            "pattern": "milk"
+          }
+        },
+        "sessionId": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    {
+      "hook": "tool_result",
+      "payload": {
+        "event": {
+          "type": "tool_result",
+          "toolName": "grep",
+          "toolCallId": "call_fixture-call-0003",
+          "input": {
+            "pattern": "milk"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "todo.txt:1: buy milk"
+            }
+          ],
+          "isError": false
+        },
+        "sessionId": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    {
+      "hook": "tool_call",
+      "payload": {
+        "event": {
+          "type": "tool_call",
+          "toolName": "ls",
+          "toolCallId": "call_fixture-call-0004",
+          "input": {}
+        },
+        "sessionId": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    {
+      "hook": "tool_result",
+      "payload": {
+        "event": {
+          "type": "tool_result",
+          "toolName": "ls",
+          "toolCallId": "call_fixture-call-0004",
+          "input": {},
+          "content": [
+            {
+              "type": "text",
+              "text": ".pi/\nnotes.txt\ntodo.txt"
+            }
+          ],
+          "isError": false
+        },
+        "sessionId": "00000000-0000-4000-8000-000000000001"
+      }
+    }
+  ]
+}

@@ -1,0 +1,108 @@
+{
+  "meta": {
+    "platform": "pi",
+    "surface": "cli",
+    "toolVersion": "1.12.0",
+    "capturedOn": "2026-12-30",
+    "scenario": "mcp-tool",
+    "description": "A stdio echo MCP server registered with pi mcp add, which the model called twice",
+    "hookLabelSource": "hook-command"
+  },
+  "hookEnvNames": ["PI_CODING_AGENT", "PI_CODING_AGENT_DIR", "PI_MANAGED_INSTALL_ROOT"],
+  "events": [
+    {
+      "hook": "tool_call",
+      "payload": {
+        "event": {
+          "type": "tool_call",
+          "toolName": "mcp__echo__echo",
+          "toolCallId": "call_fixture-call-0001",
+          "input": {
+            "text": "hi"
+          }
+        },
+        "sessionId": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    {
+      "hook": "tool_call",
+      "payload": {
+        "event": {
+          "type": "tool_call",
+          "toolName": "mcp__echo__echo",
+          "toolCallId": "call_fixture-call-0002",
+          "input": {
+            "text": "hi"
+          }
+        },
+        "sessionId": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    {
+      "hook": "tool_result",
+      "payload": {
+        "event": {
+          "type": "tool_result",
+          "toolName": "mcp__echo__echo",
+          "toolCallId": "call_fixture-call-0001",
+          "input": {
+            "text": "hi"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "hi"
+            }
+          ],
+          "details": {
+            "server": "echo",
+            "tool": "echo"
+          },
+          "structuredContent": {
+            "content": [
+              {
+                "type": "text",
+                "text": "hi"
+              }
+            ]
+          },
+          "isError": false
+        },
+        "sessionId": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    {
+      "hook": "tool_result",
+      "payload": {
+        "event": {
+          "type": "tool_result",
+          "toolName": "mcp__echo__echo",
+          "toolCallId": "call_fixture-call-0002",
+          "input": {
+            "text": "hi"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "hi"
+            }
+          ],
+          "details": {
+            "server": "echo",
+            "tool": "echo"
+          },
+          "structuredContent": {
+            "content": [
+              {
+                "type": "text",
+                "text": "hi"
+              }
+            ]
+          },
+          "isError": false
+        },
+        "sessionId": "00000000-0000-4000-8000-000000000001"
+      }
+    }
+  ]
+}

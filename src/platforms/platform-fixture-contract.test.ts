@@ -3,12 +3,14 @@ import { afterEach, describe, expect, it } from '@jest/globals';
 import {
   listPlatformFixtures,
   loadPlatformFixture,
-  pluginInput,
 } from '../../test/fixtures/platforms/platform-fixture.js';
 import {
   runPluginSnippet,
+  snippetCall,
+  SNIPPET_HOST_ENV,
   SNIPPET_PLATFORMS,
   type CollectorFailure,
+  type ExtensionCtx,
 } from '../../test/fixtures/platforms/plugin-snippet.js';
 import { CLAUDE_CODE_ENV_SIGNALS, ClaudeCodeAdapter } from './claude-code-adapter.js';
 import { CopilotAdapter } from './copilot-adapter.js';
@@ -17,6 +19,7 @@ import { DevinAdapter } from './devin-adapter.js';
 import { KiloCodeAdapter } from './kilo-code-adapter.js';
 import { KiroAdapter } from './kiro-adapter.js';
 import { OpencodeAdapter } from './opencode-adapter.js';
+import { PiAdapter } from './pi-adapter.js';
 import { QwenCodeAdapter } from './qwen-code-adapter.js';
 import type { PlatformAdapter } from './types.js';
 
@@ -133,6 +136,15 @@ const EXPECTED_RECORDED_NAME: Record<string, Record<string, string>> = {
     task: 'Agent',
     skill: 'Skill',
   },
+  // The names Pi passes its extensions.
+  pi: {
+    read: 'Read',
+    edit: 'Edit',
+    write: 'Write',
+    bash: 'Bash',
+    find: 'Glob',
+    grep: 'Grep',
+  },
 };
 
 /**
@@ -188,6 +200,10 @@ const UNMAPPED_ON_PURPOSE: Record<string, Record<string, string>> = {
   kilocode: {
     echo_echo: 'MCP tool named <server>_<tool>',
   },
+  pi: {
+    ls: "lists a directory's entries, not a file read",
+    mcp__echo__echo: 'MCP tool named mcp__<server>__<tool>',
+  },
 };
 
 /**
@@ -204,6 +220,7 @@ function adapterFor(platform: string): PlatformAdapter {
   if (platform === 'copilot-app') return new CopilotAppAdapter();
   if (platform === 'opencode') return new OpencodeAdapter();
   if (platform === 'kilocode') return new KiloCodeAdapter();
+  if (platform === 'pi') return new PiAdapter();
   return new CopilotAdapter();
 }
 
@@ -218,8 +235,9 @@ function toolNamesIn(platform: string): string[] {
   for (const [dir, scenario] of listPlatformFixtures()) {
     if (dir !== platform) continue;
     for (const event of loadPlatformFixture(dir, scenario).events) {
-      const name =
-        event.payload.tool_name ?? event.payload.toolName ?? pluginInput(event.payload)?.tool;
+      const name = SNIPPET_PLATFORMS.includes(dir)
+        ? snippetCall(dir, event.payload).tool
+        : (event.payload.tool_name ?? event.payload.toolName);
       if (typeof name === 'string') names.add(name);
     }
   }
@@ -256,19 +274,30 @@ describe.each(listPlatformFixtures().filter(([dir]) => SNIPPET_PLATFORMS.include
   (dir, scenario) => {
     const fixture = loadPlatformFixture(dir, scenario);
     const adapter = adapterFor(dir);
+    // Pi names MCP tools as Claude Code does, and its snippet sends those names on unchanged.
+    const expectedName = (tool: string) =>
+      dir === 'pi' && tool.startsWith('mcp__') ? tool : adapter.mapToolName(tool);
 
     it("sends each call on under the adapter's name for the tool it was passed", async () => {
       const sent = await runPluginSnippet(fixture);
       expect(sent.map(({ payload }) => payload.tool_name)).toEqual(
-        fixture.events.map((e) => adapter.mapToolName(String(pluginInput(e.payload)?.tool))),
+        fixture.events.map((e) => expectedName(String(snippetCall(dir, e.payload).tool))),
       );
     });
   },
 );
 
 describe.each(SNIPPET_PLATFORMS)('%s plugin snippet', (platform) => {
-  describe.each<CollectorFailure>(['no-stdin', 'error'])(
-    'when its first collector fails to start (%s)',
+  it("starts every collector with the tool's own env plus its MCP_CLIENT stamp", async () => {
+    const sent = await runPluginSnippet(loadPlatformFixture(platform, 'read-edit-shell'));
+    expect(sent.length).toBeGreaterThan(0);
+    for (const { env } of sent) {
+      expect(env).toEqual({ ...SNIPPET_HOST_ENV, MCP_CLIENT: platform });
+    }
+  });
+
+  describe.each<CollectorFailure>(['no-stdin', 'error', 'epipe'])(
+    'when its first collector fails (%s)',
     (failure) => {
       const fixture = loadPlatformFixture(platform, 'read-edit-shell');
 
@@ -282,6 +311,24 @@ describe.each(SNIPPET_PLATFORMS)('%s plugin snippet', (platform) => {
     },
   );
 });
+
+describe.each<ExtensionCtx>(['none', 'no-session-manager'])(
+  'pi extension snippet given a ctx with no session (%s)',
+  (extensionCtx) => {
+    // Pi fails a tool call whose handler throws, so the snippet must not.
+    it('still sends every event, with no session id', async () => {
+      const fixture = loadPlatformFixture('pi', 'read-edit-shell');
+      const withSession = await runPluginSnippet(fixture);
+      const sent = await runPluginSnippet(fixture, { extensionCtx });
+      expect(sent.map(({ payload }) => payload)).toEqual(
+        withSession.map(({ payload }) => {
+          const { session_id: _sessionId, ...rest } = payload;
+          return rest;
+        }),
+      );
+    });
+  },
+);
 
 describe.each(listPlatformFixtures().filter(([dir]) => dir === 'claude-code'))(
   'Claude Code hook environment in %s/%s',
