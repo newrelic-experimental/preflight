@@ -255,7 +255,7 @@ export function toolCallToNrEvent(
     eventType: 'AiToolCall',
     event_version: 1,
     timestamp: record.timestamp,
-    tool: record.toolName,
+    tool: redactSensitive(record.toolName),
     tool_use_id: record.toolUseId,
     success: record.success,
     developer: attrs.developer,
@@ -275,7 +275,7 @@ export function toolCallToNrEvent(
   if (record.outputSizeBytes != null) event.output_size_bytes = record.outputSizeBytes;
   if (record.inputHash != null) event.input_hash = record.inputHash;
   if (typeof record.agentId === 'string') event.agent_id = redactSensitive(record.agentId);
-  if (typeof record.agentType === 'string') event.agent_type = record.agentType;
+  if (typeof record.agentType === 'string') event.agent_type = redactSensitive(record.agentType);
 
   // Platform attribution — defaults to 'claude-code' for backward compatibility
   event.platform = typeof record.platform === 'string' ? record.platform : 'claude-code';
