@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -196,6 +196,33 @@ describe('nr_observe_report_skill_outcome', () => {
     expect(reply).not.toHaveProperty('reason_note');
     ledger.flush();
     expect(summaries[0]).not.toHaveProperty('reason');
+  });
+
+  it('redacts an echoed reason before cutting it, so a key across the cut is not left half-visible', () => {
+    const { call, body } = makeHarness();
+    const reason = `${'x'.repeat(59)} ghp_${'a'.repeat(36)}`;
+    const note = String(body(call({ skill: 'review', outcome: 'failed', reason })).reason_note);
+    expect(note).not.toContain('ghp_');
+  });
+
+  it('lists the same reason codes as the docs, in the codes table and the SKILL.md snippet', () => {
+    const docs = readFileSync(join(__dirname, '..', '..', 'docs', 'COMMANDS_TABLE.md'), 'utf8');
+    const section = docs.slice(docs.indexOf('### `nr_observe_report_skill_outcome`'));
+    const table = section.slice(
+      section.indexOf('**Reason codes:**'),
+      section.indexOf('`notes_recorded`'),
+    );
+    expect([...table.matchAll(/^\| `([a-z_]+)` +\|/gm)].map((m) => m[1])).toEqual([
+      ...SKILL_OUTCOME_REASON_CODES,
+    ]);
+    const snippet = section.slice(section.indexOf('## Report the outcome'));
+    const sentence = snippet.slice(
+      snippet.indexOf('set `reason` to'),
+      snippet.indexOf('Call it before'),
+    );
+    expect([...sentence.matchAll(/`([a-z_]+)`/g)].map((m) => m[1]).slice(1)).toEqual([
+      ...SKILL_OUTCOME_REASON_CODES,
+    ]);
   });
 
   it('advertises exactly the listed reason codes in its input schema', () => {
