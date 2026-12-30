@@ -1522,6 +1522,8 @@ export interface OpenSkillRunRow {
   readonly hash?: string;
   readonly startedAt: number;
   readonly lastActivityAt: number;
+  /** Its agent finished its turn or the run closed; only the outcome is to come. */
+  readonly stopped?: true;
   readonly toolCallCount: number;
   readonly errorCount: number;
   readonly costUsd: number;

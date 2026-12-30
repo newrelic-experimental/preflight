@@ -37,8 +37,14 @@ export interface ClosedSkillRun {
   readonly cacheCreationTokens: number;
 }
 
-/** A run whose outcome is not known yet, with its totals so far; `endedAt` is its latest activity. */
-export type PendingSkillRun = Omit<ClosedSkillRun, 'antiPatternCount'>;
+/**
+ * A run whose outcome is not known yet, with its totals so far; `endedAt` is
+ * its latest activity. `stopped`: its agent finished its turn or the run
+ * closed, so only the outcome is still to come.
+ */
+export type PendingSkillRun = Omit<ClosedSkillRun, 'antiPatternCount'> & {
+  readonly stopped: boolean;
+};
 
 type Totals = {
   -readonly [
@@ -290,11 +296,12 @@ export class SkillRunLedger {
     const pending: PendingSkillRun[] = [];
     for (const run of this.runs.values()) {
       if (run.base.sessionId === sessionId) {
-        pending.push({ ...run.base, platform: run.platform, ...run.totals });
+        const stopped = run.closedAt !== null || run.nextSkill !== undefined;
+        pending.push({ ...run.base, platform: run.platform, ...run.totals, stopped });
       }
     }
     for (const { run } of this.held.values()) {
-      if (run.sessionId === sessionId) pending.push(run);
+      if (run.sessionId === sessionId) pending.push({ ...run, stopped: true });
     }
     return pending;
   }

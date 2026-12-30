@@ -25,7 +25,7 @@ const SKILLS_WINDOWS: readonly SkillsWindow[] = ['7', '30', '90'];
 const DEFAULT_WINDOW: SkillsWindow = '30';
 
 const RUN_APPEARS =
-  'A run appears here once its session is next saved, as running until its outcome is known.';
+  'A run appears here once its session is next saved, in progress until its outcome is known.';
 
 function parseWindow(value: string | null): SkillsWindow {
   return SKILLS_WINDOWS.find((w) => w === value) ?? DEFAULT_WINDOW;
@@ -144,7 +144,7 @@ function runCount(
   openRuns: number,
   finished: (n: number) => string = String,
 ): string {
-  return openRuns > 0 ? `${runs} finished · ${openRuns} running` : finished(runs);
+  return openRuns > 0 ? `${runs} finished · ${openRuns} in progress` : finished(runs);
 }
 
 function adoption(skill: SkillRow, sessionCount: number): string {
@@ -229,7 +229,7 @@ function SkillDetailPanels({
       <Panel
         title={`Newest runs of ${name}`}
         subtitle={`${data.openRuns.length + data.runs.length} shown`}
-        tooltip="A running run's tool calls and cost are its totals so far."
+        tooltip="A run in progress shows its tool calls and cost so far. It is Running while its agent works, then Awaiting outcome until the next prompt or skill shows how it went."
       >
         <Table
           label="Runs"
@@ -240,10 +240,10 @@ function SkillDetailPanels({
               key={r.runId}
               run={r}
               at={r.startedAt}
-              when={`Started ${formatRelativeTime(r.startedAt)}`}
+              when={`Not yet (started ${formatRelativeTime(r.startedAt)})`}
               outcome={
-                <Pill tone="info" size="sm" bordered>
-                  Running
+                <Pill tone={r.stopped ? 'neutral' : 'info'} size="sm" bordered>
+                  {r.stopped ? 'Awaiting outcome' : 'Running'}
                 </Pill>
               }
             />

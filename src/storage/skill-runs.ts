@@ -54,8 +54,10 @@ export interface OpenSkillRun {
   readonly origin?: SkillOrigin;
   readonly owner?: string;
   readonly startedAt: number;
-  /** End of the run's latest call so far, or its start before any. */
+  /** Its latest activity so far: the end of its latest call, its agent's Stop, or its start. */
   readonly lastActivityAt: number;
+  /** Its agent finished its turn or the run closed, so only the outcome is to come. Absent while it works. */
+  readonly stopped?: true;
   readonly toolCallCount: number;
   readonly errorCount: number;
   readonly costUsd: number;
@@ -91,7 +93,7 @@ type RunFields = Pick<
 >;
 
 /** What a closed run and an open one both keep. */
-function runFields(run: PendingSkillRun): RunFields {
+function runFields(run: Omit<ClosedSkillRun, 'antiPatternCount'>): RunFields {
   return {
     runId: run.stamp.runId,
     skillName: run.stamp.name,
@@ -128,7 +130,7 @@ export function toPersistedSkillRun(
 }
 
 export function toOpenSkillRun(run: PendingSkillRun): OpenSkillRun {
-  return { ...runFields(run), lastActivityAt: run.endedAt };
+  return { ...runFields(run), lastActivityAt: run.endedAt, ...(run.stopped && { stopped: true }) };
 }
 
 /** Both sides' runs that `keep` accepts, one per run id, `b`'s copy winning, ordered by `at` and capped. */
@@ -157,9 +159,9 @@ export function unionSkillRuns(
 }
 
 /**
- * Both sides' open runs, one per run id, `b`'s copy winning, oldest first,
- * less any run `closed` holds: once a run's closed copy is saved, an open copy
- * of it in an older file is out of date.
+ * Both sides' open runs, one per run id, the copy with the latest activity
+ * winning, oldest first, less any run `closed` holds: once a run's closed copy
+ * is saved, an open copy of it in an older file is out of date.
  */
 export function unionOpenSkillRuns(
   a: readonly OpenSkillRun[] | undefined,
@@ -167,9 +169,12 @@ export function unionOpenSkillRuns(
   closed: readonly PersistedSkillRun[] | undefined,
 ): readonly OpenSkillRun[] | undefined {
   const closedIds = new Set(closed?.map((run) => run.runId));
+  const byActivity = [...(a ?? []), ...(b ?? [])].sort(
+    (x, y) => x.lastActivityAt - y.lastActivityAt,
+  );
   const open = unionById(
-    a,
-    b,
+    byActivity,
+    undefined,
     (run) => run.startedAt,
     (run) => !closedIds.has(run.runId),
   );
@@ -246,6 +251,7 @@ function parseRun(raw: unknown): PersistedSkillRun | null {
 function parseOpenRun(raw: unknown): OpenSkillRun | null {
   const r = asRecord(raw);
   const run = r && parseRunFields(r, { lastActivityAt: count(r.lastActivityAt) });
+  if (run && r.stopped === true) run.stopped = true;
   return run ? (run as unknown as OpenSkillRun) : null;
 }
 

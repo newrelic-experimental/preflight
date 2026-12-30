@@ -83,13 +83,14 @@ describe('toPersistedSkillRun', () => {
 });
 
 describe('toOpenSkillRun', () => {
-  it('keeps the identity and the totals so far, and no outcome', () => {
-    const run = toOpenSkillRun(
-      makeClosedRun({
+  it('keeps the identity, the totals so far and whether its agent stopped, and no outcome', () => {
+    const run = toOpenSkillRun({
+      ...makeClosedRun({
         stamp: { name: 'review', source: 'slash', runId: 'run-9' },
         identity: { hash: 'abcdef012345', origin: 'plugin', owner: 'Acme' },
       }),
-    );
+      stopped: true,
+    });
     expect(run).toEqual({
       runId: 'run-9',
       skillName: 'review',
@@ -99,6 +100,7 @@ describe('toOpenSkillRun', () => {
       owner: 'Acme',
       startedAt: 20_000,
       lastActivityAt: 21_000,
+      stopped: true,
       toolCallCount: 4,
       errorCount: 1,
       costUsd: 0.2,
@@ -109,10 +111,13 @@ describe('toOpenSkillRun', () => {
 });
 
 describe('unionOpenSkillRuns', () => {
-  it('keeps the newer copy of each open run and drops one whose closed copy is saved', () => {
+  it('keeps the latest copy of each open run and drops one whose closed copy is saved', () => {
     const merged = unionOpenSkillRuns(
-      [makeOpenRun({ runId: 'a', toolCallCount: 1 }), makeOpenRun({ runId: 'closed' })],
-      [makeOpenRun({ runId: 'a', toolCallCount: 3 })],
+      [
+        makeOpenRun({ runId: 'a', toolCallCount: 3, lastActivityAt: 30_000 }),
+        makeOpenRun({ runId: 'closed' }),
+      ],
+      [makeOpenRun({ runId: 'a', toolCallCount: 1 })],
       [makeRun({ runId: 'closed' })],
     );
     expect(merged?.map((r) => `${r.runId}:${r.toolCallCount}`)).toEqual(['a:3']);
@@ -167,7 +172,7 @@ describe('parseSkillRuns', () => {
 
 describe('parseOpenSkillRuns', () => {
   it('drops a malformed open run and one the closed runs already hold', () => {
-    const good = makeOpenRun({ runId: 'open' });
+    const good = makeOpenRun({ runId: 'open', stopped: true });
     const parsed = parseOpenSkillRuns(
       [
         good,
@@ -217,9 +222,14 @@ describe('skill runs on a session file', () => {
       getMetrics: () => ({ sessionId: SESSION_ID, sessionStartTime: 1_000, toolCallCount: 0 }),
     } as unknown as SessionTracker;
     const runs = [makeRun()];
-    expect(
-      buildSessionSummary({ sessionTracker, developer: 'dev', skillRuns: runs }).skillRuns,
-    ).toBe(runs);
+    const open = [makeOpenRun({ runId: 'open' })];
+    const summary = buildSessionSummary({
+      sessionTracker,
+      developer: 'dev',
+      skillRuns: runs,
+      openSkillRuns: open,
+    });
+    expect([summary.skillRuns, summary.openSkillRuns]).toEqual([runs, open]);
     expect(buildSessionSummary({ sessionTracker, developer: 'dev' })).not.toHaveProperty(
       'skillRuns',
     );

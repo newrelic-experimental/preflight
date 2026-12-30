@@ -77,13 +77,13 @@ describe('SkillRunLedger', () => {
     ledger.recordClosedTurn(attributor.recordTokenEvent(makeTokens(2_000)));
 
     const [open] = ledger.pendingRunsOf(SESSION);
-    expect(open).toMatchObject({ stamp, startedAt: 500, endedAt: 1_200, toolCallCount: 1 });
+    expect(open).toMatchObject({ stamp, startedAt: 500, endedAt: 1_200, stopped: false });
     expect(open!.costUsd).toBeGreaterThan(0);
     expect(ledger.pendingRunsOf('other-session')).toEqual([]);
 
     // Closed and priced, it waits on what the agent does next, and is still pending.
     ledger.recordPrompt(SESSION, 5_000);
-    expect(ledger.pendingRunsOf(SESSION).map((r) => r.stamp.runId)).toEqual(['run-1']);
+    expect(ledger.pendingRunsOf(SESSION)).toMatchObject([{ stamp, stopped: true }]);
     expect(summaries).toEqual([]);
 
     ledger.recordStop(SESSION, 6_000);

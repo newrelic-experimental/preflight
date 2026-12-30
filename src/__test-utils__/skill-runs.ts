@@ -42,5 +42,5 @@ export function makePersistedRun(overrides: Partial<PersistedSkillRun> = {}): Pe
 
 /** A `review` run with no outcome yet, as a session file keeps it. */
 export function makeOpenRun(overrides: Partial<OpenSkillRun> = {}): OpenSkillRun {
-  return { ...toOpenSkillRun(makeClosedRun()), ...overrides };
+  return { ...toOpenSkillRun({ ...makeClosedRun(), stopped: false }), ...overrides };
 }

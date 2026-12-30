@@ -331,7 +331,7 @@ export interface FullSessionSummary extends SessionSummary {
   readonly skillRuns?: readonly PersistedSkillRun[];
   /**
    * The session's skill runs whose outcome was not known when it was saved,
-   * oldest first, less any run `skillRuns` holds. Absent when there were none.
+   * less any run `skillRuns` holds. Absent when there were none.
    */
   readonly openSkillRuns?: readonly OpenSkillRun[];
   /**

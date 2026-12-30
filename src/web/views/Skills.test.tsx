@@ -115,71 +115,48 @@ describe('Skills', () => {
       skills: [],
     }));
     expect(await screen.findByText('No skill runs in the last 30 days.')).toBeInTheDocument();
-    expect(screen.getByText(/as running until its outcome is known/)).toBeInTheDocument();
+    expect(screen.getByText(/in progress until its outcome is known/)).toBeInTheDocument();
   });
 
-  it('lists a skill whose only run is still open, its run first and marked running', async () => {
+  it('lists runs in progress first, Running while the agent works, then Awaiting outcome', async () => {
     const name = 'pf-verify';
     window.history.replaceState(null, '', `/skills?skill=${name}&days=7`);
-    const running = makeRow({
+    const row = makeRow({ skillName: name, runs: 0, openRuns: 2, costPerRunUsd: null });
+    const live = {
+      runId: 'live',
+      sessionId: 'session-cccc-dddd',
       skillName: name,
-      runs: 0,
-      openRuns: 1,
-      costUsd: 0,
-      costPerRunUsd: null,
-      toolCallCount: 0,
-      errorCount: 0,
-      outcomes: { reported: NONE, inferred: NONE },
-      sessionCount: 1,
-    });
-    const startedAt = Date.now() - 5 * 60_000;
+      source: 'tool' as const,
+      startedAt: Date.now() - 5 * 60_000,
+      lastActivityAt: Date.now(),
+      toolCallCount: 3,
+      errorCount: 1,
+      costUsd: 0.42,
+      inputTokens: 100,
+      outputTokens: 50,
+    };
+    const aggregate = { windowDays: 7, sessionCount: 1, totalRuns: 0, openRuns: 2, skills: [row] };
     renderSkills(
-      (days) => ({
-        windowDays: days,
-        sessionCount: 1,
-        totalRuns: 0,
-        openRuns: 1,
-        skills: [running],
-      }),
+      () => aggregate,
       undefined,
-      (_name, days) => ({
+      () => ({
         ...DETAIL,
-        windowDays: days,
-        skill: running,
-        versions: [{ ...running, hash: null }],
-        runs: [],
-        openRuns: [
-          {
-            runId: 'live',
-            sessionId: 'session-cccc-dddd',
-            skillName: name,
-            source: 'tool',
-            startedAt,
-            lastActivityAt: Date.now(),
-            toolCallCount: 3,
-            errorCount: 1,
-            costUsd: 0.42,
-            inputTokens: 100,
-            outputTokens: 50,
-          },
-        ],
+        skill: row,
+        openRuns: [live, { ...live, runId: 'stopped', stopped: true as const }],
       }),
     );
     const table = await screen.findByRole('table', { name: 'Skills' });
     expect(screen.queryByText(/No skill runs/)).toBeNull();
-    expect(
-      screen.getByText('0 finished · 1 running · 1 session active in the window'),
-    ).toBeInTheDocument();
-    const row = within(table).getByRole('button', { name }).closest('tr')!;
-    expect(row).toHaveTextContent('0 finished · 1 running');
-    expect(within(row).getByRole('img', { name: 'Reported: none' })).toBeInTheDocument();
-    const [, first] = within(await screen.findByRole('table', { name: 'Runs' })).getAllByRole(
-      'row',
-    );
-    expect(first).toHaveTextContent('Started 5m ago');
-    expect(within(first!).getByText('Running')).toBeInTheDocument();
+    expect(screen.getByText(/^0 finished · 2 in progress · 1 session/)).toBeInTheDocument();
+    const skill = within(table).getByRole('button', { name }).closest('tr')!;
+    expect(skill).toHaveTextContent('0 finished · 2 in progress');
+    const runs = await screen.findByRole('table', { name: 'Runs' });
+    const [, first, second, finished] = within(runs).getAllByRole('row');
+    expect(first).toHaveTextContent('Not yet (started 5m ago)');
+    expect(first).toHaveTextContent('Running');
     expect(first).toHaveTextContent('$0.42');
-    expect(first).toHaveTextContent('session-');
+    expect(second).toHaveTextContent('Awaiting outcome');
+    expect(finished).toHaveTextContent('succeeded (reported)');
   });
 
   it('shows runs, adoption, cost per run and outcomes split by source', async () => {
@@ -292,7 +269,7 @@ describe('Skills', () => {
     }));
     expect(
       await screen.findByText(
-        'No runs of gone in the last 30 days. A run appears here once its session is next saved, as running until its outcome is known.',
+        'No runs of gone in the last 30 days. A run appears here once its session is next saved, in progress until its outcome is known.',
       ),
     ).toBeInTheDocument();
   });

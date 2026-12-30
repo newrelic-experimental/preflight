@@ -172,7 +172,9 @@ function groupRuns<K>(
 }
 
 function skillRow(skillName: string, { runs, open }: WindowRuns): SkillRow {
-  const newest = [...open, ...[...runs].sort((a, b) => b.endedAt - a.endedAt)];
+  const at = (r: SkillRunRow | OpenSkillRunRow): number =>
+    'endedAt' in r ? r.endedAt : r.lastActivityAt;
+  const newest = [...open, ...runs].sort((a, b) => at(b) - at(a));
   return {
     skillName,
     ...totalsOf(runs, open),
