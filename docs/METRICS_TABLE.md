@@ -701,7 +701,7 @@ A skill can report its own outcome with `nr_observe_report_skill_outcome`. The r
 | `outcome`             | string | `succeeded`, `partial`, `failed` or `unknown`. The reported outcome when `outcome_source` is `reported`                                      |
 | `outcome_source`      | string | `inferred`: Preflight's reading of the run. `reported`: the run's model said so via `nr_observe_report_skill_outcome`                        |
 | `inferred_outcome`    | string | Preflight's own reading of the run, present on every row, so a reported outcome can be compared with it                                      |
-| `outcome_reason`      | string | The reason code the run reported; present only when `outcome_source` is `reported` and a reason was given                                    |
+| `outcome_reason`      | string | The reported reason code, from the list under `nr_observe_report_skill_outcome` (unlisted values arrive as `other`); reported runs only      |
 | `session_id`          | string | Session the run belongs to; falls back to the engine's session when the run has none                                                         |
 | `agent_id`            | string | Subagent that opened the run; absent when the main agent did                                                                                 |
 | `parent_session_id`   | string | Equals `session_id` when set, since a subagent shares its parent's session; absent for a main-agent run                                      |

@@ -7,7 +7,11 @@
 import { z } from 'zod';
 
 import type { ReportedOutcomeResult } from '../metrics/skill-run-ledger.js';
-import type { ReportedSkillOutcome } from '../metrics/skill-run-outcome.js';
+import {
+  SKILL_OUTCOME_REASON_CODES,
+  type ReportedSkillOutcome,
+  type SkillOutcomeReasonCode,
+} from '../metrics/skill-run-outcome.js';
 import { redactSensitive, type McpServerConfig } from '../config.js';
 import type { NrIngestManager } from '../transport/nr-ingest.js';
 import { errorResult, type ToolCallResult } from './tool-registry.js';
@@ -40,6 +44,11 @@ export function createSkillNotesRecorder(
 
 export const MAX_SKILL_OUTCOME_NOTES_CHARS = 1024;
 
+export { SKILL_OUTCOME_REASON_CODES };
+
+/** How much of an unlisted reason the reply echoes back, after redaction. */
+const MAX_ECHOED_REASON_CHARS = 64;
+
 export const REPORT_SKILL_OUTCOME_TOOL = {
   name: 'nr_observe_report_skill_outcome',
   description:
@@ -62,8 +71,9 @@ export const REPORT_SKILL_OUTCOME_TOOL = {
       },
       reason: {
         type: 'string',
+        enum: SKILL_OUTCOME_REASON_CODES,
         description:
-          'Optional short reason code in snake_case, such as tests_failed or missing_input. Not free text.',
+          'Optional reason code, usually for a partial or failed run. Any other value is recorded as other.',
       },
       notes: {
         type: 'string',
@@ -84,19 +94,18 @@ export const REPORT_SKILL_OUTCOME_TOOL = {
 const ReportSkillOutcomeSchema = z.object({
   skill: z.string().min(1).max(256),
   outcome: z.enum(['succeeded', 'partial', 'failed']),
-  reason: z
-    .string()
-    .regex(
-      /^(?=.{1,48}$)[a-z]+(?:_[a-z]+){0,5}$/,
-      'must be lowercase words joined by underscores, at most 48 characters and 6 words, with no digits',
-    )
-    .optional(),
+  // A plain string, so an unlisted code maps to `other` instead of losing the whole report.
+  reason: z.string().optional(),
   notes: z.string().optional(),
   skill_run_id: z.string().min(1).max(128).optional(),
 });
 
 function json(body: Record<string, unknown>): ToolCallResult {
   return { content: [{ type: 'text', text: JSON.stringify(body, null, 2) }] };
+}
+
+function isReasonCode(value: string): value is SkillOutcomeReasonCode {
+  return (SKILL_OUTCOME_REASON_CODES as readonly string[]).includes(value);
 }
 
 /** `/review`, `review` and `plugin:review` all name the same skill. */
@@ -115,12 +124,9 @@ export function handleReportSkillOutcome(
     const message = parsed.error.issues.map((e) => `${e.path.join('.')}: ${e.message}`).join('; ');
     return errorResult(`Invalid skill outcome: ${message}`);
   }
-  const { skill, outcome, reason, notes, skill_run_id: explicitRunId } = parsed.data;
-  if (reason !== undefined && redactSensitive(reason) !== reason) {
-    return errorResult(
-      'Invalid skill outcome: reason: looks like a secret, so nothing was recorded',
-    );
-  }
+  const { skill, outcome, reason: rawReason, notes, skill_run_id: explicitRunId } = parsed.data;
+  const reason =
+    rawReason === undefined ? undefined : isReasonCode(rawReason) ? rawReason : 'other';
 
   let runId = explicitRunId;
   if (runId === undefined) {
@@ -161,6 +167,10 @@ export function handleReportSkillOutcome(
     skill_run_id: runId,
     outcome,
     reason: reason ?? null,
+    ...(rawReason !== undefined &&
+      rawReason !== reason && {
+        reason_note: `"${redactSensitive(rawReason).slice(0, MAX_ECHOED_REASON_CHARS)}" is not a known reason code, so it was recorded as other. Known codes: ${SKILL_OUTCOME_REASON_CODES.join(', ')}.`,
+      }),
     notes_recorded: notesRecorded,
   });
 }
