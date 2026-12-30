@@ -1419,7 +1419,8 @@ describe.each(OPENCODE_PLATFORMS)('collector replaying %s calls that fail', (pla
     }).processEvents(lines as unknown as HookEvent[]);
     const read = records.find((r) => r.toolName === 'Read');
     expect(read).toMatchObject({ success: false });
-    expect(read?.errorType).not.toBe('timeout');
+    // A failure the tool reported carries no errorType; an expired pre would say 'timeout'.
+    expect(read).not.toHaveProperty('errorType');
   });
 
   it('records an edit whose text is not found as a failure, with its error', async () => {

@@ -55,20 +55,23 @@ const MCP_STATUS_LABEL = 'client.mcp.status';
 
 /**
  * The `ctx.client` an opencode plugin gets, whose `mcp.status()` returns the
- * recorded answers in order. `unanswered` counts the calls past the last of them.
+ * recorded answers in order, and throws for one recorded as `{error}`.
+ * `unanswered` counts the calls past the last of them.
  */
 function pluginClient(fixture: PlatformFixture): { client: unknown; unanswered: () => number } {
-  const answers = fixture.events
-    .filter((e) => e.hook === MCP_STATUS_LABEL)
-    .map((e) => e.payload.response);
+  const answers = fixture.events.filter((e) => e.hook === MCP_STATUS_LABEL).map((e) => e.payload);
   let unanswered = 0;
   return {
     client: {
       mcp: {
         status: async () => {
-          if (answers.length > 0) return answers.shift();
-          unanswered += 1;
-          throw new Error('No recorded client.mcp.status() answer left');
+          const answer = answers.shift();
+          if (answer === undefined) {
+            unanswered += 1;
+            throw new Error('No recorded client.mcp.status() answer left');
+          }
+          if ('error' in answer) throw new Error(String(answer.error));
+          return answer.response;
         },
       },
     },
@@ -372,7 +375,10 @@ export async function runPluginSnippet(
   const { client, unanswered } = pluginClient(fixture);
   const byHook = await handlers({ extensionCtx: options.extensionCtx ?? 'session', client });
   for (const event of fixture.events) {
-    await byHook[event.hook]?.(event.payload);
+    if (event.hook === MCP_STATUS_LABEL) continue;
+    const handler = byHook[event.hook];
+    if (handler === undefined) throw new Error(`No ${platform} snippet handler for ${event.hook}`);
+    await handler(event.payload);
   }
   // A snippet that queues its reports starts the next collector as soon as the
   // last one exits, so two polls in a row with none running and none started
@@ -386,6 +392,9 @@ export async function runPluginSnippet(
     const idle = running() === 0 && started() === lastStarted;
     idlePolls = idle ? idlePolls + 1 : 0;
     lastStarted = started();
+  }
+  if (idlePolls < 2) {
+    throw new Error(`The snippet's collectors were still running after ${DELIVERY_DEADLINE_MS} ms`);
   }
   if (unhandledErrors() > 0) {
     throw new Error(`The snippet left ${unhandledErrors()} collector error event(s) unhandled`);
