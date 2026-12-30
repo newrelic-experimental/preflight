@@ -614,22 +614,23 @@ describe('toolCallToNrEvent()', () => {
       expect(leaked).toEqual([]);
     });
 
-    it('redacts a secret in the agent id and error type', () => {
+    it('redacts a secret in the tool name, agent type, agent id and error type', () => {
       const withSecret = `before ${SECRET_TOKEN} after`;
       const record = makeRecord({
+        toolName: withSecret,
+        agentType: withSecret,
         agentId: withSecret,
         errorType: withSecret,
       } as unknown as Partial<ToolCallRecord>);
 
       const event = toolCallToNrEvent(record, { developer: 'd', appName: 'a' });
 
-      for (const key of ['agent_id', 'error_type']) {
+      for (const key of ['tool', 'agent_type', 'agent_id', 'error_type']) {
         expect(event[key] as string).not.toContain(SECRET_TOKEN);
       }
     });
 
     it('leaves a tool name and an agent type unchanged, even when they contain sk-', () => {
-      // The unanchored sk- pattern would turn each of these into `…[REDACTED]`.
       const names = [
         ['mcp__task-master-ai__get_next_task', 'task-orchestrator-release-notes'],
         ['mcp__risk-engine__score_transaction_batch', 'general-purpose'],
