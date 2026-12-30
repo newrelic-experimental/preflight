@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { saveAsWriter } from '../../__test-utils__/save-as-writer.js';
-import { makePersistedRun as makeRun } from '../../__test-utils__/skill-runs.js';
+import { makeOpenRun, makePersistedRun as makeRun } from '../../__test-utils__/skill-runs.js';
 import {
   deserializeFullSessionSummary,
   SessionStore,
@@ -71,8 +71,43 @@ describe('buildSkillsAggregate', () => {
     expect(review.costPerRunUsd).toBeCloseTo(0.8 / 3);
   });
 
+  it('lists a skill whose only run is open, with no outcome or cost per run from it', () => {
+    const sessions = [
+      ...SESSIONS,
+      makeSummary({
+        sessionId: 's4',
+        openSkillRuns: [
+          makeOpenRun({ runId: 'live', skillName: 'pf-verify', lastActivityAt: 50_000 }),
+          // A run another file already holds as finished is that finished run.
+          makeOpenRun({ runId: 'c', skillName: 'deploy' }),
+          makeOpenRun({ runId: 'stale', skillName: 'pf-verify', lastActivityAt: 5_000 }),
+        ],
+      }),
+    ];
+    const result = buildSkillsAggregate(sessions, WINDOW);
+    expect(result).toMatchObject({ sessionCount: 4, totalRuns: 4, openRuns: 1 });
+    const live = result.skills.find((s) => s.skillName === 'pf-verify');
+    expect(live).toMatchObject({
+      runs: 0,
+      openRuns: 1,
+      costUsd: 0,
+      costPerRunUsd: null,
+      toolCallCount: 0,
+      sessionCount: 1,
+      lastRunAt: 50_000,
+      outcomes: {
+        inferred: { succeeded: 0, partial: 0, failed: 0, unknown: 0 },
+        reported: { succeeded: 0, partial: 0, failed: 0, unknown: 0 },
+      },
+    });
+    expect(result.skills.find((s) => s.skillName === 'deploy')).toMatchObject({
+      runs: 1,
+      openRuns: 0,
+    });
+  });
+
   it('returns an empty table when no session holds runs', () => {
-    const empty = { sessionCount: 1, totalRuns: 0, skills: [] };
+    const empty = { sessionCount: 1, totalRuns: 0, openRuns: 0, skills: [] };
     expect(buildSkillsAggregate([makeSummary()], WINDOW)).toMatchObject(empty);
   });
 });
@@ -104,8 +139,35 @@ describe('buildSkillDetail', () => {
     expect(detail.runs[0]!.runId).toBe(`r${MAX_DETAIL_RUNS + 4}`);
   });
 
+  it('lists open runs apart from finished ones and keeps them out of the outcome totals', () => {
+    const sessions = [
+      ...SESSIONS,
+      makeSummary({
+        sessionId: 's4',
+        openSkillRuns: [
+          makeOpenRun({ runId: 'early', hash: B, startedAt: 41_000, costUsd: 5 }),
+          makeOpenRun({ runId: 'late', startedAt: 42_000, lastActivityAt: 43_000 }),
+        ],
+      }),
+    ];
+    const detail = buildSkillDetail(sessions, WINDOW, 'review');
+    expect(detail.skill).toMatchObject({ runs: 3, openRuns: 2, lastRunAt: 43_000 });
+    expect(detail.skill?.costPerRunUsd).toBeCloseTo(0.8 / 3);
+    expect(detail.openRuns.map((r) => [r.runId, r.sessionId])).toEqual([
+      ['late', 's4'],
+      ['early', 's4'],
+    ]);
+    expect(detail.runs.map((r) => r.runId)).toEqual(['d', 'b', 'a']);
+    expect(detail.versions.map((v) => [v.hash, v.runs, v.openRuns])).toEqual([
+      [null, 0, 1],
+      [B, 2, 1],
+      ['aaaaaaaaaaaa', 1, 0],
+    ]);
+    expect(detail.versions[1]!.costPerRunUsd).toBeCloseTo(0.3);
+  });
+
   it('returns no skill for a name with no runs in the window', () => {
-    const none = { skill: null, versions: [], runs: [] };
+    const none = { skill: null, versions: [], runs: [], openRuns: [] };
     expect(buildSkillDetail(SESSIONS, WINDOW, 'missing')).toMatchObject(none);
   });
 });
@@ -166,6 +228,25 @@ describe('GET /api/skills', () => {
       'recent',
       'old',
     ]);
+  });
+
+  it('lists a run that is still open, and that run once when it closes', async () => {
+    const now = Date.now();
+    const session = { startTime: now - 1_000, endTime: now };
+    const open = makeOpenRun({ runId: 'live', startedAt: now - 1_000, lastActivityAt: now });
+    saveAsWriter(
+      new SessionStore({ storagePath: dir }),
+      makeSummary({ ...session, openSkillRuns: [open] }),
+    );
+    expect((await get('/api/skills?days=7')).body).toMatchObject({ totalRuns: 0, openRuns: 1 });
+    const [listed] = (await get('/api/sessions')).body as unknown as Array<object>;
+    expect(listed).not.toHaveProperty('openSkillRuns');
+
+    saveAsWriter(
+      new SessionStore({ storagePath: dir }),
+      makeSummary({ ...session, skillRuns: [makeRun({ runId: 'live', endedAt: now })] }),
+    );
+    expect((await get('/api/skills?days=7')).body).toMatchObject({ totalRuns: 1, openRuns: 0 });
   });
 
   it('defaults to 30 days and clamps the window to 90', async () => {

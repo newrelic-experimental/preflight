@@ -1471,7 +1471,10 @@ export type SkillOutcomeSource = 'reported' | 'inferred';
 export type SkillOutcomeMix = Record<SkillOutcomeSource, Record<SkillOutcome, number>>;
 
 interface SkillRunTotals {
+  /** Finished runs; the cost, call and outcome totals are theirs alone. */
   readonly runs: number;
+  /** Runs whose outcome is not known yet. */
+  readonly openRuns: number;
   readonly costUsd: number;
   readonly costPerRunUsd: number | null;
   readonly toolCallCount: number;
@@ -1510,10 +1513,27 @@ export interface SkillRunRow {
   readonly reason?: string;
 }
 
+/** A run whose outcome is not known yet, with its totals so far. */
+export interface OpenSkillRunRow {
+  readonly runId: string;
+  readonly sessionId: string;
+  readonly skillName: string;
+  readonly source: 'tool' | 'slash';
+  readonly hash?: string;
+  readonly startedAt: number;
+  readonly lastActivityAt: number;
+  readonly toolCallCount: number;
+  readonly errorCount: number;
+  readonly costUsd: number;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+}
+
 export interface SkillsAggregate {
   readonly windowDays: number;
   readonly sessionCount: number;
   readonly totalRuns: number;
+  readonly openRuns: number;
   readonly skills: readonly SkillRow[];
 }
 
@@ -1522,6 +1542,7 @@ export interface SkillDetail {
   readonly skill: SkillRow | null;
   readonly versions: readonly SkillVersionRow[];
   readonly runs: readonly SkillRunRow[];
+  readonly openRuns: readonly OpenSkillRunRow[];
 }
 
 export const fetchSkills = (days: number, signal?: AbortSignal): Promise<SkillsAggregate> =>

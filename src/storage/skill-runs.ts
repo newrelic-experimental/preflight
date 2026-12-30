@@ -1,5 +1,5 @@
 import type { SkillOrigin } from '../metrics/skill-identity.js';
-import type { ClosedSkillRun } from '../metrics/skill-run-ledger.js';
+import type { ClosedSkillRun, PendingSkillRun } from '../metrics/skill-run-ledger.js';
 import type {
   SkillRunOutcome,
   SkillRunOutcomeSource,
@@ -38,6 +38,31 @@ export interface PersistedSkillRun {
   readonly reason?: string;
 }
 
+/**
+ * A skill run whose outcome is not known yet, with its totals so far: still
+ * open, or closed and waiting on its last calls' pricing or on what its agent
+ * does next. A session summary keeps the ones its writer held at save time.
+ */
+export interface OpenSkillRun {
+  readonly runId: string;
+  readonly skillName: string;
+  readonly source: SkillSource;
+  readonly parentRunId?: string;
+  readonly agentId?: string;
+  readonly platform?: string;
+  readonly hash?: string;
+  readonly origin?: SkillOrigin;
+  readonly owner?: string;
+  readonly startedAt: number;
+  /** End of the run's latest call so far, or its start before any. */
+  readonly lastActivityAt: number;
+  readonly toolCallCount: number;
+  readonly errorCount: number;
+  readonly costUsd: number;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+}
+
 /** Runs one session summary keeps; the oldest go first past it. */
 export const MAX_PERSISTED_SKILL_RUNS = 500;
 
@@ -46,10 +71,27 @@ const OUTCOME_SOURCES: readonly SkillRunOutcomeSource[] = ['inferred', 'reported
 const SOURCES: readonly SkillSource[] = ['tool', 'slash'];
 const ORIGINS: readonly SkillOrigin[] = ['plugin', 'repo', 'user'];
 
-export function toPersistedSkillRun(
-  run: ClosedSkillRun,
-  outcome: SkillRunOutcome,
-): PersistedSkillRun {
+type RunFields = Pick<
+  OpenSkillRun,
+  | 'runId'
+  | 'skillName'
+  | 'source'
+  | 'parentRunId'
+  | 'agentId'
+  | 'platform'
+  | 'hash'
+  | 'origin'
+  | 'owner'
+  | 'startedAt'
+  | 'toolCallCount'
+  | 'errorCount'
+  | 'costUsd'
+  | 'inputTokens'
+  | 'outputTokens'
+>;
+
+/** What a closed run and an open one both keep. */
+function runFields(run: PendingSkillRun): RunFields {
   return {
     runId: run.stamp.runId,
     skillName: run.stamp.name,
@@ -61,19 +103,32 @@ export function toPersistedSkillRun(
     ...(run.identity?.origin !== undefined && { origin: run.identity.origin }),
     ...(run.identity?.owner !== undefined && { owner: run.identity.owner }),
     startedAt: run.startedAt,
-    endedAt: run.endedAt,
     toolCallCount: run.toolCallCount,
     errorCount: run.errorCount,
-    retryAlertCount: run.retryAlertCount,
-    antiPatternCount: run.antiPatternCount,
     costUsd: run.costUsd,
     inputTokens: run.inputTokens,
     outputTokens: run.outputTokens,
+  };
+}
+
+export function toPersistedSkillRun(
+  run: ClosedSkillRun,
+  outcome: SkillRunOutcome,
+): PersistedSkillRun {
+  return {
+    ...runFields(run),
+    endedAt: run.endedAt,
+    retryAlertCount: run.retryAlertCount,
+    antiPatternCount: run.antiPatternCount,
     outcome: outcome.outcome,
     outcomeSource: outcome.outcomeSource,
     inferredOutcome: outcome.inferredOutcome,
     ...(outcome.reason !== undefined && { reason: outcome.reason }),
   };
+}
+
+export function toOpenSkillRun(run: PendingSkillRun): OpenSkillRun {
+  return { ...runFields(run), lastActivityAt: run.endedAt };
 }
 
 /**
@@ -89,6 +144,28 @@ export function unionSkillRuns(
   const byId = new Map<string, PersistedSkillRun>();
   for (const run of [...(a ?? []), ...(b ?? [])]) byId.set(run.runId, run);
   return [...byId.values()].sort((x, y) => x.endedAt - y.endedAt).slice(-MAX_PERSISTED_SKILL_RUNS);
+}
+
+/**
+ * Both sides' open runs, one per run id, `b`'s copy winning, oldest first,
+ * less any run `closed` holds: once a run's closed copy is saved, an open copy
+ * of it in an older file is out of date.
+ */
+export function unionOpenSkillRuns(
+  a: readonly OpenSkillRun[] | undefined,
+  b: readonly OpenSkillRun[] | undefined,
+  closed: readonly PersistedSkillRun[] | undefined,
+): readonly OpenSkillRun[] | undefined {
+  if (!a?.length && !b?.length) return undefined;
+  const closedIds = new Set(closed?.map((run) => run.runId));
+  const byId = new Map<string, OpenSkillRun>();
+  for (const run of [...(a ?? []), ...(b ?? [])]) {
+    if (!closedIds.has(run.runId)) byId.set(run.runId, run);
+  }
+  const open = [...byId.values()]
+    .sort((x, y) => x.startedAt - y.startedAt)
+    .slice(-MAX_PERSISTED_SKILL_RUNS);
+  return open.length > 0 ? open : undefined;
 }
 
 function oneOf<T extends string>(allowed: readonly T[], v: unknown): T | undefined {
@@ -109,33 +186,25 @@ const OPTIONAL_TEXT = {
   platform: 100,
   hash: 64,
   owner: 100,
-  reason: 64,
 };
-const COUNTS = [
-  'toolCallCount',
-  'errorCount',
-  'retryAlertCount',
-  'antiPatternCount',
-  'costUsd',
-  'inputTokens',
-  'outputTokens',
-] as const;
+const COUNTS = ['toolCallCount', 'errorCount', 'costUsd', 'inputTokens', 'outputTokens'] as const;
 
-function parseRun(raw: unknown): PersistedSkillRun | null {
+/** The fields both run shapes share, or null when a required one is missing or malformed. */
+function parseRunFields(
+  raw: unknown,
+  required: (r: Record<string, unknown>) => Record<string, unknown>,
+): { r: Record<string, unknown>; run: Record<string, unknown> } | null {
   if (typeof raw !== 'object' || raw === null) return null;
   const r = raw as Record<string, unknown>;
-  const required = {
+  const fields = {
     runId: text(r.runId, 200),
     skillName: text(r.skillName, 256),
     source: oneOf(SOURCES, r.source),
-    outcome: oneOf(OUTCOMES, r.outcome),
-    outcomeSource: oneOf(OUTCOME_SOURCES, r.outcomeSource),
-    inferredOutcome: oneOf(OUTCOMES, r.inferredOutcome),
     startedAt: count(r.startedAt),
-    endedAt: count(r.endedAt),
+    ...required(r),
   };
-  if (Object.values(required).some((v) => v === undefined)) return null;
-  const run: Record<string, unknown> = { ...required };
+  if (Object.values(fields).some((v) => v === undefined)) return null;
+  const run: Record<string, unknown> = { ...fields };
   for (const [key, max] of Object.entries(OPTIONAL_TEXT)) {
     const v = text(r[key], max);
     if (v) run[key] = v;
@@ -143,7 +212,28 @@ function parseRun(raw: unknown): PersistedSkillRun | null {
   const origin = oneOf(ORIGINS, r.origin);
   if (origin) run.origin = origin;
   for (const key of COUNTS) run[key] = count(r[key]) ?? 0;
+  return { r, run };
+}
+
+function parseRun(raw: unknown): PersistedSkillRun | null {
+  const parsed = parseRunFields(raw, (r) => ({
+    outcome: oneOf(OUTCOMES, r.outcome),
+    outcomeSource: oneOf(OUTCOME_SOURCES, r.outcomeSource),
+    inferredOutcome: oneOf(OUTCOMES, r.inferredOutcome),
+    endedAt: count(r.endedAt),
+  }));
+  if (!parsed) return null;
+  const { r, run } = parsed;
+  const reason = text(r.reason, 64);
+  if (reason) run.reason = reason;
+  run.retryAlertCount = count(r.retryAlertCount) ?? 0;
+  run.antiPatternCount = count(r.antiPatternCount) ?? 0;
   return run as unknown as PersistedSkillRun;
+}
+
+function parseOpenRun(raw: unknown): OpenSkillRun | null {
+  const parsed = parseRunFields(raw, (r) => ({ lastActivityAt: count(r.lastActivityAt) }));
+  return parsed ? (parsed.run as unknown as OpenSkillRun) : null;
 }
 
 /**
@@ -155,5 +245,18 @@ export function parseSkillRuns(raw: unknown): readonly PersistedSkillRun[] | und
   return unionSkillRuns(
     raw.map(parseRun).filter((r): r is PersistedSkillRun => r !== null),
     undefined,
+  );
+}
+
+/** Parses an on-disk `openSkillRuns` field, less any run `closed` already holds. */
+export function parseOpenSkillRuns(
+  raw: unknown,
+  closed: readonly PersistedSkillRun[] | undefined,
+): readonly OpenSkillRun[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  return unionOpenSkillRuns(
+    raw.map(parseOpenRun).filter((r): r is OpenSkillRun => r !== null),
+    undefined,
+    closed,
   );
 }

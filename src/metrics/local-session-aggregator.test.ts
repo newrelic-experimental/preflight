@@ -26,6 +26,7 @@ import {
 } from './local-session-aggregator.js';
 import { backfillAgentId } from './agent-partition.js';
 import { ToolSelectionScorer } from './tool-selection-scorer.js';
+import { SkillRunLedger } from './skill-run-ledger.js';
 import { TurnCostAttributor } from './turn-cost-attributor.js';
 import { saveAsWriter } from '../__test-utils__/save-as-writer.js';
 import { makeClosedRun } from '../__test-utils__/skill-runs.js';
@@ -104,6 +105,40 @@ describe('LocalSessionAggregator', () => {
     const savedIds = (summary?.skillRuns as Array<{ runId: string }>).map((r) => r.runId);
     expect(savedIds).toEqual(['run-1', 'run-2']);
     expect(summariesOf(agg)).toHaveLength(1);
+  });
+
+  it('saves a running skill run, then the same run once as finished when it closes', () => {
+    const ledger = new SkillRunLedger(
+      () => {},
+      (run, outcome) => agg.recordSkillRun(run, outcome),
+    );
+    const agg = new LocalSessionAggregator({
+      pendingSkillRuns: (sessionId) => ledger.pendingRunsOf(sessionId),
+    });
+    const stamp = { name: 'review', source: 'tool' as const, runId: 'run-1' };
+    ledger.recordRunOpened(stamp, { sessionId: REAL_ID, timestamp: 1000 });
+    const call = { sessionId: REAL_ID, toolName: 'Read', timestamp: 1500, activeSkill: stamp };
+    agg.recordToolCall(call);
+    ledger.recordToolCall({ id: 'r1', toolUseId: 'tu1', durationMs: 10, success: true, ...call });
+
+    const [running] = summariesOf(agg);
+    expect(running).not.toHaveProperty('skillRuns');
+    expect(running?.openSkillRuns).toEqual([
+      expect.objectContaining({ runId: 'run-1', skillName: 'review', toolCallCount: 1 }),
+    ]);
+    // A session the aggregator never saw has no rollup for its runs to join.
+    const unseen = 'b243754c-f742-40b7-bf1a-7dc01ad1932f';
+    ledger.recordRunOpened({ ...stamp, runId: 'run-x' }, { sessionId: unseen, timestamp: 1 });
+    expect(ledger.pendingRunsOf(unseen)).toHaveLength(1);
+    expect(agg.openSkillRunsOf(unseen)).toEqual([]);
+
+    // Shutdown closes the open run, as a later prompt and its pricing would.
+    ledger.flush();
+    const [finished] = summariesOf(agg);
+    expect((finished?.skillRuns as Array<{ runId: string }>).map((r) => r.runId)).toEqual([
+      'run-1',
+    ]);
+    expect(finished).not.toHaveProperty('openSkillRuns');
   });
 
   it('applies the outcome of a late post once, to the timeout record it replaces', () => {

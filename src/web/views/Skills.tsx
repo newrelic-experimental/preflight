@@ -12,6 +12,7 @@ import {
   type SkillOutcomeMix,
   type SkillOutcomeSource,
   type SkillRow,
+  type SkillVersionRow,
 } from '../api/client';
 import { EmptyState } from '../components/EmptyState';
 import { Panel, Pill, Tabs } from '../components/ui';
@@ -22,7 +23,8 @@ type SkillsWindow = '7' | '30' | '90';
 const SKILLS_WINDOWS: readonly SkillsWindow[] = ['7', '30', '90'];
 const DEFAULT_WINDOW: SkillsWindow = '30';
 
-const RUN_APPEARS = 'A run appears here once its outcome is known and its session is next saved.';
+const RUN_APPEARS =
+  'A run appears here once its session is next saved, as running until its outcome is known.';
 
 function parseWindow(value: string | null): SkillsWindow {
   return SKILLS_WINDOWS.find((w) => w === value) ?? DEFAULT_WINDOW;
@@ -135,6 +137,11 @@ function plural(n: number, noun: string): string {
   return `${n} ${noun}${n === 1 ? '' : 's'}`;
 }
 
+/** Finished runs, and the running ones beside them when there are any. */
+function runCount({ runs, openRuns }: SkillRow | SkillVersionRow): string {
+  return openRuns > 0 ? `${runs} finished · ${openRuns} running` : String(runs);
+}
+
 function adoption(skill: SkillRow, sessionCount: number): string {
   return `${skill.sessionCount} of ${sessionCount} (${formatPct((skill.sessionCount / sessionCount) * 100)})`;
 }
@@ -174,7 +181,7 @@ function SkillDetailPanels({
               <td className={`${TD} font-mono`} title={v.hash ?? undefined}>
                 {v.hash ? v.hash.slice(0, 12) : 'No file hash recorded'}
               </td>
-              <td className={TD}>{v.runs}</td>
+              <td className={TD}>{runCount(v)}</td>
               <td className={TD}>{formatUsdOrDash(v.costPerRunUsd)}</td>
               <td className="px-3 py-2">
                 <OutcomeMix mix={v.outcomes} />
@@ -184,11 +191,37 @@ function SkillDetailPanels({
           ))}
         </Table>
       </Panel>
-      <Panel title={`Newest runs of ${name}`} subtitle={`${data.runs.length} shown`}>
+      <Panel
+        title={`Newest runs of ${name}`}
+        subtitle={`${data.openRuns.length + data.runs.length} shown`}
+        tooltip="A running run's tool calls and cost are its totals so far."
+      >
         <Table
           label="Runs"
           head={['Ended', 'Started by', 'Outcome', 'Tool calls', 'Errors', 'Cost', 'Session']}
         >
+          {data.openRuns.map((r) => (
+            <tr key={r.runId}>
+              <td
+                className={`${TD} text-ink-subtle`}
+                title={new Date(r.startedAt).toLocaleString()}
+              >
+                Started {formatRelativeTime(r.startedAt)}
+              </td>
+              <td className={TD}>{r.source === 'slash' ? 'Slash command' : 'Skill tool'}</td>
+              <td className={TD}>
+                <Pill tone="info" size="sm">
+                  running
+                </Pill>
+              </td>
+              <td className={TD}>{r.toolCallCount}</td>
+              <td className={TD}>{r.errorCount}</td>
+              <td className={TD}>{formatUsd(r.costUsd)}</td>
+              <td className={`${TD} font-mono text-ink-muted`} title={r.sessionId}>
+                {r.sessionId.slice(0, 8)}
+              </td>
+            </tr>
+          ))}
           {data.runs.map((r) => (
             <tr key={r.runId}>
               <td className={`${TD} text-ink-subtle`} title={new Date(r.endedAt).toLocaleString()}>
@@ -240,6 +273,7 @@ export function Skills(): JSX.Element {
     queryFn: ({ signal }) => fetchSkills(days, signal),
     placeholderData: keepPreviousData,
   });
+  const empty = data !== undefined && data.totalRuns + data.openRuns === 0;
 
   return (
     <section>
@@ -271,27 +305,27 @@ export function Skills(): JSX.Element {
         </div>
       )}
 
-      {data && data.totalRuns === 0 && (
+      {data && empty && (
         <EmptyState
           icon="code"
           title={`No skill runs in the last ${data.windowDays} days.`}
           subtitle={RUN_APPEARS}
         />
       )}
-      {data && data.totalRuns === 0 && selected && (
+      {data && empty && selected && (
         <div className="mt-3">
           <SkillDetailPanels name={selected} days={days} explainEmpty={false} />
         </div>
       )}
 
-      {data && data.totalRuns > 0 && (
+      {data && !empty && (
         <div
           aria-busy={isPlaceholderData}
           className={`flex flex-col gap-3 transition-opacity ${isPlaceholderData ? 'opacity-50' : ''}`}
         >
           <Panel
             title="Skills"
-            subtitle={`${plural(data.totalRuns, 'run')} · ${plural(data.sessionCount, 'session')} active in the window`}
+            subtitle={`${data.openRuns > 0 ? `${data.totalRuns} finished · ${data.openRuns} running` : plural(data.totalRuns, 'run')} · ${plural(data.sessionCount, 'session')} active in the window`}
             tooltip="Reported outcomes come from the model calling nr_observe_report_skill_outcome. Inferred ones are Preflight's reading of the run's failed calls, retries, anti-patterns and reruns. Select a skill to see its versions and newest runs."
             action={<OutcomeLegend />}
           >
@@ -321,7 +355,7 @@ export function Skills(): JSX.Element {
                       </span>
                     )}
                   </td>
-                  <td className={TD}>{s.runs}</td>
+                  <td className={TD}>{runCount(s)}</td>
                   <td className={TD}>{adoption(s, data.sessionCount)}</td>
                   <td className={TD}>{formatUsdOrDash(s.costPerRunUsd)}</td>
                   <td className={TD}>{s.errorCount}</td>

@@ -62,6 +62,35 @@ function makeLedger() {
 }
 
 describe('SkillRunLedger', () => {
+  it('lists a run with its totals so far until its summary goes out', () => {
+    const summaries: string[] = [];
+    const attributor = new TurnCostAttributor();
+    const ledger = new SkillRunLedger(
+      () => {},
+      (run) => summaries.push(run.stamp.runId),
+    );
+    const stamp = makeStamp('run-1');
+    ledger.recordRunOpened(stamp, { sessionId: SESSION, timestamp: 500 });
+    const record = makeCall({ activeSkill: stamp, timestamp: 1_000, durationMs: 200 });
+    attributor.recordToolCall(record);
+    ledger.recordToolCall(record);
+    ledger.recordClosedTurn(attributor.recordTokenEvent(makeTokens(2_000)));
+
+    const [open] = ledger.pendingRunsOf(SESSION);
+    expect(open).toMatchObject({ stamp, startedAt: 500, endedAt: 1_200, toolCallCount: 1 });
+    expect(open!.costUsd).toBeGreaterThan(0);
+    expect(ledger.pendingRunsOf('other-session')).toEqual([]);
+
+    // Closed and priced, it waits on what the agent does next, and is still pending.
+    ledger.recordPrompt(SESSION, 5_000);
+    expect(ledger.pendingRunsOf(SESSION).map((r) => r.stamp.runId)).toEqual(['run-1']);
+    expect(summaries).toEqual([]);
+
+    ledger.recordStop(SESSION, 6_000);
+    expect(summaries).toEqual(['run-1']);
+    expect(ledger.pendingRunsOf(SESSION)).toEqual([]);
+  });
+
   it('holds a closed run until its last call is priced', () => {
     const { closed, ledger, call, tokens } = makeLedger();
     const stamp = makeStamp('run-1');
