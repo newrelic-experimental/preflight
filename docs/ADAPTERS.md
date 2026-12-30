@@ -86,6 +86,17 @@ Each `MCP_CLIENT === '<name>'` or `NEW_RELIC_AI_PLATFORM === '<name>'` check bel
 
 **Detection (`isSupported()`):** any of `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, or `CLAUDE_CODE_SESSION_ID` set (the vars current Claude Code actually sets in child process envs, and all three are in the recorded hook environment), or the legacy `CLAUDE_CODE`/`CLAUDE_CODE_VERSION`, or `MCP_CLIENT === 'claude-code'` in any spelling. An unrecognized `MCP_CLIENT` doesn't hide those signals. The list is the exported `CLAUDE_CODE_ENV_SIGNALS` const, shared with `collector-script.ts`'s hook-time platform stamping. Any process started from a Claude Code shell inherits these signals, so the collector stamps a hook `claude-code` only when `CLAUDE_CODE_SESSION_ID` is unset or equals the hook's `session_id`. Otherwise the hook files as `unattributed`.
 
+**Skill identity:** A skill run carries the hash, origin and owner of the `SKILL.md` it loaded ([METRICS_TABLE.md](./METRICS_TABLE.md) § Skill runs). The owner is the frontmatter's `metadata.author`, else, for a plugin skill, the plugin manifest's `author`. `metadata.author` is a convention, not a field the [Agent Skills specification](https://agentskills.io/specification) defines: the spec makes `metadata` a free-form string-to-string map and uses `author` in its own example. To give a skill an owner, add it to the frontmatter:
+
+```yaml
+---
+name: deploy
+description: Deploys the service.
+metadata:
+  author: Platform Team
+---
+```
+
 **Setup:**
 
 1. Run `npx preflight install`

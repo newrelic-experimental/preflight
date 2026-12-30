@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { parseDocument } from 'yaml';
 
 import { canonicalPlatformName } from '../platforms/platform-names.js';
 import { redactSecrets } from '../redaction-patterns.js';
@@ -17,7 +18,10 @@ export interface SkillIdentity {
   /** First `SKILL_HASH_LENGTH` hex characters of the SHA-256 of the file's bytes. */
   readonly hash?: string;
   readonly origin?: SkillOrigin;
-  /** A plugin skill's plugin manifest `author`. Only plugin skills have one. */
+  /**
+   * `metadata.author` from the skill file's frontmatter, else (for a plugin
+   * skill) the plugin manifest's `author`, cleaned by `cleanOwner`.
+   */
   readonly owner?: string;
 }
 
@@ -52,14 +56,38 @@ function parseSkillName(raw: string): { plugin?: string; skill: string } | null 
   return plugin === undefined ? { skill } : { plugin, skill };
 }
 
-function hashFile(path: string): string | undefined {
+/** The leading `---` block of a `SKILL.md`, without its fences. */
+const FRONTMATTER = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
+
+/**
+ * `metadata.author` from the frontmatter. The Agent Skills spec makes
+ * `metadata` a string-to-string map, so a missing block, invalid YAML or a
+ * non-string `author` gives none.
+ */
+function metadataAuthor(text: string): string | undefined {
+  const block = FRONTMATTER.exec(text)?.[1];
+  if (block === undefined) return undefined;
+  try {
+    const doc = parseDocument(block);
+    if (doc.errors.length > 0) return undefined;
+    const data: unknown = doc.toJS();
+    const metadata = isRecord(data) ? data.metadata : undefined;
+    const author = isRecord(metadata) ? metadata.author : undefined;
+    return typeof author === 'string' ? cleanOwner(author) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Hashes a skill file and reads its owner from the same bytes. */
+function readSkillFile(path: string): { hash: string; owner?: string } | undefined {
   try {
     const stat = statSync(path);
     if (!stat.isFile() || stat.size > MAX_SKILL_FILE_BYTES) return undefined;
-    return createHash('sha256')
-      .update(readFileSync(path))
-      .digest('hex')
-      .slice(0, SKILL_HASH_LENGTH);
+    const bytes = readFileSync(path);
+    const hash = createHash('sha256').update(bytes).digest('hex').slice(0, SKILL_HASH_LENGTH);
+    const owner = metadataAuthor(bytes.toString('utf8'));
+    return { hash, ...(owner !== undefined && { owner }) };
   } catch {
     return undefined;
   }
@@ -133,12 +161,13 @@ function resolvePluginSkill(
   const entries = plugins[keys[0]];
   const installPath = Array.isArray(entries) ? pickInstall(entries.filter(isRecord), cwd) : null;
   if (installPath === null) return { origin: 'plugin' };
+  const file = readSkillFile(join(installPath, 'skills', skill, 'SKILL.md'));
+  // The skill's own author names the skill; the manifest's names the whole bundle.
   const manifest = readJson(join(installPath, '.claude-plugin', 'plugin.json'));
-  const owner = isRecord(manifest) ? cleanOwner(manifest.author) : undefined;
-  const hash = hashFile(join(installPath, 'skills', skill, 'SKILL.md'));
+  const owner = file?.owner ?? (isRecord(manifest) ? cleanOwner(manifest.author) : undefined);
   return {
     origin: 'plugin',
-    ...(hash !== undefined && { hash }),
+    ...(file !== undefined && { hash: file.hash }),
     ...(owner !== undefined && { owner }),
   };
 }
@@ -165,12 +194,14 @@ function projectDirs(cwd: string, home: string): string[] {
 }
 
 /**
- * Finds the `SKILL.md` a skill run loaded and hashes it. A bare name is looked
- * for in `~/.claude/skills`, then the project's `.claude/skills` from the
- * repository root down to `cwd`, the order Claude Code resolves a shared name; `plugin:skill` is looked for in that plugin's install
- * directory from `~/.claude/plugins/installed_plugins.json`. Nothing found gives
- * an empty identity. Reads only the file and the two JSON manifests, and never
- * returns or logs any of the file's text.
+ * Finds the `SKILL.md` a skill run loaded, hashes it and reads its owner. A
+ * bare name is looked for in `~/.claude/skills`, then the project's
+ * `.claude/skills` from the repository root down to `cwd`, the order Claude
+ * Code resolves a shared name; `plugin:skill` is looked for in that plugin's
+ * install directory from `~/.claude/plugins/installed_plugins.json`. Nothing
+ * found gives an empty identity. Reads only the file and the two JSON
+ * manifests. The only file text it returns is the frontmatter's
+ * `metadata.author`, after `cleanOwner`; it never logs any.
  */
 export function resolveSkillIdentity(
   rawName: string,
@@ -193,16 +224,17 @@ export function resolveSkillIdentity(
       : []),
   ];
   for (const { origin, dir } of roots) {
-    const hash = hashFile(join(dir, '.claude', 'skills', parsed.skill, 'SKILL.md'));
-    if (hash !== undefined) return { origin, hash };
+    const file = readSkillFile(join(dir, '.claude', 'skills', parsed.skill, 'SKILL.md'));
+    if (file !== undefined) return { origin, ...file };
   }
   return {};
 }
 
 /**
  * The resolver the server uses. Under `highSecurity` it reads nothing, so the
- * run carries no identity; otherwise it hashes the skill file even when
- * `recordContent` is off, since the digest cannot reveal the file's text.
+ * run carries no identity; otherwise it hashes the skill file and reads its
+ * owner even when `recordContent` is off, since the digest cannot reveal the
+ * file's text and the owner is a cleaned name, like a plugin manifest's.
  */
 export function createSkillIdentityResolver(options: {
   readonly isHighSecurity: () => boolean;

@@ -184,6 +184,84 @@ describe('resolveSkillIdentity', () => {
     }
   });
 
+  describe('owner from the skill file', () => {
+    const withAuthor = (author: string, body = 'Body text.'): string =>
+      `---\nname: polish\ndescription: Polishes prose.\nmetadata:\n  author: ${author}\n  version: "1.0"\n---\n${body}\n`;
+
+    it("gives a user skill its frontmatter's metadata.author", () => {
+      writeSkill(home, 'polish', withAuthor('Ada Lovelace'));
+
+      expect(resolveSkillIdentity('polish', { homeDir: home })).toStrictEqual({
+        origin: 'user',
+        hash: expect.stringMatching(/^[0-9a-f]{12}$/),
+        owner: 'Ada Lovelace',
+      });
+    });
+
+    it("gives a repo skill its frontmatter's metadata.author", () => {
+      const repo = join(home, 'work', 'app');
+      mkdirSync(join(repo, '.git'), { recursive: true });
+      writeSkill(repo, 'polish', withAuthor('"Platform Team"'));
+
+      expect(resolveSkillIdentity('polish', { homeDir: home, cwd: repo })).toMatchObject({
+        origin: 'repo',
+        owner: 'Platform Team',
+      });
+    });
+
+    it('gives a skill without metadata.author no owner', () => {
+      writeSkill(home, 'polish', '---\nname: polish\ndescription: Polishes prose.\n---\nBody\n');
+
+      expect(resolveSkillIdentity('polish', { homeDir: home })).not.toHaveProperty('owner');
+    });
+
+    it.each([
+      ['flow mapping', '---\nmetadata: { author: Ada }\n---\n'],
+      ['single quotes', "---\nmetadata:\n  author: 'Ada'\n---\n"],
+      ['a trailing comment', '---\nmetadata:\n  author: Ada # owner\n---\n'],
+      ['CRLF line endings', '---\r\nmetadata:\r\n  author: Ada\r\n---\r\nBody\r\n'],
+      ['a byte order mark', '\uFEFF---\nmetadata:\n  author: Ada\n---\n'],
+      ['no body after the block', '---\nmetadata:\n  author: Ada\n---'],
+    ])('reads the author written with %s', (_form, content) => {
+      writeSkill(home, 'polish', content);
+
+      expect(resolveSkillIdentity('polish', { homeDir: home }).owner).toBe('Ada');
+    });
+
+    it.each([
+      ['an email', withAuthor('ada@example.com')],
+      ['a URL', withAuthor('https://github.com/ada')],
+      ['a number', withAuthor('42')],
+      ['a list', withAuthor('[Ada, Grace]')],
+      ['a top-level author', '---\nauthor: Ada\n---\n'],
+      ['invalid YAML', '---\nmetadata:\n  author: Ada\n   bad: [\n---\n'],
+      ['an unclosed block', '---\nmetadata:\n  author: Ada\n'],
+      ['a block that is not at the top', 'Intro\n---\nmetadata:\n  author: Ada\n---\n'],
+      ['an author only in the body', 'metadata:\n  author: Ada\n'],
+    ])('gives no owner for %s but still hashes the file', (_case, content) => {
+      writeSkill(home, 'polish', content);
+
+      const identity = resolveSkillIdentity('polish', { homeDir: home });
+
+      expect(identity).not.toHaveProperty('owner');
+      expect(identity.hash).toHaveLength(SKILL_HASH_LENGTH);
+    });
+
+    it('keeps the owner free of secrets and of the rest of the file', () => {
+      writeSkill(
+        home,
+        'polish',
+        withAuthor('Ada ghp_abcdefghijklmnopqrstuvwxyz0123456789', 'SECRET-INSTRUCTIONS'),
+      );
+
+      const identity = JSON.stringify(resolveSkillIdentity('polish', { homeDir: home }));
+
+      expect(identity).toContain('Ada');
+      expect(identity).not.toContain('ghp_abcdef');
+      expect(identity).not.toContain('SECRET');
+    });
+  });
+
   describe('plugin skills', () => {
     it('hashes the skill in the installed plugin and reports its manifest author', () => {
       installPlugin({
@@ -198,6 +276,38 @@ describe('resolveSkillIdentity', () => {
         hash: HELLO_HASH,
         owner: 'Jesse Vincent',
       });
+    });
+
+    it("prefers the skill file's metadata.author over the manifest author", () => {
+      installPlugin({
+        key: 'p@m',
+        installPath: join(home, 'p'),
+        skill: { name: 's', content: '---\nmetadata:\n  author: Grace Hopper\n---\n' },
+        author: { name: 'Ada Lovelace' },
+      });
+
+      expect(resolveSkillIdentity('p:s', { homeDir: home }).owner).toBe('Grace Hopper');
+    });
+
+    it('falls back to the manifest author when metadata.author cleans to nothing', () => {
+      installPlugin({
+        key: 'p@m',
+        installPath: join(home, 'p'),
+        skill: { name: 's', content: '---\nmetadata:\n  author: grace@example.com\n---\n' },
+        author: { name: 'Ada Lovelace' },
+      });
+
+      expect(resolveSkillIdentity('p:s', { homeDir: home }).owner).toBe('Ada Lovelace');
+    });
+
+    it('takes metadata.author when the manifest has no author', () => {
+      installPlugin({
+        key: 'p@m',
+        installPath: join(home, 'p'),
+        skill: { name: 's', content: '---\nmetadata:\n  author: Grace Hopper\n---\n' },
+      });
+
+      expect(resolveSkillIdentity('p:s', { homeDir: home }).owner).toBe('Grace Hopper');
     });
 
     it('drops an email from a string author', () => {
