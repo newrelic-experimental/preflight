@@ -255,7 +255,7 @@ export function toolCallToNrEvent(
     eventType: 'AiToolCall',
     event_version: 1,
     timestamp: record.timestamp,
-    tool: record.toolName,
+    tool: redactSensitive(record.toolName),
     tool_use_id: record.toolUseId,
     success: record.success,
     developer: attrs.developer,
@@ -266,7 +266,7 @@ export function toolCallToNrEvent(
 
   if (attrs.sessionTraceId != null) event.session_id = attrs.sessionTraceId;
   if (record.durationMs != null) event.duration_ms = record.durationMs;
-  if (record.errorType != null) event.error_type = record.errorType;
+  if (record.errorType != null) event.error_type = redactSensitive(record.errorType);
   // Tool error messages occasionally include URLs from failed curl commands
   // and similar — possible to embed an Authorization header or token query
   // string in the message. Same redaction policy as the tool-specific fields.
@@ -274,8 +274,8 @@ export function toolCallToNrEvent(
   if (record.inputSizeBytes != null) event.input_size_bytes = record.inputSizeBytes;
   if (record.outputSizeBytes != null) event.output_size_bytes = record.outputSizeBytes;
   if (record.inputHash != null) event.input_hash = record.inputHash;
-  if (typeof record.agentId === 'string') event.agent_id = record.agentId;
-  if (typeof record.agentType === 'string') event.agent_type = record.agentType;
+  if (typeof record.agentId === 'string') event.agent_id = redactSensitive(record.agentId);
+  if (typeof record.agentType === 'string') event.agent_type = redactSensitive(record.agentType);
 
   // Platform attribution — defaults to 'claude-code' for backward compatibility
   event.platform = typeof record.platform === 'string' ? record.platform : 'claude-code';
@@ -769,9 +769,9 @@ export function workflowRunToNrEvent(
     workflow_run_id: metrics.workflow_run_id,
     developer: attrs.developer,
     app_name: attrs.appName,
-    subagent_type: metrics.subagent_type ?? '',
+    subagent_type: redactSensitive(metrics.subagent_type ?? ''),
     agent_name: redactSensitive(metrics.agent_name ?? ''),
-    agent_model: metrics.agent_model ?? '',
+    agent_model: redactSensitive(metrics.agent_model ?? ''),
     // Same redaction policy as the AiToolCall path — Agent descriptions are
     // user-supplied prompts that occasionally contain secrets.
     agent_description: redactSensitive(metrics.agent_description ?? ''),
