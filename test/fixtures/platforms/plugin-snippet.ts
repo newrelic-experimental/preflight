@@ -5,10 +5,12 @@
  *
  * None of these tools has a hook command. opencode and Kilo hand a plugin's
  * `tool.execute.before` and `tool.execute.after` hooks an `input` and an
- * `output` object in-process, and Pi hands an extension's `tool_call` and
- * `tool_result` handlers an event and a `ctx`. A fixture records those
- * arguments, and the snippet turns them into the hook payloads it pipes to
- * `preflight-collector`.
+ * `output` object in-process, and its `event` hook each bus event, and Pi hands
+ * an extension's `tool_call` and `tool_result` handlers an event and a `ctx`. A
+ * fixture records those arguments, and the snippet turns them into the hook
+ * payloads it pipes to `preflight-collector`. An opencode or Kilo fixture also
+ * records each answer the plugin's `client.mcp.status()` gave, under that label,
+ * and the runner hands them back in order.
  */
 import { runInNewContext } from 'node:vm';
 
@@ -18,7 +20,12 @@ import { KiloCodeAdapter } from '../../../src/platforms/kilo-code-adapter.js';
 import { OpencodeAdapter } from '../../../src/platforms/opencode-adapter.js';
 import { PiAdapter } from '../../../src/platforms/pi-adapter.js';
 
-import { extensionEvent, pluginInput, type PlatformFixture } from './platform-fixture-schema.js';
+import {
+  extensionEvent,
+  pluginEventPart,
+  pluginInput,
+  type PlatformFixture,
+} from './platform-fixture-schema.js';
 
 type Payload = PlatformFixture['events'][number]['payload'];
 /** Calls the snippet's handler for one recorded event, keyed by the event's hook label. */
@@ -41,21 +48,51 @@ export interface SnippetCall {
 const PLUGIN_HOOKS: SnippetHooks = { pre: 'tool.execute.before', post: 'tool.execute.after' };
 const EXTENSION_HOOKS: SnippetHooks = { pre: 'tool_call', post: 'tool_result' };
 
-/** The `tool.execute.*` hooks an opencode-style plugin function returns, given `{input, output}`. */
-async function pluginHandlers(plugin: unknown): Promise<Handlers> {
-  const hooks = await (plugin as () => Promise<Record<string, Hook>>)();
-  return Object.fromEntries(
-    [PLUGIN_HOOKS.pre, PLUGIN_HOOKS.post].map((hook) => [
-      hook,
-      (p: Payload) => hooks[hook]!(p.input, p.output),
-    ]),
-  );
+/** The label of an opencode plugin's `event` hook, whose payload is `{event}`. */
+export const PLUGIN_EVENT_HOOK = 'event';
+/** The label of a recorded `client.mcp.status()` answer, whose payload is `{response}`. */
+const MCP_STATUS_LABEL = 'client.mcp.status';
+
+/**
+ * The `ctx.client` an opencode plugin gets, whose `mcp.status()` returns the
+ * recorded answers in order, and throws for one recorded as `{error}`.
+ * `unanswered` counts the calls past the last of them.
+ */
+function pluginClient(fixture: PlatformFixture): { client: unknown; unanswered: () => number } {
+  const answers = fixture.events.filter((e) => e.hook === MCP_STATUS_LABEL).map((e) => e.payload);
+  let unanswered = 0;
+  return {
+    client: {
+      mcp: {
+        status: async () => {
+          const answer = answers.shift();
+          if (answer === undefined) {
+            unanswered += 1;
+            throw new Error('No recorded client.mcp.status() answer left');
+          }
+          if ('error' in answer) throw new Error(String(answer.error));
+          return answer.response;
+        },
+      },
+    },
+    unanswered: () => unanswered,
+  };
 }
 
-/** An opencode plugin event's ids, which it holds inside `input`. */
+/** The hooks an opencode-style plugin function returns, each given its recorded payload. */
+async function pluginHandlers(plugin: unknown, client: unknown): Promise<Handlers> {
+  const hooks = await (plugin as (ctx: unknown) => Promise<Record<string, Hook>>)({ client });
+  return {
+    [PLUGIN_HOOKS.pre]: (p) => hooks[PLUGIN_HOOKS.pre]!(p.input, p.output),
+    [PLUGIN_HOOKS.post]: (p) => hooks[PLUGIN_HOOKS.post]!(p.input, p.output),
+    [PLUGIN_EVENT_HOOK]: (p) => hooks[PLUGIN_EVENT_HOOK]!({ event: p.event }, undefined),
+  };
+}
+
+/** An opencode plugin event's ids, which it holds inside `input`, or an `event` payload's part. */
 function pluginCall(payload: Payload): SnippetCall {
-  const input = pluginInput(payload);
-  return { tool: input?.tool, sessionId: input?.sessionID, callId: input?.callID };
+  const holder = pluginInput(payload) ?? pluginEventPart(payload);
+  return { tool: holder?.tool, sessionId: holder?.sessionID, callId: holder?.callID };
 }
 
 /**
@@ -69,6 +106,12 @@ function ctxFor(shape: ExtensionCtx, p: Payload): unknown {
   if (shape === 'none') return undefined;
   if (shape === 'no-session-manager') return {};
   return { sessionManager: { getSessionId: () => p.sessionId } };
+}
+
+/** What a snippet's handlers are given: Pi's `ctx` shape, and an opencode plugin's `client`. */
+interface HandlerContext {
+  readonly extensionCtx: ExtensionCtx;
+  readonly client: unknown;
 }
 
 /** The handlers a Pi extension registers with `pi.on()`, each given the recorded event. */
@@ -119,21 +162,23 @@ const SNIPPETS = {
   opencode: {
     instructions: () => new OpencodeAdapter().getHookInstallInstructions(),
     exportPrefix: 'export const PreflightPlugin = ',
-    handlers: (exported: unknown) => pluginHandlers(exported),
+    handlers: (exported: unknown, { client }: HandlerContext) => pluginHandlers(exported, client),
     hooks: PLUGIN_HOOKS,
     call: pluginCall,
   },
   kilocode: {
     instructions: () => new KiloCodeAdapter().getHookInstallInstructions(),
     exportPrefix: 'export default ',
-    handlers: (exported: unknown) => pluginHandlers((exported as { server: unknown }).server),
+    handlers: (exported: unknown, { client }: HandlerContext) =>
+      pluginHandlers((exported as { server: unknown }).server, client),
     hooks: PLUGIN_HOOKS,
     call: pluginCall,
   },
   pi: {
     instructions: () => new PiAdapter().getHookInstallInstructions(),
     exportPrefix: 'export default ',
-    handlers: (exported: unknown, ctx: ExtensionCtx) => extensionHandlers(exported, ctx),
+    handlers: (exported: unknown, { extensionCtx }: HandlerContext) =>
+      extensionHandlers(exported, extensionCtx),
     hooks: EXTENSION_HOOKS,
     call: extensionCall,
   },
@@ -224,22 +269,20 @@ function loadSnippet(
   platform: SnippetPlatform,
   failing: Readonly<Record<number, CollectorFailure>>,
 ): {
-  handlers: (ctx: ExtensionCtx) => Promise<Handlers>;
+  handlers: (context: HandlerContext) => Promise<Handlers>;
   sent: Sent[];
-  settled: () => number;
+  started: () => number;
   running: () => number;
   unhandledErrors: () => number;
 } {
   const sent: Sent[] = [];
   let running = 0;
-  let failed = 0;
   let started = 0;
   let unhandledErrors = 0;
   const spawn = (command: string, _args: unknown, options: { env?: Sent['env'] }) => {
     if (command !== 'preflight-collector') throw new Error(`Snippet spawned ${command}`);
     const failure = failing[started++];
     if (failure === 'no-stdin') {
-      failed += 1;
       return { on: () => undefined, stdin: null };
     }
     running += 1;
@@ -252,7 +295,6 @@ function loadSnippet(
     };
     if (failure === 'error') {
       setTimeout(() => {
-        failed += 1;
         running -= 1;
         emitError(listeners.error!);
       }, 1);
@@ -272,7 +314,6 @@ function loadSnippet(
           if (failure === 'error') return;
           if (failure === 'epipe') {
             setTimeout(() => {
-              failed += 1;
               running -= 1;
               emitError(stdinErrorListeners);
               for (const listener of listeners.close!) listener();
@@ -299,9 +340,10 @@ function loadSnippet(
   };
   runInNewContext(snippetScript(platform), context);
   return {
-    handlers: (ctx: ExtensionCtx) => SNIPPETS[platform].handlers(context.exported, ctx),
+    handlers: (handlerContext: HandlerContext) =>
+      SNIPPETS[platform].handlers(context.exported, handlerContext),
     sent,
-    settled: () => sent.length + failed,
+    started: () => started,
     running: () => running,
     unhandledErrors: () => unhandledErrors,
   };
@@ -313,8 +355,8 @@ const tick = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const DELIVERY_DEADLINE_MS = 2_000;
 
 /**
- * The hook payloads the snippet for `fixture`'s platform sends for every plugin
- * event in it, in the order its collectors wrote them, once the last one has exited.
+ * The hook payloads the snippet for `fixture`'s platform sends for the plugin
+ * events in it, in the order its collectors wrote them, once the last one has exited.
  */
 export async function runPluginSnippet(
   fixture: PlatformFixture,
@@ -326,23 +368,41 @@ export async function runPluginSnippet(
 ): Promise<readonly Sent[]> {
   const platform = fixture.meta.platform;
   snippetFor(platform);
-  const { handlers, sent, settled, running, unhandledErrors } = loadSnippet(
+  const { handlers, sent, started, running, unhandledErrors } = loadSnippet(
     platform as SnippetPlatform,
     options.failing ?? {},
   );
-  const byHook = await handlers(options.extensionCtx ?? 'session');
-  let reported = 0;
+  const { client, unanswered } = pluginClient(fixture);
+  const byHook = await handlers({ extensionCtx: options.extensionCtx ?? 'session', client });
   for (const event of fixture.events) {
+    if (event.hook === MCP_STATUS_LABEL) continue;
     const handler = byHook[event.hook];
-    if (handler === undefined) continue;
+    if (handler === undefined) throw new Error(`No ${platform} snippet handler for ${event.hook}`);
     await handler(event.payload);
-    reported += 1;
   }
-  // A snippet that queues its reports starts the next collector only after the last one exits.
+  // A snippet that queues its reports starts the next collector as soon as the
+  // last one exits, so two polls in a row with none running and none started
+  // mean it has nothing left to send. An event can send nothing, so the
+  // number of events does not say how many to wait for.
   const deadline = Date.now() + DELIVERY_DEADLINE_MS;
-  while ((settled() < reported || running() > 0) && Date.now() < deadline) await tick(5);
+  let idlePolls = 0;
+  let lastStarted = -1;
+  while (idlePolls < 2 && Date.now() < deadline) {
+    await tick(5);
+    const idle = running() === 0 && started() === lastStarted;
+    idlePolls = idle ? idlePolls + 1 : 0;
+    lastStarted = started();
+  }
+  if (idlePolls < 2) {
+    throw new Error(`The snippet's collectors were still running after ${DELIVERY_DEADLINE_MS} ms`);
+  }
   if (unhandledErrors() > 0) {
     throw new Error(`The snippet left ${unhandledErrors()} collector error event(s) unhandled`);
+  }
+  if (unanswered() > 0) {
+    throw new Error(
+      `The snippet asked client.mcp.status() ${unanswered()} more time(s) than recorded`,
+    );
   }
   return sent;
 }

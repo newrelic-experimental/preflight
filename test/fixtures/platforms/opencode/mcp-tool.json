@@ -3,13 +3,39 @@
     "platform": "opencode",
     "surface": "cli",
     "toolVersion": "1.19.6",
-    "capturedOn": "2026-12-29",
+    "capturedOn": "2026-12-30",
     "scenario": "mcp-tool",
     "description": "A call to a local stdio MCP echo server, then a todowrite",
     "hookLabelSource": "hook-command"
   },
   "hookEnvNames": ["OPENCODE", "OPENCODE_PID"],
   "events": [
+    {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c789b3f1001Xwr47huTfKSBfD",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "id": "prt_2c789b3f1001dOwPvjnlddy7jy",
+              "messageID": "msg_2c7897d14001IIHzflmO5mHdXr",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "type": "tool",
+              "tool": "echo_echo",
+              "callID": "call_fixture-call-0001",
+              "state": {
+                "status": "pending",
+                "input": {},
+                "raw": ""
+              }
+            },
+            "time": 1798644020209
+          }
+        }
+      }
+    },
     {
       "hook": "tool.execute.before",
       "payload": {
@@ -21,6 +47,48 @@
         "output": {
           "args": {
             "text": "hi"
+          }
+        }
+      }
+    },
+    {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c789b3f7001WdyHwGff3Ymehr",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "type": "tool",
+              "tool": "echo_echo",
+              "callID": "call_fixture-call-0001",
+              "state": {
+                "status": "running",
+                "input": {
+                  "text": "hi"
+                },
+                "time": {
+                  "start": 1798644020215
+                }
+              },
+              "id": "prt_2c789b3f1001dOwPvjnlddy7jy",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "messageID": "msg_2c7897d14001IIHzflmO5mHdXr"
+            },
+            "time": 1798644020215
+          }
+        }
+      }
+    },
+    {
+      "hook": "client.mcp.status",
+      "payload": {
+        "response": {
+          "data": {
+            "echo": {
+              "status": "connected"
+            }
           }
         }
       }
@@ -43,6 +111,68 @@
               "text": "hi"
             }
           ]
+        }
+      }
+    },
+    {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c789b3ff001zmpdN2ytKzex9t",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "type": "tool",
+              "tool": "echo_echo",
+              "callID": "call_fixture-call-0001",
+              "state": {
+                "status": "completed",
+                "input": {
+                  "text": "hi"
+                },
+                "output": "hi",
+                "metadata": {
+                  "truncated": false
+                },
+                "title": "",
+                "time": {
+                  "start": 1798644020215,
+                  "end": 1798644020223
+                }
+              },
+              "id": "prt_2c789b3f1001dOwPvjnlddy7jy",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "messageID": "msg_2c7897d14001IIHzflmO5mHdXr"
+            },
+            "time": 1798644020223
+          }
+        }
+      }
+    },
+    {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c789b91f001XjMGzKcNC7zB9I",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "id": "prt_2c789b91f001PJTL3cpT56yTg6",
+              "messageID": "msg_2c7897d14001IIHzflmO5mHdXr",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "type": "tool",
+              "tool": "todowrite",
+              "callID": "call_fixture-call-0002",
+              "state": {
+                "status": "pending",
+                "input": {},
+                "raw": ""
+              }
+            },
+            "time": 1798644021535
+          }
         }
       }
     },
@@ -96,6 +226,91 @@
               }
             ],
             "truncated": false
+          }
+        }
+      }
+    },
+    {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c789b92b001SCegTOH8gfs1zO",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "type": "tool",
+              "tool": "todowrite",
+              "callID": "call_fixture-call-0002",
+              "state": {
+                "status": "running",
+                "input": {
+                  "todos": [
+                    {
+                      "content": "Call the echo tool from the echo MCP server with the text hi",
+                      "priority": "high",
+                      "status": "completed"
+                    }
+                  ]
+                },
+                "time": {
+                  "start": 1798644021547
+                }
+              },
+              "id": "prt_2c789b91f001PJTL3cpT56yTg6",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "messageID": "msg_2c7897d14001IIHzflmO5mHdXr"
+            },
+            "time": 1798644021547
+          }
+        }
+      }
+    },
+    {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c789b92e001kG8IZRMYrI7GcW",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "type": "tool",
+              "tool": "todowrite",
+              "callID": "call_fixture-call-0002",
+              "state": {
+                "status": "completed",
+                "input": {
+                  "todos": [
+                    {
+                      "content": "Call the echo tool from the echo MCP server with the text hi",
+                      "priority": "high",
+                      "status": "completed"
+                    }
+                  ]
+                },
+                "output": "[\n  {\n    \"content\": \"Call the echo tool from the echo MCP server with the text hi\",\n    \"status\": \"completed\",\n    \"priority\": \"high\"\n  }\n]",
+                "metadata": {
+                  "todos": [
+                    {
+                      "content": "Call the echo tool from the echo MCP server with the text hi",
+                      "status": "completed",
+                      "priority": "high"
+                    }
+                  ],
+                  "truncated": false
+                },
+                "title": "0 todos",
+                "time": {
+                  "start": 1798644021547,
+                  "end": 1798644021550
+                }
+              },
+              "id": "prt_2c789b91f001PJTL3cpT56yTg6",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "messageID": "msg_2c7897d14001IIHzflmO5mHdXr"
+            },
+            "time": 1798644021550
           }
         }
       }

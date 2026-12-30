@@ -1427,6 +1427,11 @@ function processHook(raw: string, cliEvent?: string): void {
     // Kiro sends `success: false` for every non-zero exit, grep's exit 1
     // included, so a shell call with an exit code is judged by the same rule.
     const kiroExitCode = kiroShellExitCode(toolName, details);
+    // A shell call's `tool_response.exitCode` (which the opencode and Kilo plugin
+    // snippets send on an ordinary post) is judged the same way.
+    const outputMeta = extractOutputMeta(toolName, toolResponse, data.tool_input);
+    const shellExitCode =
+      kiroExitCode ?? (typeof outputMeta?.exitCode === 'number' ? outputMeta.exitCode : undefined);
     event = {
       mode: 'post' as const,
       tool: toolName,
@@ -1439,9 +1444,9 @@ function processHook(raw: string, cliEvent?: string): void {
           (data.tool_input as { command?: unknown } | undefined)?.command,
         )
           ? false
-          : kiroExitCode !== undefined
+          : shellExitCode !== undefined
             ? !isShellFailure(
-                kiroExitCode,
+                shellExitCode,
                 (data.tool_input as { command?: unknown } | undefined)?.command,
               )
             : typeof responseSuccess === 'boolean'
@@ -1464,7 +1469,6 @@ function processHook(raw: string, cliEvent?: string): void {
     if (postInputMeta !== undefined) event.toolInput = postInputMeta;
 
     // Store only the metadata fields needed for tool-specific parsing
-    const outputMeta = extractOutputMeta(toolName, toolResponse, data.tool_input);
     if (outputMeta !== undefined || textExitCode !== undefined || kiroExitCode !== undefined) {
       event.toolOutput = {
         ...outputMeta,

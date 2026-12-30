@@ -55,15 +55,26 @@ export function extensionEvent(
 }
 
 /**
+ * The message part an opencode plugin's `event` hook was handed in a `message.part.updated`
+ * event (`{event: {type, properties: {part}}}`). A tool part holds `{sessionID, callID, tool, state}`.
+ */
+export function pluginEventPart(
+  payload: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+  return asRecord(asRecord(asRecord(payload.event)?.properties)?.part);
+}
+
+/**
  * Every object in a payload that can hold a session or call id: the payload, an opencode
  * plugin event's `input` and `output.metadata` (where a `task` call names its subagent's
- * session), and a Pi payload's `event`.
+ * session), the part of an opencode `event` hook payload, and a Pi payload's `event`.
  */
 export function idCarriers(payload: Record<string, unknown>): Record<string, unknown>[] {
   return [
     payload,
     pluginInput(payload),
     asRecord(asRecord(payload.output)?.metadata),
+    pluginEventPart(payload),
     extensionEvent(payload),
   ].filter((obj): obj is Record<string, unknown> => obj !== undefined);
 }

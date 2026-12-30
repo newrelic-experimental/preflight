@@ -3,7 +3,7 @@
     "platform": "opencode",
     "surface": "cli",
     "toolVersion": "1.19.6",
-    "capturedOn": "2026-12-29",
+    "capturedOn": "2026-12-30",
     "scenario": "failed-edit-not-found",
     "description": "A read, then an edit whose text is not in the file",
     "hookLabelSource": "hook-command"
@@ -11,47 +11,27 @@
   "hookEnvNames": ["OPENCODE", "OPENCODE_PID"],
   "events": [
     {
-      "hook": "tool.execute.before",
+      "hook": "event",
       "payload": {
-        "input": {
-          "tool": "read",
-          "sessionID": "ses_00000000-0000-4000-8000-000000000001",
-          "callID": "call_fixture-call-0001"
-        },
-        "output": {
-          "args": {
-            "filePath": "/work/project/notes.txt"
-          }
-        }
-      }
-    },
-    {
-      "hook": "tool.execute.after",
-      "payload": {
-        "input": {
-          "tool": "read",
-          "sessionID": "ses_00000000-0000-4000-8000-000000000001",
-          "callID": "call_fixture-call-0001",
-          "args": {
-            "filePath": "/work/project/notes.txt"
-          }
-        },
-        "output": {
-          "title": "notes.txt",
-          "output": "<path>/work/project/notes.txt</path>\n<type>file</type>\n<content>\n1: alpha\n2: beta\n3: gamma\n\n(End of file - total 3 lines)\n</content>",
-          "metadata": {
-            "preview": "alpha\nbeta\ngamma",
-            "truncated": false,
-            "loaded": [],
-            "display": {
-              "type": "file",
-              "path": "/work/project/notes.txt",
-              "text": "alpha\nbeta\ngamma",
-              "lineStart": 1,
-              "lineEnd": 3,
-              "totalLines": 3,
-              "truncated": false
-            }
+        "event": {
+          "id": "evt_2c7896a0c00139vFJb0JIiJJjA",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "id": "prt_2c7896a0c001YUa0xB1fMNQEIA",
+              "messageID": "msg_2c7895f7e001l6QMpaFUpUbY7L",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "type": "tool",
+              "tool": "edit",
+              "callID": "call_fixture-call-0001",
+              "state": {
+                "status": "pending",
+                "input": {},
+                "raw": ""
+              }
+            },
+            "time": 1798644001292
           }
         }
       }
@@ -62,13 +42,244 @@
         "input": {
           "tool": "edit",
           "sessionID": "ses_00000000-0000-4000-8000-000000000001",
-          "callID": "call_fixture-call-0002"
+          "callID": "call_fixture-call-0001"
         },
         "output": {
           "args": {
             "filePath": "/work/project/notes.txt",
             "oldString": "zeta",
             "newString": "ZETA"
+          }
+        }
+      }
+    },
+    {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c7896a11001qQnWf5t643PmIT",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "type": "tool",
+              "tool": "edit",
+              "callID": "call_fixture-call-0001",
+              "state": {
+                "status": "running",
+                "input": {
+                  "filePath": "/work/project/notes.txt",
+                  "oldString": "zeta",
+                  "newString": "ZETA"
+                },
+                "time": {
+                  "start": 1798644001297
+                }
+              },
+              "id": "prt_2c7896a0c001YUa0xB1fMNQEIA",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "messageID": "msg_2c7895f7e001l6QMpaFUpUbY7L"
+            },
+            "time": 1798644001297
+          }
+        }
+      }
+    },
+    {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c7896a150012iMj4a7ZulS8a4",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "type": "tool",
+              "tool": "edit",
+              "callID": "call_fixture-call-0001",
+              "state": {
+                "status": "error",
+                "input": {
+                  "filePath": "/work/project/notes.txt",
+                  "oldString": "zeta",
+                  "newString": "ZETA"
+                },
+                "error": "Could not find oldString in the file. It must match exactly, including whitespace, indentation, and line endings.",
+                "time": {
+                  "start": 1798644001297,
+                  "end": 1798644001301
+                }
+              },
+              "id": "prt_2c7896a0c001YUa0xB1fMNQEIA",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "messageID": "msg_2c7895f7e001l6QMpaFUpUbY7L"
+            },
+            "time": 1798644001301
+          }
+        }
+      }
+    },
+    {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c7896e0d001sd34qcpzECECB1",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "id": "prt_2c7896e0d001YZQM9LNQhftMUS",
+              "messageID": "msg_2c7895f7e001l6QMpaFUpUbY7L",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "type": "tool",
+              "tool": "todowrite",
+              "callID": "call_fixture-call-0002",
+              "state": {
+                "status": "pending",
+                "input": {},
+                "raw": ""
+              }
+            },
+            "time": 1798644002317
+          }
+        }
+      }
+    },
+    {
+      "hook": "tool.execute.before",
+      "payload": {
+        "input": {
+          "tool": "todowrite",
+          "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+          "callID": "call_fixture-call-0002"
+        },
+        "output": {
+          "args": {
+            "todos": [
+              {
+                "content": "Edit notes.txt to replace zeta with ZETA",
+                "priority": "high",
+                "status": "completed"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "hook": "tool.execute.after",
+      "payload": {
+        "input": {
+          "tool": "todowrite",
+          "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+          "callID": "call_fixture-call-0002",
+          "args": {
+            "todos": [
+              {
+                "content": "Edit notes.txt to replace zeta with ZETA",
+                "priority": "high",
+                "status": "completed"
+              }
+            ]
+          }
+        },
+        "output": {
+          "title": "0 todos",
+          "output": "[\n  {\n    \"content\": \"Edit notes.txt to replace zeta with ZETA\",\n    \"status\": \"completed\",\n    \"priority\": \"high\"\n  }\n]",
+          "metadata": {
+            "todos": [
+              {
+                "content": "Edit notes.txt to replace zeta with ZETA",
+                "status": "completed",
+                "priority": "high"
+              }
+            ],
+            "truncated": false
+          }
+        }
+      }
+    },
+    {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c7896e13001ana3vauEwg32QY",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "type": "tool",
+              "tool": "todowrite",
+              "callID": "call_fixture-call-0002",
+              "state": {
+                "status": "running",
+                "input": {
+                  "todos": [
+                    {
+                      "content": "Edit notes.txt to replace zeta with ZETA",
+                      "priority": "high",
+                      "status": "completed"
+                    }
+                  ]
+                },
+                "time": {
+                  "start": 1798644002323
+                }
+              },
+              "id": "prt_2c7896e0d001YZQM9LNQhftMUS",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "messageID": "msg_2c7895f7e001l6QMpaFUpUbY7L"
+            },
+            "time": 1798644002323
+          }
+        }
+      }
+    },
+    {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c7896e16001xut2EBokZ1HzJG",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "type": "tool",
+              "tool": "todowrite",
+              "callID": "call_fixture-call-0002",
+              "state": {
+                "status": "completed",
+                "input": {
+                  "todos": [
+                    {
+                      "content": "Edit notes.txt to replace zeta with ZETA",
+                      "priority": "high",
+                      "status": "completed"
+                    }
+                  ]
+                },
+                "output": "[\n  {\n    \"content\": \"Edit notes.txt to replace zeta with ZETA\",\n    \"status\": \"completed\",\n    \"priority\": \"high\"\n  }\n]",
+                "metadata": {
+                  "todos": [
+                    {
+                      "content": "Edit notes.txt to replace zeta with ZETA",
+                      "status": "completed",
+                      "priority": "high"
+                    }
+                  ],
+                  "truncated": false
+                },
+                "title": "0 todos",
+                "time": {
+                  "start": 1798644002323,
+                  "end": 1798644002326
+                }
+              },
+              "id": "prt_2c7896e0d001YZQM9LNQhftMUS",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "messageID": "msg_2c7895f7e001l6QMpaFUpUbY7L"
+            },
+            "time": 1798644002326
           }
         }
       }

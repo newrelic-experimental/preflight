@@ -3,13 +3,39 @@
     "platform": "opencode",
     "surface": "cli",
     "toolVersion": "1.19.6",
-    "capturedOn": "2026-12-29",
+    "capturedOn": "2026-12-30",
     "scenario": "failed-shell-missing-read",
     "description": "A shell command exiting 3, then a read of a missing file",
     "hookLabelSource": "hook-command"
   },
   "hookEnvNames": ["OPENCODE", "OPENCODE_PID"],
   "events": [
+    {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c7894b3f001KgxDUpeeuHjBc3",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "id": "prt_2c7894b3f001aMgkC34bKHOzEK",
+              "messageID": "msg_2c788ea07001U4V3fFjK1jtTHw",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "type": "tool",
+              "tool": "bash",
+              "callID": "call_fixture-call-0001",
+              "state": {
+                "status": "pending",
+                "input": {},
+                "raw": ""
+              }
+            },
+            "time": 1798643993407
+          }
+        }
+      }
+    },
     {
       "hook": "tool.execute.before",
       "payload": {
@@ -21,6 +47,69 @@
         "output": {
           "args": {
             "command": "exit 3"
+          }
+        }
+      }
+    },
+    {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c7894b4700105C4fKkHjAD3kh",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "type": "tool",
+              "tool": "bash",
+              "callID": "call_fixture-call-0001",
+              "state": {
+                "status": "running",
+                "input": {
+                  "command": "exit 3"
+                },
+                "time": {
+                  "start": 1798643993415
+                }
+              },
+              "id": "prt_2c7894b3f001aMgkC34bKHOzEK",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "messageID": "msg_2c788ea07001U4V3fFjK1jtTHw"
+            },
+            "time": 1798643993415
+          }
+        }
+      }
+    },
+    {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c7894b5f001DAK05L6KRVE191",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "type": "tool",
+              "tool": "bash",
+              "callID": "call_fixture-call-0001",
+              "state": {
+                "metadata": {
+                  "output": ""
+                },
+                "status": "running",
+                "input": {
+                  "command": "exit 3"
+                },
+                "time": {
+                  "start": 1798643993415
+                }
+              },
+              "id": "prt_2c7894b3f001aMgkC34bKHOzEK",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "messageID": "msg_2c788ea07001U4V3fFjK1jtTHw"
+            },
+            "time": 1798643993439
           }
         }
       }
@@ -48,6 +137,70 @@
       }
     },
     {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c7894b72001411vCCo3mZKMdn",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "type": "tool",
+              "tool": "bash",
+              "callID": "call_fixture-call-0001",
+              "state": {
+                "status": "completed",
+                "input": {
+                  "command": "exit 3"
+                },
+                "output": "(no output)",
+                "metadata": {
+                  "output": "(no output)",
+                  "exit": 3,
+                  "truncated": false
+                },
+                "title": "exit 3",
+                "time": {
+                  "start": 1798643993415,
+                  "end": 1798643993458
+                }
+              },
+              "id": "prt_2c7894b3f001aMgkC34bKHOzEK",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "messageID": "msg_2c788ea07001U4V3fFjK1jtTHw"
+            },
+            "time": 1798643993458
+          }
+        }
+      }
+    },
+    {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c7894e51001uz4Hvhm7ZAJLx1",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "id": "prt_2c7894e510014KXvDNqC0G2RkD",
+              "messageID": "msg_2c788ea07001U4V3fFjK1jtTHw",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "type": "tool",
+              "tool": "read",
+              "callID": "call_fixture-call-0002",
+              "state": {
+                "status": "pending",
+                "input": {},
+                "raw": ""
+              }
+            },
+            "time": 1798643994193
+          }
+        }
+      }
+    },
+    {
       "hook": "tool.execute.before",
       "payload": {
         "input": {
@@ -58,6 +211,233 @@
         "output": {
           "args": {
             "filePath": "/work/project/missing.txt"
+          }
+        }
+      }
+    },
+    {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c7894e58001VZFSc7TKpVZu4W",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "type": "tool",
+              "tool": "read",
+              "callID": "call_fixture-call-0002",
+              "state": {
+                "status": "running",
+                "input": {
+                  "filePath": "/work/project/missing.txt"
+                },
+                "time": {
+                  "start": 1798643994200
+                }
+              },
+              "id": "prt_2c7894e510014KXvDNqC0G2RkD",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "messageID": "msg_2c788ea07001U4V3fFjK1jtTHw"
+            },
+            "time": 1798643994200
+          }
+        }
+      }
+    },
+    {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c7894e5c001x525vd1jaSYMRD",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "type": "tool",
+              "tool": "read",
+              "callID": "call_fixture-call-0002",
+              "state": {
+                "status": "error",
+                "input": {
+                  "filePath": "/work/project/missing.txt"
+                },
+                "error": "File not found: /work/project/missing.txt",
+                "time": {
+                  "start": 1798643994200,
+                  "end": 1798643994203
+                }
+              },
+              "id": "prt_2c7894e510014KXvDNqC0G2RkD",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "messageID": "msg_2c788ea07001U4V3fFjK1jtTHw"
+            },
+            "time": 1798643994204
+          }
+        }
+      }
+    },
+    {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c7895443001sogGegHHdZvbX6",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "id": "prt_2c78954420017KzXoxPJH3P516",
+              "messageID": "msg_2c788ea07001U4V3fFjK1jtTHw",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "type": "tool",
+              "tool": "todowrite",
+              "callID": "call_fixture-call-0003",
+              "state": {
+                "status": "pending",
+                "input": {},
+                "raw": ""
+              }
+            },
+            "time": 1798643995715
+          }
+        }
+      }
+    },
+    {
+      "hook": "tool.execute.before",
+      "payload": {
+        "input": {
+          "tool": "todowrite",
+          "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+          "callID": "call_fixture-call-0003"
+        },
+        "output": {
+          "args": {
+            "todos": [
+              {
+                "content": "Run the shell command: exit 3. Then read the file missing.txt, which does not exist. Do not retry anything.",
+                "priority": "high",
+                "status": "completed"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "hook": "tool.execute.after",
+      "payload": {
+        "input": {
+          "tool": "todowrite",
+          "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+          "callID": "call_fixture-call-0003",
+          "args": {
+            "todos": [
+              {
+                "content": "Run the shell command: exit 3. Then read the file missing.txt, which does not exist. Do not retry anything.",
+                "priority": "high",
+                "status": "completed"
+              }
+            ]
+          }
+        },
+        "output": {
+          "title": "0 todos",
+          "output": "[\n  {\n    \"content\": \"Run the shell command: exit 3. Then read the file missing.txt, which does not exist. Do not retry anything.\",\n    \"status\": \"completed\",\n    \"priority\": \"high\"\n  }\n]",
+          "metadata": {
+            "todos": [
+              {
+                "content": "Run the shell command: exit 3. Then read the file missing.txt, which does not exist. Do not retry anything.",
+                "status": "completed",
+                "priority": "high"
+              }
+            ],
+            "truncated": false
+          }
+        }
+      }
+    },
+    {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c789544b0012Vn3oXAL1z9pyE",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "type": "tool",
+              "tool": "todowrite",
+              "callID": "call_fixture-call-0003",
+              "state": {
+                "status": "running",
+                "input": {
+                  "todos": [
+                    {
+                      "content": "Run the shell command: exit 3. Then read the file missing.txt, which does not exist. Do not retry anything.",
+                      "priority": "high",
+                      "status": "completed"
+                    }
+                  ]
+                },
+                "time": {
+                  "start": 1798643995723
+                }
+              },
+              "id": "prt_2c78954420017KzXoxPJH3P516",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "messageID": "msg_2c788ea07001U4V3fFjK1jtTHw"
+            },
+            "time": 1798643995723
+          }
+        }
+      }
+    },
+    {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c789544d001kU4ZvLh65MFwT3",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "type": "tool",
+              "tool": "todowrite",
+              "callID": "call_fixture-call-0003",
+              "state": {
+                "status": "completed",
+                "input": {
+                  "todos": [
+                    {
+                      "content": "Run the shell command: exit 3. Then read the file missing.txt, which does not exist. Do not retry anything.",
+                      "priority": "high",
+                      "status": "completed"
+                    }
+                  ]
+                },
+                "output": "[\n  {\n    \"content\": \"Run the shell command: exit 3. Then read the file missing.txt, which does not exist. Do not retry anything.\",\n    \"status\": \"completed\",\n    \"priority\": \"high\"\n  }\n]",
+                "metadata": {
+                  "todos": [
+                    {
+                      "content": "Run the shell command: exit 3. Then read the file missing.txt, which does not exist. Do not retry anything.",
+                      "status": "completed",
+                      "priority": "high"
+                    }
+                  ],
+                  "truncated": false
+                },
+                "title": "0 todos",
+                "time": {
+                  "start": 1798643995723,
+                  "end": 1798643995724
+                }
+              },
+              "id": "prt_2c78954420017KzXoxPJH3P516",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "messageID": "msg_2c788ea07001U4V3fFjK1jtTHw"
+            },
+            "time": 1798643995725
           }
         }
       }

@@ -570,6 +570,24 @@ describe('collector-script', () => {
       expect(event.toolOutput).toEqual({ exitCode: 0 });
     });
 
+    it.each([
+      ['exit 3', 3, false],
+      ['grep milk notes.txt', 1, true],
+      ['ls', 0, true],
+    ])(
+      'records a shell post for `%s` that reports exit code %d with success %s',
+      (command, exitCode, success) => {
+        processHook(
+          makePostToolUse({
+            tool_name: 'Bash',
+            tool_input: { command },
+            tool_response: { exitCode },
+          }),
+        );
+        expect(readBufferEvents()[0]).toMatchObject({ success, toolOutput: { exitCode } });
+      },
+    );
+
     it('keeps only the PR number and repo from a gh pr create URL, never the output text', () => {
       const response = {
         stdout: 'Creating pull request for fix into main\n\nhttps://github.com/acme/app/pull/42\n',
