@@ -21,7 +21,7 @@ import {
 } from '../core/index.js';
 
 const logger = createLogger('nr-ingest');
-import { redactSensitive } from '../config.js';
+import { redactSensitive, redactStringValues } from '../config.js';
 import { isSyntheticSessionId, isUnscopedAggregatorSessionId } from '../hooks/session-resolver.js';
 import { VERSION } from '../version.js';
 import type { SkillStamp, ToolCallRecord, SubagentTokenEvent } from '../storage/types.js';
@@ -1518,6 +1518,9 @@ export class NrIngestManager {
    * event-type-level only). Neither `HarvestScheduler.addEvent()` nor
    * `TierLocalWriter.addEvent()` mutates it.
    *
+   * Every string value is redacted once, before the fan-out, so no serializer can
+   * send one unredacted whichever tier or transport receives it.
+   *
    * The stamp is spread last so no caller-supplied field can override it.
    *
    * An event whose type matches no tier is dropped silently: a narrow tier
@@ -1525,7 +1528,7 @@ export class NrIngestManager {
    * flood stderr at tool-call volume.
    */
   private routeEvent(event: NrEventData): void {
-    const stamped: NrEventData = { ...event, ...INSTRUMENTATION_ATTRIBUTES };
+    const stamped: NrEventData = { ...redactStringValues(event), ...INSTRUMENTATION_ATTRIBUTES };
     const rawEventType = event.eventType;
     const eventType = typeof rawEventType === 'string' ? rawEventType : '';
     for (const tierName of this.router.resolveEventType(eventType)) {
@@ -1993,8 +1996,9 @@ export class NrIngestManager {
     value: number,
     attributes?: Record<string, string | number>,
   ): void {
+    const redacted = attributes === undefined ? undefined : redactStringValues(attributes);
     for (const scheduler of this.metricSchedulers) {
-      scheduler.recordMetric(name, value, attributes);
+      scheduler.recordMetric(name, value, redacted);
     }
   }
 
