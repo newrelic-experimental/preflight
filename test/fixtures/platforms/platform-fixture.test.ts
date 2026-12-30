@@ -10,6 +10,7 @@ import {
   listPlatformFixtures,
   loadPlatformFixture,
   parsePlatformFixture,
+  pluginEventPart,
   pluginInput,
 } from './platform-fixture.js';
 import {
@@ -77,9 +78,16 @@ describe.each(listPlatformFixtures())('corpus fixture %s/%s', (platform, scenari
   it('numbers its session ids consecutively from the first event', () => {
     const ids = [
       ...new Set(
-        fixture.events.map((e) =>
-          String(e.payload.session_id ?? e.payload.sessionId ?? pluginInput(e.payload)?.sessionID),
-        ),
+        fixture.events
+          .map(
+            (e) =>
+              e.payload.session_id ??
+              e.payload.sessionId ??
+              (pluginInput(e.payload) ?? pluginEventPart(e.payload))?.sessionID,
+          )
+          // A recorded `client.mcp.status()` answer names no session.
+          .filter((id) => id !== undefined)
+          .map(String),
       ),
     ];
     expect(ids[0]).toMatch(/00000000-0000-4000-8000-000000000001$/);

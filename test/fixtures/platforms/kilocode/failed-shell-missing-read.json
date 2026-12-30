@@ -19,6 +19,32 @@
   ],
   "events": [
     {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c78b34f2001d3lYt7HpCanC8Z",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "id": "prt_2c78b34f2001Krg4rgXpFU9FQs",
+              "messageID": "msg_2c78a34cb001wKResTIQeWGDCh",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "type": "tool",
+              "tool": "bash",
+              "callID": "call_fixture-call-0001",
+              "state": {
+                "status": "pending",
+                "input": {},
+                "raw": ""
+              }
+            },
+            "time": 1798644118770
+          }
+        }
+      }
+    },
+    {
       "hook": "tool.execute.before",
       "payload": {
         "input": {
@@ -29,6 +55,107 @@
         "output": {
           "args": {
             "command": "exit 3"
+          }
+        }
+      }
+    },
+    {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c78b34fc0017KySyj3VWoG4Dl",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "type": "tool",
+              "tool": "bash",
+              "callID": "call_fixture-call-0001",
+              "state": {
+                "status": "running",
+                "input": {
+                  "command": "exit 3"
+                },
+                "time": {
+                  "start": 1798644118780
+                }
+              },
+              "id": "prt_2c78b34f2001Krg4rgXpFU9FQs",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "messageID": "msg_2c78a34cb001wKResTIQeWGDCh"
+            },
+            "time": 1798644118780
+          }
+        }
+      }
+    },
+    {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c78b3536001vTYLY1qddBeOZo",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "type": "tool",
+              "tool": "bash",
+              "callID": "call_fixture-call-0001",
+              "state": {
+                "status": "running",
+                "input": {
+                  "command": "exit 3"
+                },
+                "time": {
+                  "start": 1798644118780
+                },
+                "metadata": {
+                  "approval": {
+                    "source": "manual"
+                  }
+                }
+              },
+              "id": "prt_2c78b34f2001Krg4rgXpFU9FQs",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "messageID": "msg_2c78a34cb001wKResTIQeWGDCh"
+            },
+            "time": 1798644118838
+          }
+        }
+      }
+    },
+    {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c78b353b001T7Ai5LZB0M1eW5",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "type": "tool",
+              "tool": "bash",
+              "callID": "call_fixture-call-0001",
+              "state": {
+                "status": "running",
+                "input": {
+                  "command": "exit 3"
+                },
+                "time": {
+                  "start": 1798644118780
+                },
+                "metadata": {
+                  "output": "",
+                  "approval": {
+                    "source": "manual"
+                  }
+                }
+              },
+              "id": "prt_2c78b34f2001Krg4rgXpFU9FQs",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "messageID": "msg_2c78a34cb001wKResTIQeWGDCh"
+            },
+            "time": 1798644118843
           }
         }
       }
@@ -57,6 +184,110 @@
       }
     },
     {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c78b3553001C6wcXYZ0dQ6Ouk",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "type": "tool",
+              "tool": "bash",
+              "callID": "call_fixture-call-0001",
+              "state": {
+                "status": "running",
+                "input": {
+                  "command": "exit 3"
+                },
+                "time": {
+                  "start": 1798644118780
+                },
+                "metadata": {
+                  "output": "(no output)",
+                  "approval": {
+                    "source": "manual"
+                  }
+                }
+              },
+              "id": "prt_2c78b34f2001Krg4rgXpFU9FQs",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "messageID": "msg_2c78a34cb001wKResTIQeWGDCh"
+            },
+            "time": 1798644118867
+          }
+        }
+      }
+    },
+    {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c78b355b001Eeoh7uQkEtKGpJ",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "type": "tool",
+              "tool": "bash",
+              "callID": "call_fixture-call-0001",
+              "state": {
+                "status": "completed",
+                "input": {
+                  "command": "exit 3"
+                },
+                "output": "(no output)",
+                "metadata": {
+                  "output": "(no output)",
+                  "exit": 3,
+                  "description": "exit 3",
+                  "truncated": false,
+                  "approval": {
+                    "source": "manual"
+                  }
+                },
+                "title": "exit 3",
+                "time": {
+                  "start": 1798644118780,
+                  "end": 1798644118875
+                }
+              },
+              "id": "prt_2c78b34f2001Krg4rgXpFU9FQs",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "messageID": "msg_2c78a34cb001wKResTIQeWGDCh"
+            },
+            "time": 1798644118875
+          }
+        }
+      }
+    },
+    {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c78b38d30013Tyg3WWu1Y5ph4",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "id": "prt_2c78b38d30012u8Z5w95BeKhBB",
+              "messageID": "msg_2c78a34cb001wKResTIQeWGDCh",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "type": "tool",
+              "tool": "read",
+              "callID": "call_fixture-call-0002",
+              "state": {
+                "status": "pending",
+                "input": {},
+                "raw": ""
+              }
+            },
+            "time": 1798644119763
+          }
+        }
+      }
+    },
+    {
       "hook": "tool.execute.before",
       "payload": {
         "input": {
@@ -67,6 +298,120 @@
         "output": {
           "args": {
             "filePath": "/work/project/missing.txt"
+          }
+        }
+      }
+    },
+    {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c78b38d8001jF8kSP3L9xTSv7",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "type": "tool",
+              "tool": "read",
+              "callID": "call_fixture-call-0002",
+              "state": {
+                "status": "running",
+                "input": {
+                  "filePath": "/work/project/missing.txt"
+                },
+                "time": {
+                  "start": 1798644119768
+                }
+              },
+              "id": "prt_2c78b38d30012u8Z5w95BeKhBB",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "messageID": "msg_2c78a34cb001wKResTIQeWGDCh"
+            },
+            "time": 1798644119768
+          }
+        }
+      }
+    },
+    {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c78b38df0015lxsUQ1PscgN23",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "type": "tool",
+              "tool": "read",
+              "callID": "call_fixture-call-0002",
+              "state": {
+                "status": "running",
+                "input": {
+                  "filePath": "/work/project/missing.txt"
+                },
+                "time": {
+                  "start": 1798644119768
+                },
+                "metadata": {
+                  "approval": {
+                    "source": "agent",
+                    "agent": "code",
+                    "rule": {
+                      "permission": "read",
+                      "pattern": "*",
+                      "action": "allow"
+                    }
+                  }
+                }
+              },
+              "id": "prt_2c78b38d30012u8Z5w95BeKhBB",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "messageID": "msg_2c78a34cb001wKResTIQeWGDCh"
+            },
+            "time": 1798644119775
+          }
+        }
+      }
+    },
+    {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c78b38e20018IPj5N9kKZ1Cfg",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "type": "tool",
+              "tool": "read",
+              "callID": "call_fixture-call-0002",
+              "state": {
+                "status": "error",
+                "input": {
+                  "filePath": "/work/project/missing.txt"
+                },
+                "error": "File not found: /work/project/missing.txt",
+                "metadata": {
+                  "approval": {
+                    "source": "agent",
+                    "agent": "code",
+                    "rule": {
+                      "permission": "read",
+                      "pattern": "*",
+                      "action": "allow"
+                    }
+                  }
+                },
+                "time": {
+                  "start": 1798644119768,
+                  "end": 1798644119778
+                }
+              },
+              "id": "prt_2c78b38d30012u8Z5w95BeKhBB",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "messageID": "msg_2c78a34cb001wKResTIQeWGDCh"
+            },
+            "time": 1798644119778
           }
         }
       }

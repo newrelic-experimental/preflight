@@ -8,9 +8,11 @@ import {
   hookStdin,
   listPlatformFixtures,
   loadPlatformFixture,
+  pluginEventPart,
   type PlatformFixture,
 } from '../../test/fixtures/platforms/platform-fixture.js';
 import {
+  PLUGIN_EVENT_HOOK,
   runPluginSnippet,
   snippetCall,
   snippetHooks,
@@ -1251,18 +1253,35 @@ describe.each(listPlatformFixtures().filter(([platform]) => SNIPPET_PLATFORMS.in
       expect(lines.length).toBeGreaterThan(0);
       expect(new Set(lines.map((l) => l.platform))).toEqual(new Set([platform]));
       expect(new Set(lines.map((l) => l.sessionId))).toEqual(
-        new Set(fixture.events.map((e) => snippetCall(platform, e.payload).sessionId)),
+        new Set(
+          fixture.events
+            .map((e) => snippetCall(platform, e.payload).sessionId)
+            // A recorded `client.mcp.status()` answer names no session.
+            .filter((id) => id !== undefined),
+        ),
       );
     });
 
     it('records a pre for every call the tool started and a post for every one it finished', async () => {
       const fixture = loadPlatformFixture(platform, scenario);
       const lines = await replayPlugin(platform, scenario);
-      const callIds = (hook: string) =>
-        eventsFor(fixture, hook).map((e) => snippetCall(platform, e.payload).callId);
       const hooks = snippetHooks(platform);
-      expect(toolLines(lines, 'pre').map((l) => l.toolUseId)).toEqual(callIds(hooks.pre));
-      expect(toolLines(lines, 'post').map((l) => l.toolUseId)).toEqual(callIds(hooks.post));
+      const started = eventsFor(fixture, hooks.pre).map(
+        (e) => snippetCall(platform, e.payload).callId,
+      );
+      // A started call finishes with a post, or, in opencode and Kilo, with its part erroring.
+      const running = new Set(started);
+      const finished = fixture.events.flatMap(({ hook, payload }) => {
+        const { callId } = snippetCall(platform, payload);
+        const errored =
+          hook === PLUGIN_EVENT_HOOK &&
+          (pluginEventPart(payload)?.state as { status?: string } | undefined)?.status === 'error';
+        if ((hook !== hooks.post && !errored) || !running.has(callId)) return [];
+        running.delete(callId);
+        return [callId];
+      });
+      expect(toolLines(lines, 'pre').map((l) => l.toolUseId)).toEqual(started);
+      expect(toolLines(lines, 'post').map((l) => l.toolUseId)).toEqual(finished);
     });
 
     it("writes each call's pre before its post, even when the pre's collector is slower", async () => {
@@ -1280,23 +1299,45 @@ describe.each(listPlatformFixtures().filter(([platform]) => SNIPPET_PLATFORMS.in
 const OPENCODE_PLATFORMS = ['opencode', 'kilocode'];
 
 describe.each(OPENCODE_PLATFORMS)('collector replaying %s file and shell tools', (platform) => {
-  it('records the file of a read and an edit, and the command of a shell call', async () => {
+  it('records the file of a read, the file and sizes of an edit, and the command of a shell call', async () => {
     const pre = toolLines(await replayPlugin(platform, 'read-edit-shell'), 'pre');
     expect(pre.map((l) => [l.tool, l.toolInput])).toEqual([
       ['Read', { file_path: '/work/project/notes.txt' }],
-      // The snippet forwards only the file of an edit, so no sizes are recorded.
-      ['Edit', { file_path: '/work/project/notes.txt' }],
+      [
+        'Edit',
+        {
+          file_path: '/work/project/notes.txt',
+          oldStringLength: 4,
+          oldLineCount: 1,
+          newStringLength: 4,
+          newLineCount: 1,
+          isDelete: false,
+        },
+      ],
       ['Bash', expect.objectContaining({ command: 'wc -l notes.txt' })],
     ]);
   });
 
-  it('records the file of a write, and the pattern of a glob and a grep', async () => {
+  it('records the exit code 0 of a shell call that succeeded', async () => {
+    const posts = toolLines(await replayPlugin(platform, 'read-edit-shell'), 'post');
+    expect(posts.find((l) => l.tool === 'Bash')).toMatchObject({
+      success: true,
+      toolOutput: { exitCode: 0 },
+    });
+  });
+
+  it('records the file and size of a write, and the pattern of a glob and a grep', async () => {
     const pre = toolLines(await replayPlugin(platform, 'write-glob-grep'), 'pre');
     expect(pre.map((l) => [l.tool, l.toolInput])).toEqual([
-      ['Write', { file_path: '/work/project/todo.txt' }],
+      ['Write', { file_path: '/work/project/todo.txt', contentLength: 8, lineCount: 1 }],
       ['Glob', { pattern: '*.txt' }],
       ['Grep', expect.objectContaining({ pattern: 'milk' })],
     ]);
+  });
+
+  it('records the match count of a grep', async () => {
+    const posts = toolLines(await replayPlugin(platform, 'write-glob-grep'), 'post');
+    expect(posts.find((l) => l.tool === 'Grep')?.toolOutput).toEqual({ grepMatchCount: 1 });
   });
 
   it('records the name of a skill the skill tool loaded', async () => {
@@ -1336,38 +1377,59 @@ describe.each(OPENCODE_PLATFORMS)('collector replaying %s file and shell tools',
 describe('collector replaying MCP calls through the plugin snippet', () => {
   // opencode's model also wrote a todo list in its recording.
   it.each([
-    ['opencode', ['Unknown', 'TaskCreate']],
-    ['kilocode', ['Unknown']],
+    ['opencode', ['mcp__echo__echo', 'TaskCreate']],
+    ['kilocode', ['mcp__echo__echo']],
   ])(
-    'records a %s MCP call as Unknown, since the snippet maps only built-in tools',
+    'records a %s MCP call as mcp__<server>__<tool>, from the server names the tool lists',
     async (platform, tools) => {
-      const pre = toolLines(await replayPlugin(platform, 'mcp-tool'), 'pre');
-      expect(pre.map((l) => l.tool)).toEqual(tools);
+      const lines = await replayPlugin(platform, 'mcp-tool');
+      expect(toolLines(lines, 'pre').map((l) => l.tool)).toEqual(tools);
+      expect(toolLines(lines, 'post').map((l) => l.tool)).toEqual(tools);
     },
   );
 });
 
 describe.each(OPENCODE_PLATFORMS)('collector replaying %s calls that fail', (platform) => {
-  it('records a shell call that exited 3 as a success, since the snippet sends no exit code', async () => {
-    const fixture = loadPlatformFixture(platform, 'failed-shell-missing-read');
-    const after = eventsFor(fixture, 'tool.execute.after')[0]!.payload.output as {
-      metadata: { exit: number };
-    };
-    expect(after.metadata.exit).toBe(3);
+  it('records a shell call that exited 3 as a failure, with its exit code', async () => {
     const posts = toolLines(await replayPlugin(platform, 'failed-shell-missing-read'), 'post');
-    expect(posts.map((l) => [l.tool, l.success, l.toolOutput])).toEqual([
-      ['Bash', true, undefined],
-    ]);
+    expect(posts.find((l) => l.tool === 'Bash')).toMatchObject({
+      success: false,
+      toolOutput: { exitCode: 3 },
+    });
   });
 
-  it('records only the pre of a read of a missing file, since the tool sends no after', async () => {
+  // The tool fires no tool.execute.after for a call that throws, only an errored part.
+  it('records a read of a missing file as a failure, with its error and duration', async () => {
     const lines = await replayPlugin(platform, 'failed-shell-missing-read');
-    expect(lines.filter((l) => l.tool === 'Read').map((l) => l.mode)).toEqual(['pre']);
+    const read = lines.filter((l) => l.tool === 'Read');
+    expect(read.map((l) => l.mode)).toEqual(['pre', 'post']);
+    expect(read[1]).toMatchObject({
+      success: false,
+      error: 'File not found: /work/project/missing.txt',
+      nativeDurationMs: expect.any(Number),
+    });
   });
 
-  it('records only the pre of an edit whose text is not found, since the tool sends no after', async () => {
+  it('closes the read of a missing file as a failed call at once, not a timeout', async () => {
+    const lines = await replayPlugin(platform, 'failed-shell-missing-read');
+    const records: Array<{ toolName: string; success: boolean; errorType?: string }> = [];
+    new HookEventProcessor({
+      store: new LocalStore(tmpDir),
+      onRecord: (record) => records.push(record),
+    }).processEvents(lines as unknown as HookEvent[]);
+    const read = records.find((r) => r.toolName === 'Read');
+    expect(read).toMatchObject({ success: false });
+    expect(read?.errorType).not.toBe('timeout');
+  });
+
+  it('records an edit whose text is not found as a failure, with its error', async () => {
     const lines = await replayPlugin(platform, 'failed-edit-not-found');
-    expect(lines.filter((l) => l.tool === 'Edit').map((l) => l.mode)).toEqual(['pre']);
+    const edit = lines.filter((l) => l.tool === 'Edit');
+    expect(edit.map((l) => [l.mode, l.success])).toEqual([
+      ['pre', undefined],
+      ['post', false],
+    ]);
+    expect(edit[1]!.error).toMatch(/^Could not find oldString in the file/);
   });
 });
 

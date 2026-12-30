@@ -199,6 +199,8 @@ const UNMAPPED_ON_PURPOSE: Record<string, Record<string, string>> = {
   },
   kilocode: {
     echo_echo: 'MCP tool named <server>_<tool>',
+    goal_report:
+      'Kilo meta tool that reports whether the run met its goal; it reached the event hook only, as an errored part',
   },
   pi: {
     ls: "lists a directory's entries, not a file read",
@@ -269,19 +271,27 @@ describe.each(Object.keys(EXPECTED_RECORDED_NAME))('%s recorded tool names', (pl
 });
 
 // The snippet carries its own copy of the tool map, since it runs inside the tool.
+const SNIPPET_MCP_NAMES: Record<string, string> = { echo_echo: 'mcp__echo__echo' };
+
 describe.each(listPlatformFixtures().filter(([dir]) => SNIPPET_PLATFORMS.includes(dir)))(
   'plugin snippet in %s/%s',
   (dir, scenario) => {
     const fixture = loadPlatformFixture(dir, scenario);
     const adapter = adapterFor(dir);
     // Pi names MCP tools as Claude Code does, and its snippet sends those names on unchanged.
+    // opencode and Kilo name one <server>_<tool>, and their snippets send it as Claude Code names it.
     const expectedName = (tool: string) =>
-      dir === 'pi' && tool.startsWith('mcp__') ? tool : adapter.mapToolName(tool);
+      SNIPPET_MCP_NAMES[tool] ??
+      (dir === 'pi' && tool.startsWith('mcp__') ? tool : adapter.mapToolName(tool));
 
     it("sends each call on under the adapter's name for the tool it was passed", async () => {
       const sent = await runPluginSnippet(fixture);
+      const toolOf = new Map(
+        fixture.events.map((e) => snippetCall(dir, e.payload)).map((c) => [c.callId, c.tool]),
+      );
+      expect(sent.length).toBeGreaterThan(0);
       expect(sent.map(({ payload }) => payload.tool_name)).toEqual(
-        fixture.events.map((e) => expectedName(String(snippetCall(dir, e.payload).tool))),
+        sent.map(({ payload }) => expectedName(String(toolOf.get(payload.tool_use_id)))),
       );
     });
   },
