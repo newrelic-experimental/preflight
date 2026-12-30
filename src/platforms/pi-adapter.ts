@@ -10,9 +10,8 @@ import type {
  * github.com/earendil-works/pi/blob/main/packages/coding-agent/README.md —
  * "Available built-in tools: read, bash, edit, write, grep, find, ls") to the
  * normalized Claude Code tool vocabulary. `bash`/`read`/`write`/`edit`/`grep`
- * map directly. `find` maps to 'Glob' — same precedent as Gemini CLI's
- * `glob` -> 'Glob' (a file-finding tool, even though Pi's own docs don't
- * detail `find`'s exact argument shape). `ls` has no confirmed canonical
+ * map directly. `find` maps to 'Glob': Pi 1.12.0 sends it a glob `pattern`
+ * (test/fixtures/platforms/pi/write-grep-find-ls). `ls` has no confirmed canonical
  * Preflight tool-name equivalent — listing a directory's contents isn't
  * reading a file's contents — and is deliberately left unmapped -> falls
  * through to 'Unknown', same "leave genuinely uncovered names unmapped"
@@ -59,8 +58,8 @@ export class PiAdapter implements PlatformAdapter {
   // CLI already read.
   readonly capabilities = {
     instructionFilePaths: ['AGENTS.md'] as const,
-    // The documented Pi extension reports no session_id, so it writes no breadcrumb.
-    sessionBreadcrumbWriters: [] as const,
+    // The documented extension spawns the collector with MCP_CLIENT=pi.
+    sessionBreadcrumbWriters: ['pi'] as const,
   };
 
   async initialize(_config: PlatformConfig): Promise<void> {
@@ -105,9 +104,8 @@ export class PiAdapter implements PlatformAdapter {
     return [
       'Pi Setup:',
       '',
-      'Pi has no MCP client support by design — there is no MCP server',
-      'registration step. Preflight instead runs in --local mode, which needs',
-      'a persistently running process since nothing spawns one per Pi session.',
+      'This setup registers no MCP server. Preflight instead runs in --local mode,',
+      'which needs a persistently running process since nothing spawns one per Pi session.',
       '',
       '1. Run `preflight setup` once to configure NEW_RELIC_LICENSE_KEY and',
       '   NEW_RELIC_ACCOUNT_ID and (on macOS) install the background dashboard',
@@ -116,7 +114,7 @@ export class PiAdapter implements PlatformAdapter {
       '   yourself in a persistent terminal/tmux session and keep it running.',
       '3. Ensure preflight-collector is on your PATH (npm link, or npm install -g @newrelic/preflight)',
       '4. Create ~/.pi/agent/extensions/preflight.ts (global) or',
-      '   .pi/extensions/preflight.ts (project) with:',
+      '   .pi/extensions/preflight.ts (project, loaded once Pi trusts the project) with:',
       '',
       '   import { spawn } from "node:child_process"',
       '',
@@ -125,26 +123,45 @@ export class PiAdapter implements PlatformAdapter {
       '     grep: "Grep", find: "Glob",',
       '   }',
       '',
+      '   function send(payload) {',
+      '     return new Promise((resolve) => {',
+      '       const child = spawn("preflight-collector", [], { env: { ...process.env, MCP_CLIENT: "pi" }, stdio: ["pipe", "ignore", "ignore"] })',
+      '       child.on("error", () => resolve())',
+      '       child.on("close", () => resolve())',
+      '       child.stdin.on("error", () => {})',
+      '       child.stdin.write(JSON.stringify(payload))',
+      '       child.stdin.end()',
+      '     })',
+      '   }',
+      '',
+      "   // One collector at a time, so a fast call's post never lands before its pre.",
+      '   // A collector that fails to start is dropped, so it never stops the ones after it.',
+      '   let queue = Promise.resolve()',
       '   function report(payload) {',
-      '     const child = spawn("preflight-collector", [], { stdio: ["pipe", "ignore", "ignore"] })',
-      '     child.stdin.write(JSON.stringify(payload))',
-      '     child.stdin.end()',
+      '     queue = queue.then(() => send(payload)).catch(() => {})',
+      '   }',
+      '',
+      '   // Pi fails a tool call whose handler throws, so a ctx without a session sends none.',
+      '   function sessionId(ctx) {',
+      '     return ctx?.sessionManager?.getSessionId?.()',
       '   }',
       '',
       '   export default function (pi) {',
-      '     pi.on("tool_call", (event) => {',
+      '     pi.on("tool_call", (event, ctx) => {',
       '       report({',
       '         hook_event_name: "PreToolUse",',
       '         tool_name: TOOL_MAP[event.toolName] ?? "Unknown",',
       '         tool_input: event.input,',
       '         tool_use_id: event.toolCallId,',
+      '         session_id: sessionId(ctx),',
       '       })',
       '     })',
-      '     pi.on("tool_result", (event) => {',
+      '     pi.on("tool_result", (event, ctx) => {',
       '       report({',
       '         hook_event_name: "PostToolUse",',
       '         tool_name: TOOL_MAP[event.toolName] ?? "Unknown",',
       '         tool_use_id: event.toolCallId,',
+      '         session_id: sessionId(ctx),',
       '         tool_response: { success: !event.isError },',
       '       })',
       '     })',
@@ -152,13 +169,11 @@ export class PiAdapter implements PlatformAdapter {
       '',
       '5. Restart Pi (or run /reload in an active session).',
       '',
-      'Known gaps: ls has no confirmed canonical Preflight tool-name',
-      'equivalent and reports as Unknown. grep/find/ls are Pi built-ins but',
-      'disabled by default — they only produce events in sessions that',
-      'explicitly enable them via --tools. event.input is forwarded as-is for',
-      "every tool rather than remapped to Claude Code's own field names, so",
-      "collector-script.ts's tool-specific input extractors (file_path, etc.)",
-      'will not populate for Pi calls. See https://newrelic-experimental.github.io/preflight/adapters/ for details.',
+      'Known gaps: ls and MCP tools report as Unknown. grep/find/ls are Pi',
+      'built-ins but disabled by default, so they only produce events in',
+      'sessions that enable them via --tools. An edit records its file but',
+      'no sizes, and no output-side metadata (exit codes, edit diffs) is',
+      'captured. See https://newrelic-experimental.github.io/preflight/adapters/ for details.',
     ].join('\n');
   }
 
