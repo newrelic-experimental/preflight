@@ -212,6 +212,37 @@ describe('Cross-session tool handlers', () => {
     expect(parsed.sessions[0]).toHaveProperty('estimated_cost_usd');
   });
 
+  it('handleGetSessionHistory caps at 20 sessions when limit is not a finite number', () => {
+    for (let i = 0; i < 25; i++) {
+      saveAsWriter(
+        store,
+        makeSummary({ sessionId: `sess-${i}`, startTime: Date.now() - i * 1000 }),
+      );
+    }
+
+    for (const limit of ['abc', Number.NaN, Number.POSITIVE_INFINITY, null]) {
+      const result = handleGetSessionHistory(store, { limit: limit as unknown as number });
+      expect(JSON.parse(result.content[0]!.text).count).toBe(20);
+    }
+  });
+
+  it('handleGetSessionHistory and handleGetTrends still honor a numeric string', () => {
+    for (let i = 0; i < 5; i++) {
+      saveAsWriter(
+        store,
+        makeSummary({ sessionId: `sess-${i}`, startTime: Date.now() - i * 1000 }),
+      );
+    }
+
+    const history = handleGetSessionHistory(store, { limit: '2' as unknown as number });
+    expect(JSON.parse(history.content[0]!.text).count).toBe(2);
+
+    const trends = handleGetTrends(new TrendAnalyzer({ sessionStore: store }), {
+      weeks: '12' as unknown as number,
+    });
+    expect(JSON.parse(trends.content[0]!.text).weeks).toBe(12);
+  });
+
   it('handleGetSessionHistory lists a session resumed after `since`, and not one that ended before it', () => {
     const now = Date.now();
     const started = now - 10 * 86_400_000;
@@ -461,6 +492,29 @@ describe('Cross-session tool handlers', () => {
     expect(parsed.data_points.length).toBeGreaterThanOrEqual(1);
     expect(parsed.data_points[0]).toHaveProperty('week');
     expect(parsed.data_points[0]).toHaveProperty('value');
+  });
+
+  it('handleGetTrends and handleGetPlatformComparison default weeks when it is not a number', () => {
+    saveAsWriter(
+      store,
+      makeSummary({
+        sessionId: 'recent',
+        startTime: Date.now() - 3 * 86_400_000,
+        efficiencyScore: 0.8,
+      }),
+    );
+    const bad = 'abc' as unknown as number;
+
+    const trends = JSON.parse(
+      handleGetTrends(new TrendAnalyzer({ sessionStore: store }), { weeks: bad }).content[0]!.text,
+    );
+    expect(trends.weeks).toBe(8);
+    expect(trends.data_points.length).toBeGreaterThanOrEqual(1);
+
+    const comparison = JSON.parse(
+      handleGetPlatformComparison(store, { weeks: bad }).content[0]!.text,
+    );
+    expect(comparison.weeks).toBe(4);
   });
 
   // -------------------------------------------------------------------------
