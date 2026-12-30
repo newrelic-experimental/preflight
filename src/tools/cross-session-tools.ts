@@ -336,6 +336,11 @@ export function toFiniteNumber(x: unknown, fallback = 0): number {
 // Handlers
 // ---------------------------------------------------------------------------
 
+/** A numeric tool argument, or `fallback` when the caller sent anything but a finite number. */
+function finiteOr(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
 export function handleGetSessionHistory(
   sessionStore: SessionStore,
   args: { since?: string; developer?: string; limit?: number },
@@ -352,7 +357,7 @@ export function handleGetSessionHistory(
   const load = (o: LoadSessionsOptions) => sessionStore.loadAllSessions({ ...o, developer });
   const sessions = loadSessionsActiveSince(load, since).map((w) => w.session);
 
-  const limit = Math.max(1, Math.min(Math.floor(args.limit ?? 20), 500));
+  const limit = Math.max(1, Math.min(Math.floor(finiteOr(args.limit, 20)), 500));
   const limited = sessions.slice(-limit);
 
   const result = limited.map((s) => ({
@@ -405,8 +410,7 @@ export function handleGetAgentTeamCost(
     }),
   );
   const teams = summarizeAgentTeams(sessions);
-  const requested = Number.isFinite(args.limit) ? Math.floor(args.limit as number) : 20;
-  const limit = Math.max(1, Math.min(requested, 500));
+  const limit = Math.max(1, Math.min(Math.floor(finiteOr(args.limit, 20)), 500));
   const limited = teams.slice(0, limit).map((t) => ({
     team_name: t.teamName,
     lead_session_id: t.leadSessionId,
@@ -525,7 +529,7 @@ export function handleGetTrends(
   trendAnalyzer: TrendAnalyzer,
   args: { metric?: string; developer?: string; weeks?: number },
 ) {
-  const weeks = Math.max(1, args.weeks ?? 8);
+  const weeks = Math.max(1, finiteOr(args.weeks, 8));
   const since = new Date(Date.now() - weeks * 7 * 86_400_000);
 
   const developer = typeof args.developer === 'string' ? args.developer.slice(0, 256) : undefined;
@@ -807,7 +811,7 @@ export function handleGetPlatformComparison(
   sessionStore: SessionStore,
   args: { metric?: string; weeks?: number },
 ) {
-  const weeks = args.weeks ?? 4;
+  const weeks = finiteOr(args.weeks, 4);
   const since = new Date(Date.now() - weeks * 7 * 86_400_000);
   const metric = args.metric ?? 'efficiency';
 
