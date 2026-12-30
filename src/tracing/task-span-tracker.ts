@@ -1,7 +1,7 @@
 import { type Span, SpanStatusCode, context, trace } from '@opentelemetry/api';
 import { getMcpTracer } from './mcp-tracer.js';
 import { createLogger } from '../core/index.js';
-import { redactSensitive } from '../config.js';
+import { redactTokens } from '../redaction-patterns.js';
 
 const logger = createLogger('task-span-tracker');
 
@@ -11,7 +11,7 @@ export class TaskSpanTracker {
 
   openTask(taskId: string, label: string, parentContext: ReturnType<typeof context.active>): void {
     if (this.activeTasks.has(taskId)) return;
-    const safeLabel = redactSensitive(label);
+    const safeLabel = redactTokens(label);
     const span = getMcpTracer().startSpan(
       `ai.task ${safeLabel}`,
       {

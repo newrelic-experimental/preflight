@@ -3,6 +3,7 @@ import type { ToolCallRecord } from '../storage/types.js';
 import { getMcpTracer } from './mcp-tracer.js';
 import { createLogger } from '../core/index.js';
 import { redactSensitive } from '../config.js';
+import { redactTokens } from '../redaction-patterns.js';
 
 const logger = createLogger('tool-call-span');
 
@@ -12,13 +13,13 @@ export function emitToolCallSpan(
   taskId?: string,
 ): void {
   const tracer = getMcpTracer();
-  const toolName = redactSensitive(record.toolName);
+  const toolName = redactTokens(record.toolName);
   const spanName = `mcp.tool.${toolName}`;
 
   const isBash = record.toolName === 'Bash';
   const bashCategory = typeof record.bashCategory === 'string' ? record.bashCategory : undefined;
   const bashLeading =
-    typeof record.bashLeading === 'string' ? redactSensitive(record.bashLeading) : undefined;
+    typeof record.bashLeading === 'string' ? redactTokens(record.bashLeading) : undefined;
   const bashDestructive =
     typeof record.bashDestructive === 'boolean' ? record.bashDestructive : undefined;
   const bashNetwork = typeof record.bashNetwork === 'boolean' ? record.bashNetwork : undefined;

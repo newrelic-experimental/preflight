@@ -2015,12 +2015,17 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return prototype === Object.prototype || prototype === null;
 }
 
-export function redactStringValues<T>(value: T): T {
-  if (typeof value === 'string') return redactSensitive(value) as T;
-  if (Array.isArray(value)) return value.map((item) => redactStringValues(item)) as T;
+export function redactStringValues<T>(
+  value: T,
+  redactor: (text: string) => string = redactSensitive,
+): T {
+  if (typeof value === 'string') return redactor(value) as T;
+  if (Array.isArray(value)) return value.map((item) => redactStringValues(item, redactor)) as T;
   if (isPlainObject(value)) {
     const redacted: Record<string, unknown> = {};
-    for (const [key, item] of Object.entries(value)) redacted[key] = redactStringValues(item);
+    for (const [key, item] of Object.entries(value)) {
+      redacted[key] = redactStringValues(item, redactor);
+    }
     return redacted as T;
   }
   return value;

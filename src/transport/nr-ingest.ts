@@ -22,6 +22,7 @@ import {
 
 const logger = createLogger('nr-ingest');
 import { redactSensitive, redactStringValues } from '../config.js';
+import { redactTokens } from '../redaction-patterns.js';
 import { isSyntheticSessionId, isUnscopedAggregatorSessionId } from '../hooks/session-resolver.js';
 import { VERSION } from '../version.js';
 import type { SkillStamp, ToolCallRecord, SubagentTokenEvent } from '../storage/types.js';
@@ -255,7 +256,7 @@ export function toolCallToNrEvent(
     eventType: 'AiToolCall',
     event_version: 1,
     timestamp: record.timestamp,
-    tool: redactSensitive(record.toolName),
+    tool: redactTokens(record.toolName),
     tool_use_id: record.toolUseId,
     success: record.success,
     developer: attrs.developer,
@@ -266,7 +267,7 @@ export function toolCallToNrEvent(
 
   if (attrs.sessionTraceId != null) event.session_id = attrs.sessionTraceId;
   if (record.durationMs != null) event.duration_ms = record.durationMs;
-  if (record.errorType != null) event.error_type = redactSensitive(record.errorType);
+  if (record.errorType != null) event.error_type = redactTokens(record.errorType);
   // Tool error messages occasionally include URLs from failed curl commands
   // and similar — possible to embed an Authorization header or token query
   // string in the message. Same redaction policy as the tool-specific fields.
@@ -274,8 +275,8 @@ export function toolCallToNrEvent(
   if (record.inputSizeBytes != null) event.input_size_bytes = record.inputSizeBytes;
   if (record.outputSizeBytes != null) event.output_size_bytes = record.outputSizeBytes;
   if (record.inputHash != null) event.input_hash = record.inputHash;
-  if (typeof record.agentId === 'string') event.agent_id = redactSensitive(record.agentId);
-  if (typeof record.agentType === 'string') event.agent_type = redactSensitive(record.agentType);
+  if (typeof record.agentId === 'string') event.agent_id = redactTokens(record.agentId);
+  if (typeof record.agentType === 'string') event.agent_type = redactTokens(record.agentType);
 
   // Platform attribution — defaults to 'claude-code' for backward compatibility
   event.platform = typeof record.platform === 'string' ? record.platform : 'claude-code';
@@ -769,9 +770,9 @@ export function workflowRunToNrEvent(
     workflow_run_id: metrics.workflow_run_id,
     developer: attrs.developer,
     app_name: attrs.appName,
-    subagent_type: redactSensitive(metrics.subagent_type ?? ''),
-    agent_name: redactSensitive(metrics.agent_name ?? ''),
-    agent_model: redactSensitive(metrics.agent_model ?? ''),
+    subagent_type: redactTokens(metrics.subagent_type ?? ''),
+    agent_name: redactTokens(metrics.agent_name ?? ''),
+    agent_model: redactTokens(metrics.agent_model ?? ''),
     // Same redaction policy as the AiToolCall path — Agent descriptions are
     // user-supplied prompts that occasionally contain secrets.
     agent_description: redactSensitive(metrics.agent_description ?? ''),
@@ -1518,8 +1519,10 @@ export class NrIngestManager {
    * event-type-level only). Neither `HarvestScheduler.addEvent()` nor
    * `TierLocalWriter.addEvent()` mutates it.
    *
-   * Every string value is redacted once, before the fan-out, so no serializer can
-   * send one unredacted whichever tier or transport receives it.
+   * Every string value is redacted once for token shapes, before the fan-out, so no serializer can
+   * send a key unredacted whichever tier or transport receives it. The free-text fields already got
+   * the full rules in their serializers; names and ids get token shapes only, which do not clip
+   * words such as `secret:scan`.
    *
    * The stamp is spread last so no caller-supplied field can override it.
    *
@@ -1528,7 +1531,10 @@ export class NrIngestManager {
    * flood stderr at tool-call volume.
    */
   private routeEvent(event: NrEventData): void {
-    const stamped: NrEventData = { ...redactStringValues(event), ...INSTRUMENTATION_ATTRIBUTES };
+    const stamped: NrEventData = {
+      ...redactStringValues(event, redactTokens),
+      ...INSTRUMENTATION_ATTRIBUTES,
+    };
     const rawEventType = event.eventType;
     const eventType = typeof rawEventType === 'string' ? rawEventType : '';
     for (const tierName of this.router.resolveEventType(eventType)) {
@@ -1996,7 +2002,8 @@ export class NrIngestManager {
     value: number,
     attributes?: Record<string, string | number>,
   ): void {
-    const redacted = attributes === undefined ? undefined : redactStringValues(attributes);
+    const redacted =
+      attributes === undefined ? undefined : redactStringValues(attributes, redactTokens);
     for (const scheduler of this.metricSchedulers) {
       scheduler.recordMetric(name, value, redacted);
     }
