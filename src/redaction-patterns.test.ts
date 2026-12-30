@@ -1353,3 +1353,38 @@ describe('secret argument redaction against the earlier NAME=\\S+ rule', () => {
     expect(worse).toEqual([]);
   });
 });
+
+describe('the sk- key pattern', () => {
+  const KEY = 'sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+  const redactors: [string, (text: string) => string][] = [
+    ['redactSensitive()', (text) => redactSensitive(text)],
+    ["the collector's redact()", redact],
+  ];
+
+  describe.each(redactors)('%s', (_path, redactor) => {
+    it.each([
+      ['at the start', KEY],
+      ['after an assignment', `ANTHROPIC_API_KEY=${KEY} ./run`],
+      ['inside quotes', `{"key":"${KEY}"}`],
+      ['after a colon', `Authorization:${KEY}`],
+      ['after an underscore', `KEY_${KEY}`],
+      ['after a hyphen', `key-${KEY}`],
+      ['after a JSON-escaped newline', `first line\\n${KEY}`],
+      ['after a JSON-escaped tab', `first\\t${KEY}`],
+      ['after an escaped unicode character', `first\\u000a${KEY}`],
+      ['after a percent-escaped newline', `first%0a${KEY}`],
+    ])('redacts a key %s', (_where, text) => {
+      expect(redactor(text)).not.toContain('AAAAAAAAAAAAAAAAAAAA');
+    });
+
+    it.each([
+      'acme/task-management-service-api',
+      'mcp__task-master-ai__get_next_task',
+      'mcp__desk-booking__list_available_rooms',
+      'mcp__risk-engine__score_transaction_batch',
+      'task-orchestrator-release-notes',
+    ])('keeps %s whole', (name) => {
+      expect(redactor(name)).toBe(name);
+    });
+  });
+});
