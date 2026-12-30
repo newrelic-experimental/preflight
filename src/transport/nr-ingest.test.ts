@@ -26,6 +26,7 @@ import type {
   SubagentTurnMetrics,
   ObservabilityHealthMetrics,
 } from './nr-ingest.js';
+import { parseToolSpecificFields } from '../hooks/tool-parsers.js';
 import type { ToolCallRecord, SubagentTokenEvent } from '../storage/types.js';
 import type { ProxyToolCallRecord, ProxyRequestRecord } from '../proxy/types.js';
 import type { AiCodingTask } from '../metrics/task-detector.js';
@@ -558,6 +559,59 @@ describe('toolCallToNrEvent()', () => {
       const event = toolCallToNrEvent(record, { developer: 'd', appName: 'a' });
 
       expect(event.skill_parent_run_id).toBe('run-1');
+    });
+
+    it('redacts a secret in every string field the tool parsers can produce', () => {
+      const withSecret = `before ${SECRET_TOKEN} after`;
+      const input = {
+        file_path: withSecret,
+        command: withSecret,
+        description: withSecret,
+        pattern: withSecret,
+        path: withSecret,
+        output_mode: withSecret,
+        prompt: withSecret,
+        name: withSecret,
+        team_name: withSecret,
+        isolation: withSecret,
+        model: withSecret,
+        subject: withSecret,
+        taskId: withSecret,
+        status: withSecret,
+        skill: withSecret,
+        args: withSecret,
+        content: withSecret,
+        old_string: withSecret,
+        new_string: withSecret,
+      };
+      const output = { editError: withSecret, spawnedAgentId: withSecret, exitCode: withSecret };
+      const toolNames = [
+        'Read',
+        'Write',
+        'Edit',
+        'Bash',
+        'Grep',
+        'Glob',
+        'Agent',
+        'AskUserQuestion',
+        'TaskCreate',
+        'TaskUpdate',
+        'Skill',
+      ];
+
+      const leaked: string[] = [];
+      for (const toolName of toolNames) {
+        const fields = parseToolSpecificFields(toolName, input, output);
+        const record = makeRecord({ toolName, ...fields } as unknown as Partial<ToolCallRecord>);
+        const event = toolCallToNrEvent(record, { developer: 'd', appName: 'a' });
+        for (const [key, value] of Object.entries(event)) {
+          if (typeof value === 'string' && value.includes(SECRET_TOKEN)) {
+            leaked.push(`${toolName}.${key}`);
+          }
+        }
+      }
+
+      expect(leaked).toEqual([]);
     });
 
     it('does not redact non-sensitive string fields', () => {
@@ -3191,6 +3245,15 @@ describe('workflowRunToNrEvent()', () => {
     const event = workflowRunToNrEvent(run, { developer: 'd', appName: 'a' });
 
     expect(event.agent_description).not.toContain('sk-ant-api03-');
+  });
+
+  it('redacts agent_name', () => {
+    const run = makeWorkflowRun({
+      agent_name: 'Use api key sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+    });
+    const event = workflowRunToNrEvent(run, { developer: 'd', appName: 'a' });
+
+    expect(event.agent_name).not.toContain('sk-ant-api03-');
   });
 
   it('omits exit_error when null', () => {
