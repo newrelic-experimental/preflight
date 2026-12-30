@@ -147,6 +147,7 @@ export class OpencodeAdapter implements PlatformAdapter {
       '       const child = spawn("preflight-collector", [], { env: { ...process.env, MCP_CLIENT: "opencode" }, stdio: ["pipe", "ignore", "ignore"] })',
       '       child.on("error", resolve)',
       '       child.on("close", resolve)',
+      '       child.stdin.on("error", () => {})',
       '       child.stdin.write(JSON.stringify(payload))',
       '       child.stdin.end()',
       '     })',
