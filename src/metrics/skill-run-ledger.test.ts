@@ -674,15 +674,15 @@ describe('SkillRunLedger reported outcome', () => {
     const { ledger, last } = makeSummaryLedger();
     const stamp = makeStamp('run-1');
     openWithCalls(ledger, stamp, 2);
-    expect(
-      ledger.recordReportedOutcome('run-1', { outcome: 'succeeded', reason: 'all_green' }),
-    ).toBe('recorded');
+    expect(ledger.recordReportedOutcome('run-1', { outcome: 'succeeded', reason: 'other' })).toBe(
+      'recorded',
+    );
     ledger.flush();
     expect(last()).toEqual({
       outcome: 'succeeded',
       outcomeSource: 'reported',
       inferredOutcome: 'failed',
-      reason: 'all_green',
+      reason: 'other',
     });
   });
 
@@ -742,12 +742,12 @@ describe('SkillRunLedger reported outcome', () => {
     } as unknown as ClosedTurn);
     ledger.recordPrompt(SESSION, 5_000);
     expect(summaries).toHaveLength(0);
-    ledger.recordReportedOutcome('run-1', { outcome: 'failed', reason: 'gave_up' });
+    ledger.recordReportedOutcome('run-1', { outcome: 'failed', reason: 'user_cancelled' });
     ledger.recordStop(SESSION, 5_500);
     expect(last()).toMatchObject({
       outcome: 'failed',
       outcomeSource: 'reported',
-      reason: 'gave_up',
+      reason: 'user_cancelled',
     });
   });
 

@@ -512,13 +512,13 @@ Report how the skill run you are in went, as the skill's author defines success.
 
 **Parameters:**
 
-| Parameter      | Type   | Required | Description                                                                                                                                                                   |
-| -------------- | ------ | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `skill`        | string | Yes      | Name of the skill you are running. Must match the main agent's open run (`/review`, `review` and `plugin:review` match alike) unless `skill_run_id` is given                  |
-| `outcome`      | string | Yes      | `"succeeded"`, `"partial"`, or `"failed"`                                                                                                                                     |
-| `reason`       | string | No       | Short reason code: lowercase words joined by underscores, at most 48 characters and 6 words, no digits, such as `tests_failed`. Free text and secret-like values are rejected |
-| `notes`        | string | No       | Free-text notes, cut to 1024 characters and redacted. Sent as `AiSkillRunNote` only when content recording is on                                                              |
-| `skill_run_id` | string | No       | Run to report on, in place of the main agent's open run                                                                                                                       |
+| Parameter      | Type   | Required | Description                                                                                                                                                  |
+| -------------- | ------ | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `skill`        | string | Yes      | Name of the skill you are running. Must match the main agent's open run (`/review`, `review` and `plugin:review` match alike) unless `skill_run_id` is given |
+| `outcome`      | string | Yes      | `"succeeded"`, `"partial"`, or `"failed"`                                                                                                                    |
+| `reason`       | string | No       | One of the reason codes below. Any other value is recorded as `other`, and the reply's `reason_note` says so                                                 |
+| `notes`        | string | No       | Free-text notes, cut to 1024 characters and redacted. Sent as `AiSkillRunNote` only when content recording is on                                             |
+| `skill_run_id` | string | No       | Run to report on, in place of the main agent's open run                                                                                                      |
 
 **Returns:**
 
@@ -526,11 +526,31 @@ Report how the skill run you are in went, as the skill's author defines success.
 {
   "recorded": true,
   "skill_run_id": "01JABC...",
-  "outcome": "succeeded",
-  "reason": "all_green",
+  "outcome": "partial",
+  "reason": "tests_failed",
   "notes_recorded": false
 }
 ```
+
+When `reason` is not one of the codes, the reply also carries `reason_note`, naming the value it got (redacted, at most 64 characters) and the list. The report is still recorded, with `reason: "other"`.
+
+**Reason codes:** no code is for success, since a run that succeeded usually needs no reason.
+
+| Code                     | Meaning                                          |
+| ------------------------ | ------------------------------------------------ |
+| `tests_failed`           | Tests the skill ran or relies on failed          |
+| `build_failed`           | A build or compile step failed                   |
+| `lint_failed`            | A lint, format or type check failed              |
+| `missing_input`          | The skill needed information it didn't have      |
+| `permission_denied`      | A tool call or file access was blocked           |
+| `tool_error`             | A tool the skill used errored out                |
+| `external_service_error` | An outside service (API, registry, CI) failed    |
+| `timeout`                | Something took too long and was abandoned        |
+| `user_cancelled`         | The user stopped the run                         |
+| `user_rejected`          | The user turned down the result                  |
+| `blocked_by_dependency`  | Waiting on something outside the skill's control |
+| `not_applicable`         | The skill didn't fit the task it was used for    |
+| `other`                  | Anything else                                    |
 
 `notes_recorded` is `false` when no notes were given or content recording is off (`recordContent`, always off under `highSecurity`).
 
@@ -547,7 +567,9 @@ To have a skill report, add this to its `SKILL.md`:
 
 When the work above is finished, call the `nr_observe_report_skill_outcome` tool once with `skill` set to this skill's name. Set `outcome` to
 `succeeded` if every step completed and its checks passed, `partial` if some did not, or `failed` if the
-goal was not met. Add a short `reason` such as `tests_failed`, letters and underscores only, when it is not `succeeded`.
+goal was not met. When it is not `succeeded`, set `reason` to one of `tests_failed`, `build_failed`,
+`lint_failed`, `missing_input`, `permission_denied`, `tool_error`, `external_service_error`, `timeout`,
+`user_cancelled`, `user_rejected`, `blocked_by_dependency`, `not_applicable` or `other`.
 Call it before you give your final answer.
 ```
 

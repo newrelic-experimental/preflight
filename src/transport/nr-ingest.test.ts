@@ -4955,7 +4955,7 @@ describe('AiSkillRunSummary', () => {
         outcome: 'succeeded',
         outcomeSource: 'reported',
         inferredOutcome: 'partial',
-        reason: 'all_green',
+        reason: 'other',
       },
       { developer: 'dev1', appName: 'my-app' },
     );
@@ -4963,7 +4963,7 @@ describe('AiSkillRunSummary', () => {
       outcome: 'succeeded',
       outcome_source: 'reported',
       inferred_outcome: 'partial',
-      outcome_reason: 'all_green',
+      outcome_reason: 'other',
     });
   });
 

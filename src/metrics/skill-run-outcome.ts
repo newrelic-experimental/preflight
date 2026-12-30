@@ -8,10 +8,29 @@ export type SkillRunOutcomeValue = 'succeeded' | 'partial' | 'failed' | 'unknown
  */
 export type SkillRunOutcomeSource = 'inferred' | 'reported';
 
-/** What a run's model reported about it. `reason` is a short code, never free text. */
+/** The reason codes a report may carry. Anything else is recorded as `other`. */
+export const SKILL_OUTCOME_REASON_CODES = [
+  'tests_failed',
+  'build_failed',
+  'lint_failed',
+  'missing_input',
+  'permission_denied',
+  'tool_error',
+  'external_service_error',
+  'timeout',
+  'user_cancelled',
+  'user_rejected',
+  'blocked_by_dependency',
+  'not_applicable',
+  'other',
+] as const;
+
+export type SkillOutcomeReasonCode = (typeof SKILL_OUTCOME_REASON_CODES)[number];
+
+/** What a run's model reported about it. */
 export interface ReportedSkillOutcome {
   readonly outcome: Exclude<SkillRunOutcomeValue, 'unknown'>;
-  readonly reason?: string;
+  readonly reason?: SkillOutcomeReasonCode;
 }
 
 export interface SkillRunOutcome {
@@ -20,7 +39,7 @@ export interface SkillRunOutcome {
   readonly outcomeSource: SkillRunOutcomeSource;
   /** Preflight's own reading, kept beside a reported outcome so the two can be compared. */
   readonly inferredOutcome: SkillRunOutcomeValue;
-  readonly reason?: string;
+  readonly reason?: SkillOutcomeReasonCode;
 }
 
 /** Lets a reported outcome win while keeping the inferred one. */
