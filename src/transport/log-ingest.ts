@@ -6,7 +6,7 @@
 import { createLogger } from '../core/index.js';
 import type { NrLogEntry, TransportOptions, TransportResult } from '../core/index.js';
 import { sendLogs } from '../core/index.js';
-import { redactSensitive } from '../config.js';
+import { redactAttributes, redactSensitive } from '../config.js';
 import type { AuditRecord } from '../security/audit-trail.js';
 import { attachAuditAttribution } from '../security/audit-trail.js';
 
@@ -64,7 +64,7 @@ export function auditRecordToLogEntry(record: AuditRecord, appName: string): NrL
   return {
     timestamp: record.timestamp,
     message: redactSensitive(record.detail),
-    attributes,
+    attributes: redactAttributes(attributes),
   };
 }
 

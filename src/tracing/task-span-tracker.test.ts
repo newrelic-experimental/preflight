@@ -17,6 +17,15 @@ describe('TaskSpanTracker', () => {
     jest.clearAllMocks();
   });
 
+  test('openTask redacts a secret in the label', () => {
+    const secret = 'sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+    const tracker = new TaskSpanTracker();
+
+    tracker.openTask('task-1', `before ${secret} after`, context.active());
+
+    expect(JSON.stringify(mockTracer.startSpan.mock.calls)).not.toContain(secret);
+  });
+
   test('openTask creates a span with correct attributes', () => {
     const tracker = new TaskSpanTracker();
     const parentContext = context.active();

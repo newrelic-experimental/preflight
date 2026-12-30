@@ -127,6 +127,34 @@ describe('HomelabForwarder', () => {
     await new Promise<void>((res) => server.close(() => res()));
   });
 
+  it('redacts a secret in any string of a record before posting it', async () => {
+    const secret = 'sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+    const withSecret = `before ${secret} after`;
+    const { server, url, requests } = await startMockServer(() => 204);
+    const forwarder = new HomelabForwarder({
+      serverUrl: url,
+      token: 'test-token',
+      developer: 'alice',
+      ownSessionId: () => 'session-1',
+    });
+
+    forwarder.enqueue({
+      ...makeRecord(withSecret),
+      pattern: withSecret,
+      grepPath: withSecret,
+      filePath: withSecret,
+      taskSubject: withSecret,
+      agentDescription: withSecret,
+      agentModel: withSecret,
+      activeSkill: { name: withSecret, source: 'tool', runId: 'run-1' },
+    } as unknown as ToolCallRecord);
+    await forwarder.stop();
+
+    expect(requests).toHaveLength(1);
+    expect(JSON.stringify(requests[0].body)).not.toContain(secret);
+    await new Promise<void>((res) => server.close(() => res()));
+  });
+
   const forward = async (
     ownSessionId: () => string,
     drive: (forwarder: HomelabForwarder) => void,

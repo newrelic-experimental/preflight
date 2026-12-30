@@ -13,6 +13,7 @@ import {
   REDACTION_PATTERNS as DEFAULT_REDACTION_PATTERNS,
   cutAtWord,
   redactSecrets,
+  redactTokens,
 } from './redaction-patterns.js';
 import { resolveRecordContent } from './record-content-gate.js';
 import { projectIdFromRemote, stripRemoteCredentials } from './lib/git-remote.js';
@@ -2004,6 +2005,50 @@ function editDistance(a: string, b: string): number {
 }
 
 const MAX_REDACT_LEN = 1_048_576; // 1 MB
+
+/**
+ * A copy of `value` with every string in it, however deeply nested in arrays and plain objects,
+ * run through redactSensitive(). Buffers, 64-bit integers and other class instances pass through.
+ */
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object') return false;
+  const prototype: unknown = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+export function redactStringValues<T>(
+  value: T,
+  redactor: (text: string) => string = redactSensitive,
+): T {
+  if (typeof value === 'string') return redactor(value) as T;
+  if (Array.isArray(value)) return value.map((item) => redactStringValues(item, redactor)) as T;
+  if (isPlainObject(value)) {
+    const redacted: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value)) {
+      redacted[key] = redactStringValues(item, redactor);
+    }
+    return redacted as T;
+  }
+  return value;
+}
+
+/** Attributes that were redacted once at config load with redactIdentifier(), which keeps a word like `highs_`. */
+const IDENTIFIER_ATTRIBUTES = ['project_id', 'repo_url'] as const;
+
+/**
+ * A copy of an event, metric or log attribute set with every string redacted for token shapes. A
+ * name or an id is not free text, so the argument rules that clip words such as `secret:scan` do
+ * not apply. project_id and repo_url use redactIdentifier(), as they did when they were set.
+ */
+export function redactAttributes<T extends Record<string, unknown>>(attributes: T): T {
+  const redacted = redactStringValues(attributes, redactTokens);
+  const result: Record<string, unknown> = redacted;
+  for (const key of IDENTIFIER_ATTRIBUTES) {
+    const value = attributes[key];
+    if (typeof value === 'string') result[key] = redactIdentifier(value);
+  }
+  return redacted;
+}
 
 export function redactSensitive(value: string, patterns?: readonly RegExp[]): string {
   if (typeof value !== 'string') return String(value ?? '');

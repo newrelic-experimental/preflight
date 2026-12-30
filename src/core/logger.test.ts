@@ -25,6 +25,60 @@ describe('createLogger', () => {
     expect(typeof logger.error).toBe('function');
   });
 
+  describe('secret values under ordinary keys', () => {
+    const KEY = 'sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+    const SPLIT = 'Zq8vT3nWx5LpR2mK';
+
+    function logged(log: (logger: ReturnType<typeof createLogger>) => void): string {
+      log(createLogger('test'));
+      return stderrSpy.mock.calls.map((call) => String(call[0])).join('');
+    }
+
+    it('redacts a key in the message and in nested data values', () => {
+      const output = logged((logger) =>
+        logger.warn(`failed for ${KEY}`, {
+          tool: `mcp__${KEY}`,
+          nested: { url: `https://example.com/x?token=${KEY}` },
+        }),
+      );
+
+      expect(output).not.toContain(KEY);
+      expect(output).toContain('[REDACTED]');
+    });
+
+    it('redacts a secret passed as a separate argv element', () => {
+      const output = logged((logger) =>
+        logger.info('starting', { command: '/bin/cat', args: ['--api-key', SPLIT] }),
+      );
+
+      expect(output).not.toContain(SPLIT);
+      expect(output).toContain('/bin/cat');
+    });
+
+    it('redacts a secret in a URL query string', () => {
+      const output = logged((logger) =>
+        logger.warn('connected', { url: `http://127.0.0.1:9/mcp?api_key=${SPLIT}` }),
+      );
+
+      expect(output).not.toContain(SPLIT);
+    });
+
+    it('leaves ordinary values unchanged', () => {
+      const output = logged((logger) =>
+        logger.info('starting', {
+          command: '/bin/cat',
+          args: ['--flag', 'value'],
+          url: 'http://127.0.0.1:9/mcp',
+          tool: 'mcp__risk-engine__score_transaction_batch',
+        }),
+      );
+
+      expect(output).toContain('"args":["--flag","value"]');
+      expect(output).toContain('http://127.0.0.1:9/mcp');
+      expect(output).toContain('mcp__risk-engine__score_transaction_batch');
+    });
+  });
+
   it('outputs valid JSON with expected fields', () => {
     const logger = createLogger('myComponent');
     logger.info('hello world');

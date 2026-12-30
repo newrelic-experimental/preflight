@@ -7,10 +7,18 @@ import { homedir } from "node:os";
 import { createHash as createHash2 } from "node:crypto";
 
 // src/redaction-patterns.ts
-var AFTER_ESCAPE = String.raw`\\[nrtbf]|\\u[0-9a-fA-F]{4}|(?:\x1b|\\u001[bB])\[[0-9;]{0,20}m|%[0-9a-fA-F]{2}`;
+var AFTER_ESCAPE = String.raw`\\[nrtbf]|\\u[0-9a-fA-F]{4}|(?:\x1b|\\u001[bB])\[[0-9;]{0,20}m|\\(?:033|x1[bB])\[[0-9;]{0,20}m|%[0-9a-fA-F]{2}`;
 var CONTINUATION = String.raw`(?:\\\r?\n|\\\\\\n)`;
 var REDACTION_PATTERNS = [
-  /(?:sk-|ghp_|gho_|ghs_|github_pat_|xoxb-|xoxp-|Bearer(?:\s|\\{1,2}[ \t])+)[A-Za-z0-9_-]{20,200}/g,
+  // A bare sk- key starts a word. Inside one (task-…, desk-…, risk-…) it is part of a name. An escape
+  // ends in a letter or digit, so a key right after one still starts a word. The vendor-specific
+  // sk-ant-, sk-proj-, sk-svcacct- and sk-admin- forms match anywhere when 40 or more key characters
+  // follow, since real keys are far longer than a name. The other prefixes match anywhere: a token
+  // glued to other characters is still a token.
+  new RegExp(
+    String.raw`(?:(?:(?<![A-Za-z0-9])|(?<=${AFTER_ESCAPE}))sk-|sk-(?:ant|proj|svcacct|admin)-(?=[A-Za-z0-9_-]{40})|ghp_|gho_|ghs_|github_pat_|xoxb-|xoxp-|Bearer(?:\s|\\{1,2}[ \t])+)[A-Za-z0-9_-]{20,200}`,
+    "g"
+  ),
   /-----BEGIN[^-\n]{0,100}-----[A-Za-z0-9+/=\r\n. ]{0,65536}-----END[^-\n]{0,100}-----/g,
   /\bAKIA[0-9A-Z]{16}\b/g,
   /\bAIzaSy[0-9A-Za-z_-]{33}\b/g,
@@ -25,7 +33,7 @@ var REDACTION_PATTERNS = [
   /https?:\/\/[^\s:\/]+:[^\s@\/]+@[^\s\/]+/gi,
   /\b(?:AC|SK)[a-f0-9]{32}\b/g,
   /(?:[?&])(?:sig|se|sp|srt|ss|sv|st)=[A-Za-z0-9%_-]+/gi,
-  /\b(?:vercel_|heroku_|dd_|pk_)[A-Za-z0-9_-]{20,}\b/gi,
+  /\b(?:vercel_|heroku_|dd_|pk_)[A-Za-z0-9-]{20,}\b/gi,
   /aws_secret_access_key(?:[ \t]*[=:][ \t]*|[ \t]+)(?:\\"[A-Za-z0-9/+]{40}\\"|"[A-Za-z0-9/+]{40}"|'[A-Za-z0-9/+]{40}'|[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+]))/gi
 ];
 var BACKSLASH = 92;

@@ -8,11 +8,19 @@
 
 // JSON escapes, ANSI colour codes and percent-escapes end in a letter or digit, so a flag
 // right after one would otherwise look like the middle of a word.
-const AFTER_ESCAPE = String.raw`\\[nrtbf]|\\u[0-9a-fA-F]{4}|(?:\x1b|\\u001[bB])\[[0-9;]{0,20}m|%[0-9a-fA-F]{2}`;
+const AFTER_ESCAPE = String.raw`\\[nrtbf]|\\u[0-9a-fA-F]{4}|(?:\x1b|\\u001[bB])\[[0-9;]{0,20}m|\\(?:033|x1[bB])\[[0-9;]{0,20}m|%[0-9a-fA-F]{2}`;
 const CONTINUATION = String.raw`(?:\\\r?\n|\\\\\\n)`;
 
 export const REDACTION_PATTERNS: readonly RegExp[] = [
-  /(?:sk-|ghp_|gho_|ghs_|github_pat_|xoxb-|xoxp-|Bearer(?:\s|\\{1,2}[ \t])+)[A-Za-z0-9_-]{20,200}/g,
+  // A bare sk- key starts a word. Inside one (task-…, desk-…, risk-…) it is part of a name. An escape
+  // ends in a letter or digit, so a key right after one still starts a word. The vendor-specific
+  // sk-ant-, sk-proj-, sk-svcacct- and sk-admin- forms match anywhere when 40 or more key characters
+  // follow, since real keys are far longer than a name. The other prefixes match anywhere: a token
+  // glued to other characters is still a token.
+  new RegExp(
+    String.raw`(?:(?:(?<![A-Za-z0-9])|(?<=${AFTER_ESCAPE}))sk-|sk-(?:ant|proj|svcacct|admin)-(?=[A-Za-z0-9_-]{40})|ghp_|gho_|ghs_|github_pat_|xoxb-|xoxp-|Bearer(?:\s|\\{1,2}[ \t])+)[A-Za-z0-9_-]{20,200}`,
+    'g',
+  ),
   /-----BEGIN[^-\n]{0,100}-----[A-Za-z0-9+/=\r\n. ]{0,65536}-----END[^-\n]{0,100}-----/g,
   /\bAKIA[0-9A-Z]{16}\b/g,
   /\bAIzaSy[0-9A-Za-z_-]{33}\b/g,
@@ -27,7 +35,7 @@ export const REDACTION_PATTERNS: readonly RegExp[] = [
   /https?:\/\/[^\s:\/]+:[^\s@\/]+@[^\s\/]+/gi,
   /\b(?:AC|SK)[a-f0-9]{32}\b/g,
   /(?:[?&])(?:sig|se|sp|srt|ss|sv|st)=[A-Za-z0-9%_-]+/gi,
-  /\b(?:vercel_|heroku_|dd_|pk_)[A-Za-z0-9_-]{20,}\b/gi,
+  /\b(?:vercel_|heroku_|dd_|pk_)[A-Za-z0-9-]{20,}\b/gi,
   /aws_secret_access_key(?:[ \t]*[=:][ \t]*|[ \t]+)(?:\\"[A-Za-z0-9/+]{40}\\"|"[A-Za-z0-9/+]{40}"|'[A-Za-z0-9/+]{40}'|[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+]))/gi,
 ];
 
@@ -992,6 +1000,16 @@ const RULES: readonly RedactionRule[] = [
 
 /** Whether a match starting at `index` counts. A match that does not resumes one character later. */
 export type MatchFilter = (text: string, index: number) => boolean;
+
+/**
+ * Redacts only the token shapes in REDACTION_PATTERNS. For names and ids (a tool name, an agent type,
+ * a model), where the argument rules would clip ordinary words such as `secret:scan`.
+ */
+export function redactTokens(text: string): string {
+  let result = text;
+  for (const pattern of REDACTION_PATTERNS) result = result.replace(pattern, REDACTED);
+  return result;
+}
 
 export function redactSecrets(text: string, counts?: MatchFilter): string {
   let result = text;
