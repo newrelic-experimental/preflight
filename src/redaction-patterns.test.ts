@@ -1377,6 +1377,8 @@ describe('the sk- key pattern', () => {
       ['after a text escape for a hex colour code', `first\\x1b[32m${KEY}`],
       ['glued to a letter', `x${KEY}`],
       ['glued to a digit', `1${KEY}`],
+      ['glued to a letter, an OpenAI project key', `x sk-proj-${'B'.repeat(80)}`.replace(' ', '')],
+      ['glued to a digit, an OpenAI admin key', `1sk-admin-${'B'.repeat(80)}`],
     ])('redacts a key %s', (_where, text) => {
       expect(redactor(text)).not.toContain('AAAAAAAAAAAAAAAAAAAA');
     });
@@ -1390,6 +1392,9 @@ describe('the sk- key pattern', () => {
       'vercel_get_deployment_build_logs',
       'vercel_search_vercel_documentation',
       'heroku_list_ai_available_models',
+      'mcp__helpdesk-admin-tools__list_open_tickets',
+      'task-admin-console-release-notes',
+      'mcp__task-proj-tracker__list_all_open_items',
     ])('keeps %s whole', (name) => {
       expect(redactor(name)).toBe(name);
     });
