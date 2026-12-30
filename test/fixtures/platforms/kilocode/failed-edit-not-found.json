@@ -19,6 +19,32 @@
   ],
   "events": [
     {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c78b60b6001jYBW1uVlxWOWNh",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "id": "prt_2c78b60b6001e20xO34Orjd1oR",
+              "messageID": "msg_2c78b56f6001ihUtuOJS6TFJXf",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "type": "tool",
+              "tool": "edit",
+              "callID": "call_fixture-call-0001",
+              "state": {
+                "status": "pending",
+                "input": {},
+                "raw": ""
+              }
+            },
+            "time": 1798644129974
+          }
+        }
+      }
+    },
+    {
       "hook": "tool.execute.before",
       "payload": {
         "input": {
@@ -31,6 +57,162 @@
             "filePath": "/work/project/notes.txt",
             "oldString": "zeta",
             "newString": "ZETA"
+          }
+        }
+      }
+    },
+    {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c78b60bd0017pKjNKKmz1E2Di",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "type": "tool",
+              "tool": "edit",
+              "callID": "call_fixture-call-0001",
+              "state": {
+                "status": "running",
+                "input": {
+                  "filePath": "/work/project/notes.txt",
+                  "oldString": "zeta",
+                  "newString": "ZETA"
+                },
+                "time": {
+                  "start": 1798644129981
+                }
+              },
+              "id": "prt_2c78b60b6001e20xO34Orjd1oR",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "messageID": "msg_2c78b56f6001ihUtuOJS6TFJXf"
+            },
+            "time": 1798644129981
+          }
+        }
+      }
+    },
+    {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c78b60c3001JrKsjHCasXbjCA",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "type": "tool",
+              "tool": "edit",
+              "callID": "call_fixture-call-0001",
+              "state": {
+                "status": "error",
+                "input": {
+                  "filePath": "/work/project/notes.txt",
+                  "oldString": "zeta",
+                  "newString": "ZETA"
+                },
+                "error": "Could not find oldString in the file. It must match exactly, including whitespace, indentation, and line endings.",
+                "time": {
+                  "start": 1798644129981,
+                  "end": 1798644129987
+                }
+              },
+              "id": "prt_2c78b60b6001e20xO34Orjd1oR",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "messageID": "msg_2c78b56f6001ihUtuOJS6TFJXf"
+            },
+            "time": 1798644129987
+          }
+        }
+      }
+    },
+    {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c78b6615001ateuN1oMsi6hhD",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "id": "prt_2c78b6615001AtraydESaifRPu",
+              "messageID": "msg_2c78b56f6001ihUtuOJS6TFJXf",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "type": "tool",
+              "tool": "goal_report",
+              "callID": "call_fixture-call-0002",
+              "state": {
+                "status": "pending",
+                "input": {},
+                "raw": ""
+              }
+            },
+            "time": 1798644131349
+          }
+        }
+      }
+    },
+    {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c78b6619001RApqMPbwakhhX7",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "type": "tool",
+              "tool": "goal_report",
+              "callID": "call_fixture-call-0002",
+              "state": {
+                "status": "running",
+                "input": {
+                  "status": "complete",
+                  "reason": "Successfully replaced 'zeta' with 'ZETA' in notes.txt as requested."
+                },
+                "time": {
+                  "start": 1798644131353
+                }
+              },
+              "id": "prt_2c78b6615001AtraydESaifRPu",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "messageID": "msg_2c78b56f6001ihUtuOJS6TFJXf"
+            },
+            "time": 1798644131353
+          }
+        }
+      }
+    },
+    {
+      "hook": "event",
+      "payload": {
+        "event": {
+          "id": "evt_2c78b661c001hIZ13SB3olZNtm",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+            "part": {
+              "type": "tool",
+              "tool": "goal_report",
+              "callID": "call_fixture-call-0002",
+              "state": {
+                "status": "error",
+                "input": {
+                  "status": "complete",
+                  "reason": "Successfully replaced 'zeta' with 'ZETA' in notes.txt as requested."
+                },
+                "error": "Tool 'goal_report' is unavailable in the current Goal state.",
+                "time": {
+                  "start": 1798644131353,
+                  "end": 1798644131356
+                }
+              },
+              "id": "prt_2c78b6615001AtraydESaifRPu",
+              "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+              "messageID": "msg_2c78b56f6001ihUtuOJS6TFJXf"
+            },
+            "time": 1798644131356
           }
         }
       }
