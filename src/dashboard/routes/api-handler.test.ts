@@ -3410,6 +3410,44 @@ describe('api-handler GET /api/personal-coach', () => {
 // Cross-session aggregate + live session list
 // ---------------------------------------------------------------------------
 
+describe('api-handler live session routes holding a key', () => {
+  const key = 'sk-ant-api03-' + 'A'.repeat(40);
+
+  it('GET /api/session/current redacts a key in tool names and the session name', async () => {
+    const handler = createApiHandler({
+      sessionTracker: {
+        getMetrics: () => ({
+          sessionId: 'sess-1',
+          sessionName: key,
+          toolCallCountByTool: { [`mcp__vault__${key}`]: 1, 'secret:scan': 2 },
+          toolCallTimeline: [{ timestamp: 1, toolName: `mcp__vault__${key}`, success: true }],
+        }),
+      } as unknown as Parameters<typeof createApiHandler>[0]['sessionTracker'],
+    });
+    const { res, body } = fakeRes();
+    await handler({ method: 'GET', url: '/api/session/current' } as IncomingMessage, res);
+    expect(body()).not.toContain(key);
+    expect(JSON.parse(body())).toMatchObject({
+      sessionName: '[REDACTED]',
+      toolCallCountByTool: { 'mcp__vault__[REDACTED]': 1, 'secret:scan': 2 },
+      toolCallTimeline: [{ toolName: 'mcp__vault__[REDACTED]' }],
+    });
+  });
+
+  it('GET /api/sessions/live redacts a key in the session name', async () => {
+    const handler = createApiHandler({
+      liveSessionRegistry: {
+        getLiveSessions: () => ['s1'],
+        getSessionName: () => `repo-${key}`,
+        getLastActivity: () => 1,
+      },
+    });
+    const { res, body } = fakeRes();
+    await handler({ method: 'GET', url: '/api/sessions/live' } as IncomingMessage, res);
+    expect(JSON.parse(body())).toMatchObject([{ sessionName: 'repo-[REDACTED]' }]);
+  });
+});
+
 describe('api-handler GET /api/sessions/live', () => {
   it('returns sessions sorted most-recently-active first', async () => {
     const ids = ['old', 'newest', 'mid'];
