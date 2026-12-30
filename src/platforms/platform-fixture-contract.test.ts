@@ -364,6 +364,47 @@ async function sentNames(fixture: PlatformFixture): Promise<unknown[]> {
   return (await runPluginSnippet(fixture)).map(({ payload }) => payload.tool_name);
 }
 
+describe.each(['opencode', 'kilocode'])('%s plugin snippet sending a file call', (platform) => {
+  const call = (hook: string, tool: string, args: Record<string, unknown>) =>
+    hook === 'tool.execute.before'
+      ? {
+          hook,
+          payload: { input: { tool, sessionID: 'ses_1', callID: 'call_1' }, output: { args } },
+        }
+      : {
+          hook,
+          payload: {
+            input: { tool, sessionID: 'ses_1', callID: 'call_1', args },
+            output: { title: '', output: '', metadata: {} },
+          },
+        };
+  const fixture = (tool: string, args: Record<string, unknown>): PlatformFixture => ({
+    ...mcpNamingFixture(platform, [], []),
+    events: [call('tool.execute.before', tool, args), call('tool.execute.after', tool, args)],
+  });
+
+  it("sends a read's file, offset and limit", async () => {
+    const sent = await runPluginSnippet(
+      fixture('read', { filePath: '/work/project/a.txt', offset: 2, limit: 5 }),
+    );
+    expect(sent[0]!.payload.tool_input).toEqual({
+      file_path: '/work/project/a.txt',
+      offset: 2,
+      limit: 5,
+    });
+  });
+
+  it("sends a write's content on its pre only", async () => {
+    const sent = await runPluginSnippet(
+      fixture('write', { filePath: '/work/project/a.txt', content: 'buy milk' }),
+    );
+    expect(sent.map(({ payload }) => payload.tool_input)).toEqual([
+      { file_path: '/work/project/a.txt', content: 'buy milk' },
+      { file_path: '/work/project/a.txt' },
+    ]);
+  });
+});
+
 describe.each(['opencode', 'kilocode'])('%s plugin snippet naming an MCP tool', (platform) => {
   it('names the server as the tool spells it, the longest matching name winning', async () => {
     const fixture = mcpNamingFixture(
@@ -389,9 +430,23 @@ describe.each(['opencode', 'kilocode'])('%s plugin snippet naming an MCP tool', 
     expect(await sentNames(fixture)).toEqual(['Unknown', 'mcp__echo__echo']);
   });
 
-  it('sends Unknown for a name no server prefixes', async () => {
-    const fixture = mcpNamingFixture(platform, ['lsp'], [servers('echo')]);
-    expect(await sentNames(fixture)).toEqual(['Unknown']);
+  // The SDK client answers a failed request with `{error}` and no `data` instead of throwing.
+  it('sends Unknown when the answer holds no servers, and asks again next time', async () => {
+    const fixture = mcpNamingFixture(
+      platform,
+      ['echo_echo', 'echo_echo'],
+      [{ response: { error: {} } }, servers('echo')],
+    );
+    expect(await sentNames(fixture)).toEqual(['Unknown', 'mcp__echo__echo']);
+  });
+
+  it('sends Unknown for a name no server prefixes, up to an underscore', async () => {
+    const fixture = mcpNamingFixture(
+      platform,
+      ['lsp', 'echo_echo'],
+      [servers('echo'), servers('ech')],
+    );
+    expect(await sentNames(fixture)).toEqual(['Unknown', 'Unknown']);
   });
 });
 
