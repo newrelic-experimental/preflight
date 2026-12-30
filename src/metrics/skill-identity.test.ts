@@ -278,36 +278,38 @@ describe('resolveSkillIdentity', () => {
       });
     });
 
-    it("prefers the skill file's metadata.author over the manifest author", () => {
+    it.each([
+      [
+        'prefers metadata.author over the manifest author',
+        'Grace Hopper',
+        'Ada Lovelace',
+        'Grace Hopper',
+      ],
+      [
+        'falls back to the manifest author when metadata.author cleans to nothing',
+        'grace@example.com',
+        'Ada Lovelace',
+        'Ada Lovelace',
+      ],
+      [
+        'takes metadata.author when the manifest has no author',
+        'Grace Hopper',
+        undefined,
+        'Grace Hopper',
+      ],
+    ])('%s', (_case, fileAuthor, manifestAuthor, expected) => {
       installPlugin({
         key: 'p@m',
         installPath: join(home, 'p'),
-        skill: { name: 's', content: '---\nmetadata:\n  author: Grace Hopper\n---\n' },
-        author: { name: 'Ada Lovelace' },
+        skill: { name: 's', content: `---\nmetadata:\n  author: ${fileAuthor}\n---\n` },
+        ...(manifestAuthor !== undefined && { author: { name: manifestAuthor } }),
       });
 
-      expect(resolveSkillIdentity('p:s', { homeDir: home }).owner).toBe('Grace Hopper');
-    });
-
-    it('falls back to the manifest author when metadata.author cleans to nothing', () => {
-      installPlugin({
-        key: 'p@m',
-        installPath: join(home, 'p'),
-        skill: { name: 's', content: '---\nmetadata:\n  author: grace@example.com\n---\n' },
-        author: { name: 'Ada Lovelace' },
+      expect(resolveSkillIdentity('p:s', { homeDir: home })).toStrictEqual({
+        origin: 'plugin',
+        hash: expect.stringMatching(/^[0-9a-f]{12}$/),
+        owner: expected,
       });
-
-      expect(resolveSkillIdentity('p:s', { homeDir: home }).owner).toBe('Ada Lovelace');
-    });
-
-    it('takes metadata.author when the manifest has no author', () => {
-      installPlugin({
-        key: 'p@m',
-        installPath: join(home, 'p'),
-        skill: { name: 's', content: '---\nmetadata:\n  author: Grace Hopper\n---\n' },
-      });
-
-      expect(resolveSkillIdentity('p:s', { homeDir: home }).owner).toBe('Grace Hopper');
     });
 
     it('drops an email from a string author', () => {

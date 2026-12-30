@@ -163,11 +163,12 @@ function resolvePluginSkill(
   if (installPath === null) return { origin: 'plugin' };
   const file = readSkillFile(join(installPath, 'skills', skill, 'SKILL.md'));
   // The skill's own author names the skill; the manifest's names the whole bundle.
+  if (file?.owner !== undefined) return { origin: 'plugin', ...file };
   const manifest = readJson(join(installPath, '.claude-plugin', 'plugin.json'));
-  const owner = file?.owner ?? (isRecord(manifest) ? cleanOwner(manifest.author) : undefined);
+  const owner = isRecord(manifest) ? cleanOwner(manifest.author) : undefined;
   return {
     origin: 'plugin',
-    ...(file !== undefined && { hash: file.hash }),
+    ...file,
     ...(owner !== undefined && { owner }),
   };
 }
