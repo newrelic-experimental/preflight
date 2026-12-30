@@ -1,0 +1,153 @@
+{
+  "meta": {
+    "platform": "kilocode",
+    "surface": "cli",
+    "toolVersion": "7.11.3",
+    "capturedOn": "2026-12-30",
+    "scenario": "read-edit-shell",
+    "description": "Read a file, edit one line of it, then run a shell command",
+    "hookLabelSource": "hook-command"
+  },
+  "hookEnvNames": [
+    "KILO",
+    "KILOCODE_FEATURE",
+    "KILOCODE_VERSION",
+    "KILO_PID",
+    "KILO_PROCESS_ROLE",
+    "KILO_RUN_ID",
+    "OPENCODE"
+  ],
+  "events": [
+    {
+      "hook": "tool.execute.before",
+      "payload": {
+        "input": {
+          "tool": "read",
+          "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+          "callID": "call_fixture-call-0001"
+        },
+        "output": {
+          "args": {
+            "filePath": "/work/project/notes.txt"
+          }
+        }
+      }
+    },
+    {
+      "hook": "tool.execute.after",
+      "payload": {
+        "input": {
+          "tool": "read",
+          "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+          "callID": "call_fixture-call-0001",
+          "args": {
+            "filePath": "/work/project/notes.txt"
+          }
+        },
+        "output": {
+          "title": "notes.txt",
+          "output": "<path>/work/project/notes.txt</path>\n<type>file</type>\n<content>\n1: alpha\n2: beta\n3: gamma\n\n(End of file - total 3 lines)\n</content>",
+          "metadata": {
+            "preview": "alpha\nbeta\ngamma",
+            "truncated": false,
+            "loaded": [],
+            "display": {
+              "type": "file",
+              "path": "/work/project/notes.txt",
+              "text": "alpha\nbeta\ngamma",
+              "lineStart": 1,
+              "lineEnd": 3,
+              "totalLines": 3,
+              "truncated": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "hook": "tool.execute.before",
+      "payload": {
+        "input": {
+          "tool": "edit",
+          "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+          "callID": "call_fixture-call-0002"
+        },
+        "output": {
+          "args": {
+            "filePath": "/work/project/notes.txt",
+            "oldString": "beta",
+            "newString": "BETA"
+          }
+        }
+      }
+    },
+    {
+      "hook": "tool.execute.after",
+      "payload": {
+        "input": {
+          "tool": "edit",
+          "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+          "callID": "call_fixture-call-0002",
+          "args": {
+            "filePath": "/work/project/notes.txt",
+            "oldString": "beta",
+            "newString": "BETA"
+          }
+        },
+        "output": {
+          "metadata": {
+            "diagnostics": {},
+            "diff": "Index: /work/project/notes.txt\n===================================================================\n--- /work/project/notes.txt\n+++ /work/project/notes.txt\n@@ -1,3 +1,3 @@\n alpha\n-beta\n+BETA\n gamma\n",
+            "filediff": {
+              "file": "/work/project/notes.txt",
+              "patch": "Index: /work/project/notes.txt\n===================================================================\n--- /work/project/notes.txt\n+++ /work/project/notes.txt\n@@ -1,3 +1,3 @@\n alpha\n-beta\n+BETA\n gamma\n",
+              "additions": 1,
+              "deletions": 1
+            },
+            "truncated": false
+          },
+          "title": "notes.txt",
+          "output": "Edit applied successfully."
+        }
+      }
+    },
+    {
+      "hook": "tool.execute.before",
+      "payload": {
+        "input": {
+          "tool": "bash",
+          "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+          "callID": "call_fixture-call-0003"
+        },
+        "output": {
+          "args": {
+            "command": "wc -l notes.txt"
+          }
+        }
+      }
+    },
+    {
+      "hook": "tool.execute.after",
+      "payload": {
+        "input": {
+          "tool": "bash",
+          "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+          "callID": "call_fixture-call-0003",
+          "args": {
+            "command": "wc -l notes.txt"
+          }
+        },
+        "output": {
+          "title": "wc -l notes.txt",
+          "metadata": {
+            "output": "       3 notes.txt\n",
+            "exit": 0,
+            "description": "wc -l notes.txt",
+            "truncated": false
+          },
+          "output": "       3 notes.txt\n"
+        }
+      }
+    }
+  ]
+}

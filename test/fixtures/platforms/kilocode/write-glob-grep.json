@@ -1,0 +1,141 @@
+{
+  "meta": {
+    "platform": "kilocode",
+    "surface": "cli",
+    "toolVersion": "7.11.3",
+    "capturedOn": "2026-12-30",
+    "scenario": "write-glob-grep",
+    "description": "Write a file, then find it with glob and search it with grep",
+    "hookLabelSource": "hook-command"
+  },
+  "hookEnvNames": [
+    "KILO",
+    "KILOCODE_FEATURE",
+    "KILOCODE_VERSION",
+    "KILO_PID",
+    "KILO_PROCESS_ROLE",
+    "KILO_RUN_ID",
+    "OPENCODE"
+  ],
+  "events": [
+    {
+      "hook": "tool.execute.before",
+      "payload": {
+        "input": {
+          "tool": "write",
+          "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+          "callID": "call_fixture-call-0001"
+        },
+        "output": {
+          "args": {
+            "content": "buy milk",
+            "filePath": "/work/project/todo.txt"
+          }
+        }
+      }
+    },
+    {
+      "hook": "tool.execute.after",
+      "payload": {
+        "input": {
+          "tool": "write",
+          "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+          "callID": "call_fixture-call-0001",
+          "args": {
+            "content": "buy milk",
+            "filePath": "/work/project/todo.txt"
+          }
+        },
+        "output": {
+          "title": "todo.txt",
+          "metadata": {
+            "diagnostics": {},
+            "filepath": "/work/project/todo.txt",
+            "exists": false,
+            "diff": "Index: /work/project/todo.txt\n===================================================================\n--- /work/project/todo.txt\n+++ /work/project/todo.txt\n@@ -0,0 +1,1 @@\n+buy milk\n\\ No newline at end of file\n",
+            "filediff": {
+              "file": "/work/project/todo.txt",
+              "patch": "Index: /work/project/todo.txt\n===================================================================\n--- /work/project/todo.txt\n+++ /work/project/todo.txt\n@@ -0,0 +1,1 @@\n+buy milk\n\\ No newline at end of file\n",
+              "additions": 1,
+              "deletions": 0
+            },
+            "truncated": false
+          },
+          "output": "Wrote file successfully."
+        }
+      }
+    },
+    {
+      "hook": "tool.execute.before",
+      "payload": {
+        "input": {
+          "tool": "glob",
+          "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+          "callID": "call_fixture-call-0002"
+        },
+        "output": {
+          "args": {
+            "pattern": "*.txt"
+          }
+        }
+      }
+    },
+    {
+      "hook": "tool.execute.before",
+      "payload": {
+        "input": {
+          "tool": "grep",
+          "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+          "callID": "call_fixture-call-0003"
+        },
+        "output": {
+          "args": {
+            "pattern": "milk"
+          }
+        }
+      }
+    },
+    {
+      "hook": "tool.execute.after",
+      "payload": {
+        "input": {
+          "tool": "grep",
+          "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+          "callID": "call_fixture-call-0003",
+          "args": {
+            "pattern": "milk"
+          }
+        },
+        "output": {
+          "title": "milk",
+          "metadata": {
+            "matches": 1,
+            "truncated": false
+          },
+          "output": "Found 1 matches\n/work/project/todo.txt:\n  Line 1: buy milk"
+        }
+      }
+    },
+    {
+      "hook": "tool.execute.after",
+      "payload": {
+        "input": {
+          "tool": "glob",
+          "sessionID": "ses_00000000-0000-4000-8000-000000000001",
+          "callID": "call_fixture-call-0002",
+          "args": {
+            "pattern": "*.txt"
+          }
+        },
+        "output": {
+          "title": "",
+          "metadata": {
+            "count": 2,
+            "truncated": false
+          },
+          "output": "/work/project/todo.txt\n/work/project/notes.txt"
+        }
+      }
+    }
+  ]
+}
