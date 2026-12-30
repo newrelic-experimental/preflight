@@ -226,6 +226,23 @@ describe('Cross-session tool handlers', () => {
     }
   });
 
+  it('handleGetSessionHistory and handleGetTrends still honor a numeric string', () => {
+    for (let i = 0; i < 5; i++) {
+      saveAsWriter(
+        store,
+        makeSummary({ sessionId: `sess-${i}`, startTime: Date.now() - i * 1000 }),
+      );
+    }
+
+    const history = handleGetSessionHistory(store, { limit: '2' as unknown as number });
+    expect(JSON.parse(history.content[0]!.text).count).toBe(2);
+
+    const trends = handleGetTrends(new TrendAnalyzer({ sessionStore: store }), {
+      weeks: '12' as unknown as number,
+    });
+    expect(JSON.parse(trends.content[0]!.text).weeks).toBe(12);
+  });
+
   it('handleGetSessionHistory lists a session resumed after `since`, and not one that ended before it', () => {
     const now = Date.now();
     const started = now - 10 * 86_400_000;

@@ -336,9 +336,13 @@ export function toFiniteNumber(x: unknown, fallback = 0): number {
 // Handlers
 // ---------------------------------------------------------------------------
 
-/** A numeric tool argument, or `fallback` when the caller sent anything but a finite number. */
+/**
+ * A numeric tool argument, or `fallback` when the caller sent anything that is not a finite number.
+ * A numeric string such as "50" still counts, as it did before the guard.
+ */
 function finiteOr(value: unknown, fallback: number): number {
-  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+  const n = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
+  return typeof n === 'number' && Number.isFinite(n) ? n : fallback;
 }
 
 export function handleGetSessionHistory(
