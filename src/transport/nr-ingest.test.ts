@@ -5120,3 +5120,99 @@ describe('AiSkillRunSummary', () => {
     ]);
   });
 });
+
+describe('NrIngestManager redacts every string it sends', () => {
+  const SECRET = 'sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+  const withSecret = `before ${SECRET} after`;
+
+  function sentEventStrings(): string[] {
+    return mockSendEvents.mock.calls.flatMap((call) =>
+      ((call as unknown[])[0] as Array<Record<string, unknown>>).flatMap((event) =>
+        Object.values(event).filter((v): v is string => typeof v === 'string'),
+      ),
+    );
+  }
+
+  function sentMetricAttributeStrings(): string[] {
+    return mockSendMetrics.mock.calls.flatMap((call) =>
+      ((call as unknown[])[0] as Array<{ attributes?: Record<string, unknown> }>).flatMap((m) =>
+        Object.values(m.attributes ?? {}).filter((v): v is string => typeof v === 'string'),
+      ),
+    );
+  }
+
+  it('redacts a proxied tool call, its server and its error type on the events', async () => {
+    const manager = new NrIngestManager(makeIngestOptions());
+
+    manager.ingestToolCall(
+      makeProxyRecord({
+        toolName: withSecret,
+        serverName: withSecret,
+        errorType: withSecret,
+      } as Partial<ProxyToolCallRecord>),
+    );
+    manager.start();
+    await manager.stop();
+
+    expect(sentEventStrings().filter((v) => v.includes(SECRET))).toEqual([]);
+  });
+
+  it('redacts the agent type, model and stop reason of a subagent turn on the events', async () => {
+    const manager = new NrIngestManager(makeIngestOptions());
+
+    manager.ingestSubagentTurn({
+      workflow_run_id: 'wf-1',
+      agent_id: 'agent-1',
+      parent_session_id: 'sess-1',
+      message_id: 'msg-1',
+      turn_uuid: 'turn-1',
+      timestamp: 1_700_000_000_000,
+      model: withSecret,
+      input_tokens: 1,
+      output_tokens: 1,
+      cache_creation_tokens: 0,
+      cache_read_tokens: 0,
+      reasoning_tokens: 0,
+      usd: 0.01,
+      stop_reason: withSecret,
+      schema_fingerprint: 'fp',
+      agent_type: withSecret,
+    } as unknown as SubagentTurnMetrics);
+    manager.start();
+    await manager.stop();
+
+    expect(sentEventStrings().filter((v) => v.includes(SECRET))).toEqual([]);
+  });
+
+  it('redacts the tool name on the metrics', async () => {
+    const manager = new NrIngestManager(makeIngestOptions());
+
+    manager.ingestToolCall(makeRecord({ toolName: withSecret }));
+    manager.start();
+    await manager.stop();
+
+    expect(sentMetricAttributeStrings().filter((v) => v.includes(SECRET))).toEqual([]);
+  });
+
+  it('redacts the model on the cost gauges', async () => {
+    const sessionTracker = new SessionTracker('model-secret-session');
+    const costTracker = new CostTracker(sessionTracker);
+    costTracker.recordTokenUsage(makeUsage(), withSecret);
+    const manager = new NrIngestManager(makeIngestOptions({ sessionTracker, costTracker }));
+
+    manager.start();
+    await manager.stop();
+
+    expect(sentMetricAttributeStrings().filter((v) => v.includes(SECRET))).toEqual([]);
+  });
+
+  it('keeps a name that contains sk- inside a word whole on the metrics', async () => {
+    const manager = new NrIngestManager(makeIngestOptions());
+
+    manager.ingestToolCall(makeRecord({ toolName: 'mcp__risk-engine__score_transaction_batch' }));
+    manager.start();
+    await manager.stop();
+
+    expect(sentMetricAttributeStrings()).toContain('mcp__risk-engine__score_transaction_batch');
+  });
+});

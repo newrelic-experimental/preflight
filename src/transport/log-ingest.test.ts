@@ -326,3 +326,25 @@ describe('LogIngestManager', () => {
     expect(messages).not.toContain('entry-1');
   });
 });
+
+describe('auditRecordToLogEntry() redaction', () => {
+  const SECRET = 'sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+  const withSecret = `before ${SECRET} after`;
+
+  it('redacts a secret in every string attribute', () => {
+    const entry = auditRecordToLogEntry(
+      makeAuditRecord({
+        tool: withSecret,
+        developer: withSecret,
+        agentId: withSecret,
+        agentType: withSecret,
+      } as Partial<AuditRecord>),
+      'app',
+    );
+
+    const leaked = Object.entries(entry.attributes ?? {})
+      .filter(([, v]) => typeof v === 'string' && v.includes(SECRET))
+      .map(([k]) => k);
+    expect(leaked).toEqual([]);
+  });
+});
