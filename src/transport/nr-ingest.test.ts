@@ -614,6 +614,34 @@ describe('toolCallToNrEvent()', () => {
       expect(leaked).toEqual([]);
     });
 
+    it('redacts a secret in the tool name, agent type, agent id and error type', () => {
+      const withSecret = `before ${SECRET_TOKEN} after`;
+      const record = makeRecord({
+        toolName: withSecret,
+        agentType: withSecret,
+        agentId: withSecret,
+        errorType: withSecret,
+      } as unknown as Partial<ToolCallRecord>);
+
+      const event = toolCallToNrEvent(record, { developer: 'd', appName: 'a' });
+
+      for (const key of ['tool', 'agent_type', 'agent_id', 'error_type']) {
+        expect(event[key] as string).not.toContain(SECRET_TOKEN);
+      }
+    });
+
+    it('leaves an MCP tool name and an agent type unchanged', () => {
+      const record = makeRecord({
+        toolName: 'mcp__plugin_nr_nr-mcp-server__execute_nrql_query',
+        agentType: 'general-purpose',
+      } as unknown as Partial<ToolCallRecord>);
+
+      const event = toolCallToNrEvent(record, { developer: 'd', appName: 'a' });
+
+      expect(event.tool).toBe('mcp__plugin_nr_nr-mcp-server__execute_nrql_query');
+      expect(event.agent_type).toBe('general-purpose');
+    });
+
     it('does not redact non-sensitive string fields', () => {
       const record = makeRecord({
         toolName: 'Bash',
@@ -3254,6 +3282,17 @@ describe('workflowRunToNrEvent()', () => {
     const event = workflowRunToNrEvent(run, { developer: 'd', appName: 'a' });
 
     expect(event.agent_name).not.toContain('sk-ant-api03-');
+  });
+
+  it('redacts subagent_type and agent_model', () => {
+    const run = makeWorkflowRun({
+      subagent_type: 'Use api key sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+      agent_model: 'Use api key sk-ant-api03-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB',
+    });
+    const event = workflowRunToNrEvent(run, { developer: 'd', appName: 'a' });
+
+    expect(event.subagent_type).not.toContain('sk-ant-api03-');
+    expect(event.agent_model).not.toContain('sk-ant-api03-');
   });
 
   it('omits exit_error when null', () => {
