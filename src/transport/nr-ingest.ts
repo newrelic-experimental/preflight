@@ -208,29 +208,6 @@ const STANDARD_KEYS = new Set([
   'transcriptPath',
 ]);
 
-/**
- * Tool-specific string fields that may carry secrets (Bash commands, file paths,
- * grep patterns, sub-agent prompts, audit detail strings). Anything in this set
- * is run through redactSensitive() before leaving the process. New fields that
- * could contain user input must be added here — silent passthrough is the
- * default failure mode and it leaks secrets to NR.
- */
-const REDACT_FIELD_KEYS = new Set([
-  'command',
-  'filePath',
-  'file_path',
-  'pattern',
-  'agentDescription',
-  'agent_description',
-  'detail',
-  'cwd',
-  'commandDescription',
-  'taskSubject',
-  'grepPath',
-  'globPath',
-  'agentTeamName',
-]);
-
 /** The skill-run attributes shared by AiToolCall and AiTurnCost. */
 function skillRunAttributes(stamp: SkillStamp): NrEventData {
   return {
@@ -303,14 +280,14 @@ export function toolCallToNrEvent(
   // Platform attribution — defaults to 'claude-code' for backward compatibility
   event.platform = typeof record.platform === 'string' ? record.platform : 'claude-code';
 
-  // Include tool-specific fields from parsers. String fields known to potentially
-  // carry secrets (commands, file paths, grep patterns, sub-agent prompts) are
-  // redacted before egress — the auditRecordToNrEvent path already does this for
-  // its own egress channel; the AiToolCall path must do the same.
+  // Include tool-specific fields from parsers. Every string is redacted: the
+  // parsers copy free text from tool input and output (commands, paths, agent
+  // names, edit errors), and a field set that must name each secret-bearing key
+  // leaks whenever a parser gains one it forgot to name.
   for (const [key, value] of Object.entries(record)) {
     if (STANDARD_KEYS.has(key)) continue;
     if (typeof value === 'string') {
-      event[key] = REDACT_FIELD_KEYS.has(key) ? redactSensitive(value) : value;
+      event[key] = redactSensitive(value);
     } else if (typeof value === 'number' || typeof value === 'boolean') {
       event[key] = value;
     }
@@ -793,7 +770,7 @@ export function workflowRunToNrEvent(
     developer: attrs.developer,
     app_name: attrs.appName,
     subagent_type: metrics.subagent_type ?? '',
-    agent_name: metrics.agent_name ?? '',
+    agent_name: redactSensitive(metrics.agent_name ?? ''),
     agent_model: metrics.agent_model ?? '',
     // Same redaction policy as the AiToolCall path — Agent descriptions are
     // user-supplied prompts that occasionally contain secrets.
