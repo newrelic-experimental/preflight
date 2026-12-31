@@ -119,6 +119,40 @@ describe('aggregateSessions prototype-pollution resistance', () => {
   });
 });
 
+describe('weekly toolBreakdown holding a key', () => {
+  it('merges a key-holding tool name from an older file with a redacted one and writes no key', () => {
+    const key = 'sk-ant-api03-' + 'A'.repeat(40);
+    const store = new SessionStore({ storagePath: tmpDir });
+    const generator = new WeeklySummaryGenerator({ storagePath: tmpDir, sessionStore: store });
+    const { start } = getWeekDateRange('2026-W16');
+    const older = makeSummary({
+      sessionId: 'older-build',
+      startTime: start.getTime() + 1000,
+      toolBreakdown: { [`mcp__vault__${key}`]: 2, Read: 1 },
+    });
+    writeFileSync(
+      resolve(tmpDir, 'sessions', `${localDateKey(older.startTime)}_older-build.json`),
+      JSON.stringify(older),
+    );
+    saveAsWriter(
+      store,
+      makeSummary({
+        sessionId: 'current-build',
+        startTime: start.getTime() + 2000,
+        toolBreakdown: { 'mcp__vault__[REDACTED]': 3 },
+      }),
+    );
+
+    const summary = generator.generate('2026-W16');
+
+    expect(summary.toolBreakdown).toEqual({ 'mcp__vault__[REDACTED]': 5, Read: 1 });
+    const written = readdirSync(resolve(tmpDir, 'weekly_summaries'))
+      .map((name) => readFileSync(resolve(tmpDir, 'weekly_summaries', name), 'utf8'))
+      .join('\n');
+    expect(written).not.toContain(key);
+  });
+});
+
 describe('getWeekDateRange() nonexistent-week validation', () => {
   it('throws for "2025-W53" (2025 has no 53rd ISO week)', () => {
     expect(() => getWeekDateRange('2025-W53')).toThrow(/no such ISO week/);

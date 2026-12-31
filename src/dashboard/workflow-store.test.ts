@@ -286,6 +286,36 @@ describe('WorkflowStore', () => {
     expect(row!.error_reason).toBe('Error: boom');
   });
 
+  it('redacts a key in workflow_name and keeps an ordinary name', () => {
+    const key = 'sk-ant-api03-' + 'A'.repeat(40);
+    writeFileSync(join(wfDir, 'wf_abc12345-6dd.json'), makeWfJson({ workflowName: `wf-${key}` }));
+    writeFileSync(
+      join(wfDir, 'wf_abc12345-6de.json'),
+      makeWfJson({ runId: 'wf_abc12345-6de', workflowName: 'secret:scan' }),
+    );
+    const rows = new WorkflowStore({ projectsDir }).listRuns();
+    expect(rows.map((row) => row.workflow_name).sort()).toEqual(['secret:scan', 'wf-[REDACTED]']);
+  });
+
+  it('redacts a key in the run detail: script name, agent label and phase title', () => {
+    const key = 'sk-ant-api03-' + 'A'.repeat(40);
+    const script = join(wfDir, 'flow.js');
+    writeFileSync(script, `export const meta = { name: 'wf-${key}', phases: [] }\nphase('x')`);
+    const agent = {
+      type: 'workflow_agent',
+      agentId: 'a1',
+      label: `review:${key}`,
+      phaseTitle: `Phase ${key}`,
+    };
+    writeFileSync(
+      join(wfDir, 'wf_abc12345-6dd.json'),
+      makeWfJson({ scriptPath: script, workflowProgress: [agent] }),
+    );
+    const row = new WorkflowStore({ projectsDir }).getRun('wf_abc12345-6dd');
+    expect(row?.topology?.workflowName).toBe('wf-[REDACTED]');
+    expect(JSON.stringify(row)).not.toContain(key);
+  });
+
   it('error_reason is null for a completed run with no error', () => {
     writeFileSync(join(wfDir, 'wf_abc12345-6dd.json'), makeWfJson());
     const store = new WorkflowStore({ projectsDir });
