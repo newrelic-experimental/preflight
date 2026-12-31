@@ -60,14 +60,18 @@ export interface PostHookEvent extends HookEventBase {
 
 /**
  * Emitted when a gated tool call awaits user approval (Claude Code's
- * PermissionRequest hook). Marks the pending `PreHookEvent` with the same
- * toolUseId as permission-requested; a rejection produces no further hook
- * event, so `HookEventProcessor` infers it when the marked entry expires.
+ * PermissionRequest hook). Marks the pending `PreHookEvent` as
+ * permission-requested; a rejection produces no further hook event, so
+ * `HookEventProcessor` infers it when the marked entry expires. A request with
+ * no toolUseId (Claude Code sends none) carries the hash of its tool input
+ * instead, and pairs with the one unmarked pre in its session that has the
+ * same tool and hash.
  */
 export interface PermissionRequestHookEvent extends HookEventBase {
   readonly mode: 'permission_request';
-  readonly toolUseId: string;
+  readonly toolUseId?: string;
   readonly sessionId?: string;
+  readonly inputHash?: string;
 }
 
 /**

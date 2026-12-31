@@ -394,8 +394,10 @@ const SUBAGENT_TOOL = 'Agent';
 /**
  * Lifecycle of a pre event awaiting its completion. `awaiting_post` is the
  * normal path; `permission_requested` means Claude Code asked the user to
- * approve this call — a rejection fires no further hook event, so an entry
- * that expires in this phase is classified 'rejected' rather than 'timeout'.
+ * approve this call, matched by tool_use_id when the request carries one and
+ * otherwise by session, tool and input hash (see findPermissionRequestedKey).
+ * A rejection fires no further hook event, so an entry that expires in this
+ * phase is classified 'rejected' rather than 'timeout'.
  */
 interface PendingEntry {
   readonly event: PreHookEvent;
@@ -927,15 +929,40 @@ export class HookEventProcessor {
   }
 
   private handlePermissionRequestEvent(event: PermissionRequestHookEvent): void {
-    const entry = this.pending.get(event.toolUseId);
-    if (entry === undefined) {
+    const key = event.toolUseId ?? this.findPermissionRequestedKey(event);
+    const entry = key === undefined ? undefined : this.pending.get(key);
+    if (key === undefined || entry === undefined) {
       logger.debug('Permission request without a pending pre — dropped', {
         tool: event.tool,
         toolUseId: event.toolUseId,
       });
       return;
     }
-    this.pending.set(event.toolUseId, { event: entry.event, phase: 'permission_requested' });
+    this.pending.set(key, { event: entry.event, phase: 'permission_requested' });
+  }
+
+  /**
+   * The pending key of the one pre awaiting its post in the request's session
+   * with the request's tool and input hash. Undefined when none or several
+   * match, since marking the wrong call would misreport it as rejected.
+   */
+  private findPermissionRequestedKey(event: PermissionRequestHookEvent): string | undefined {
+    if (event.sessionId === undefined || event.inputHash === undefined) return undefined;
+    const tool = mapToolNameOrOriginal(this.adapterForSession(event.sessionId), event.tool);
+    let found: string | undefined;
+    for (const [key, { event: pre, phase }] of this.pending) {
+      if (
+        phase !== 'awaiting_post' ||
+        pre.sessionId !== event.sessionId ||
+        pre.tool !== tool ||
+        pre.inputHash !== event.inputHash
+      ) {
+        continue;
+      }
+      if (found !== undefined) return undefined;
+      found = key;
+    }
+    return found;
   }
 
   private handlePermissionDeniedEvent(event: PermissionDeniedHookEvent): void {

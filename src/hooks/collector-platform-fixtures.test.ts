@@ -201,12 +201,13 @@ describe('collector replaying Claude Code calls that fail', () => {
     expect(lines.map((l) => l.mode)).toEqual(['session_start', 'user_prompt_submit', 'stop']);
   });
 
-  it('records the pre of an Edit refused for approval and no post, because none is sent', () => {
+  it('records the pre and permission request of an Edit refused for approval, and no post', () => {
     const lines = replayClaudeCodeScenario('denied-edit');
     const edits = lines.filter((l) => l.tool === 'Edit');
-    // The recorded PermissionRequest carries no tool_use_id, so the collector
-    // drops it. Once it is paired another way, expect a permission_request here.
-    expect(edits.map((l) => l.mode)).toEqual(['pre']);
+    expect(edits.map((l) => l.mode)).toEqual(['pre', 'permission_request']);
+    const [pre, request] = edits;
+    expect(request!.toolUseId).toBeUndefined();
+    expect(request!.inputHash).toBe(pre!.inputHash);
   });
 });
 

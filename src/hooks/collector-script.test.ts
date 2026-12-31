@@ -1470,6 +1470,52 @@ describe('collector-script', () => {
       stderrWriteSpy.mockRestore();
     });
 
+    it('writes a permission request with no tool_use_id with the input hash its pre has', () => {
+      const call = {
+        tool_name: 'Edit',
+        tool_input: { file_path: '/p/notes.txt', old_string: 'beta', new_string: 'gamma' },
+        session_id: 'sess-001',
+      };
+      processHook(
+        JSON.stringify({ hook_event_name: 'PreToolUse', tool_use_id: 'toolu_edit', ...call }),
+      );
+      processHook(JSON.stringify({ hook_event_name: 'PermissionRequest', ...call }));
+
+      const [pre, request] = readBufferEvents();
+      expect(request!.mode).toBe('permission_request');
+      expect(request!.toolUseId).toBeUndefined();
+      expect(request!.inputHash).toBe(pre!.inputHash);
+    });
+
+    it('writes no input hash on a permission request that has a tool_use_id', () => {
+      processHook(
+        JSON.stringify({
+          hook_event_name: 'PermissionRequest',
+          tool_name: 'Bash',
+          tool_input: { command: 'rm -rf build' },
+          tool_use_id: 'toolu_perm4',
+          session_id: 'sess-001',
+        }),
+      );
+
+      const event = readBufferEvents()[0]!;
+      expect(event.toolUseId).toBe('toolu_perm4');
+      expect(event.inputHash).toBeUndefined();
+    });
+
+    it('drops a permission denial with no tool_use_id even when it has a tool input', () => {
+      processHook(
+        JSON.stringify({
+          hook_event_name: 'PermissionDenied',
+          tool_name: 'Bash',
+          tool_input: { command: 'rm -rf build' },
+          session_id: 'sess-001',
+        }),
+      );
+
+      expect(readBufferEvents()).toHaveLength(0);
+    });
+
     it('never writes hook decision output to stdout', () => {
       processHook(
         JSON.stringify({

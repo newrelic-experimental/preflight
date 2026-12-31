@@ -1254,6 +1254,72 @@ describe('HookEventProcessor', () => {
     });
   });
 
+  describe('permission lifecycle — a request with no toolUseId', () => {
+    const edit = (toolUseId: string, sessionId = 'sess-001'): PreHookEvent =>
+      makePreEvent({ tool: 'Edit', toolUseId, sessionId, inputHash: 'hash-a', timestamp: 1000 });
+    const request = (overrides?: Partial<Omit<PermissionRequestHookEvent, 'mode'>>) =>
+      makePermissionRequestEvent({
+        tool: 'Edit',
+        toolUseId: undefined,
+        inputHash: 'hash-a',
+        timestamp: 1001,
+        ...overrides,
+      });
+    /** `toolUseId:errorType` of each record once `stop()` flushes the calls left open. */
+    const flushed = (events: HookEvent[]): string[] => {
+      const processor = new HookEventProcessor({ store, onRecord });
+      processor.processEvents(events);
+      processor.stop();
+      return records.map((r) => `${r.toolUseId}:${r.errorType}`).sort();
+    };
+
+    it('marks the open pre with the same session, tool and input hash', () => {
+      expect(flushed([edit('toolu_a'), request()])).toEqual(['toolu_a:rejected']);
+    });
+
+    it('marks no pre when two open pres match, since it cannot tell which was asked', () => {
+      expect(flushed([edit('toolu_a'), edit('toolu_b'), request()])).toEqual([
+        'toolu_a:timeout',
+        'toolu_b:timeout',
+      ]);
+    });
+
+    it('marks the second of two identical calls once the first is already marked', () => {
+      expect(flushed([edit('toolu_a'), request(), edit('toolu_b'), request()])).toEqual([
+        'toolu_a:rejected',
+        'toolu_b:rejected',
+      ]);
+    });
+
+    it('ignores a pre in another session, or with another input hash or tool', () => {
+      expect(
+        flushed([
+          edit('toolu_a', 'sess-002'),
+          makePreEvent({ tool: 'Edit', toolUseId: 'toolu_b', inputHash: 'hash-b' }),
+          makePreEvent({ tool: 'Write', toolUseId: 'toolu_c', inputHash: 'hash-a' }),
+          request(),
+        ]),
+      ).toEqual(['toolu_a:timeout', 'toolu_b:timeout', 'toolu_c:timeout']);
+    });
+
+    it('compares the request by the name the platform maps its tool to', () => {
+      // Devin sends its shell tool as `exec`, which the pre is recorded under as Bash.
+      const exec = { tool: 'exec', inputHash: 'hash-a', platform: 'devin' };
+      expect(
+        flushed([
+          makePreEvent({ ...exec, toolUseId: 'toolu_a', timestamp: 1000 }),
+          request({ tool: 'exec' }),
+        ]),
+      ).toEqual(['toolu_a:rejected']);
+    });
+
+    it('marks nothing when the request carries no input hash either', () => {
+      expect(flushed([edit('toolu_a'), request({ inputHash: undefined })])).toEqual([
+        'toolu_a:timeout',
+      ]);
+    });
+  });
+
   describe('PostToolUseFailure with is_interrupt', () => {
     it('classifies a paired interrupt failure as errorType "interrupted"', () => {
       const processor = new HookEventProcessor({ store, onRecord });
