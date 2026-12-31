@@ -10,6 +10,18 @@ entry here; see [Changesets](CONTRIBUTING.md#changesets) in CONTRIBUTING.md. Rel
 (Added, Fixed, and so on). Later releases group them by semver bump: Major, Minor, or Patch
 Changes.
 
+## 1.85.0 - 2026-12-31
+
+### Minor Changes
+
+- The opencode and Kilo Code plugin snippets now report what those tools give them. A tool call that fails (a read of a missing file, an edit whose text is not in the file) is recorded as a failure with its error and duration, instead of a timeout a minute later. A shell command that exits non-zero is recorded as a failure with its exit code. MCP tools are named `mcp__<server>__<tool>`, after the server as the tool lists it, instead of `Unknown`. Edits and writes record their sizes, and a grep records its match count. Copy the snippet from the setup instructions again to get these.
+- A Claude Code skill can now name its own owner. Preflight reads `metadata.author` from the frontmatter of the skill's `SKILL.md`, so repo and user skills get an owner too, and a skill in a plugin that bundles several teams' skills is credited to its own author rather than the plugin's. The plugin manifest's `author` is still used when the skill names none. The owner is sent as `skill_owner` on `AiSkillRunSummary`, and the dashboard's Skills page now shows it in its own Owner column and on the skill's detail view.
+
+### Patch Changes
+
+- A Claude Code tool call that asks for approval and never runs, such as an edit a headless run cannot get approved, is now recorded as `rejected` instead of a failed `timeout`. Claude Code's `PermissionRequest` hook sends no tool call id, so Preflight used to drop it. It now matches the request to the open call in the same session with the same tool and input. When two open calls match, the request is still dropped.
+- Session files, weekly summaries, the audit log and the dashboard (its workflow views and live session view) no longer keep an API key that appears in a tool, skill, agent or workflow name, a file path, a command or the working directory. The key is replaced with `[REDACTED]` where Preflight writes these files or serves these views, and ordinary names such as `secret:scan` are kept as they are. A session's summary file written by an earlier version is cleaned the next time that session is saved. Other files an earlier version wrote keep what they hold.
+
 ## 1.84.0 - 2026-12-30
 
 ### Minor Changes
