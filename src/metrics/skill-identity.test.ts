@@ -1,6 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import nodeProcess from 'node:process';
 import { join } from 'node:path';
 
 import {
@@ -184,6 +185,130 @@ describe('resolveSkillIdentity', () => {
     }
   });
 
+  describe('owner from the skill file', () => {
+    const withAuthor = (author: string, body = 'Body text.'): string =>
+      `---\nname: polish\ndescription: Polishes prose.\nmetadata:\n  author: ${author}\n  version: "1.0"\n---\n${body}\n`;
+
+    it("gives a user skill its frontmatter's metadata.author", () => {
+      writeSkill(home, 'polish', withAuthor('Ada Lovelace'));
+
+      expect(resolveSkillIdentity('polish', { homeDir: home })).toStrictEqual({
+        origin: 'user',
+        hash: expect.stringMatching(/^[0-9a-f]{12}$/),
+        owner: 'Ada Lovelace',
+      });
+    });
+
+    it("gives a repo skill its frontmatter's metadata.author", () => {
+      const repo = join(home, 'work', 'app');
+      mkdirSync(join(repo, '.git'), { recursive: true });
+      writeSkill(repo, 'polish', withAuthor('"Platform Team"'));
+
+      expect(resolveSkillIdentity('polish', { homeDir: home, cwd: repo })).toMatchObject({
+        origin: 'repo',
+        owner: 'Platform Team',
+      });
+    });
+
+    it('gives a skill without metadata.author no owner', () => {
+      writeSkill(home, 'polish', '---\nname: polish\ndescription: Polishes prose.\n---\nBody\n');
+
+      expect(resolveSkillIdentity('polish', { homeDir: home })).not.toHaveProperty('owner');
+    });
+
+    it.each([
+      ['flow mapping', '---\nmetadata: { author: Ada }\n---\n'],
+      ['single quotes', "---\nmetadata:\n  author: 'Ada'\n---\n"],
+      ['a trailing comment', '---\nmetadata:\n  author: Ada # owner\n---\n'],
+      ['CRLF line endings', '---\r\nmetadata:\r\n  author: Ada\r\n---\r\nBody\r\n'],
+      ['a byte order mark', '\uFEFF---\nmetadata:\n  author: Ada\n---\n'],
+      ['no body after the block', '---\nmetadata:\n  author: Ada\n---'],
+      ['trailing spaces after the opening fence', '--- \nmetadata:\n  author: Ada\n---\n'],
+    ])('reads the author written with %s', (_form, content) => {
+      writeSkill(home, 'polish', content);
+
+      expect(resolveSkillIdentity('polish', { homeDir: home }).owner).toBe('Ada');
+    });
+
+    it.each([
+      ['an email', withAuthor('ada@example.com')],
+      ['a URL', withAuthor('https://github.com/ada')],
+      ['a number', withAuthor('42')],
+      ['a list', withAuthor('[Ada, Grace]')],
+      ['a top-level author', '---\nauthor: Ada\n---\n'],
+      ['invalid YAML', '---\nmetadata:\n  author: Ada\n   bad: [\n---\n'],
+      ['an unclosed block', '---\nmetadata:\n  author: Ada\n'],
+      ['a block that is not at the top', 'Intro\n---\nmetadata:\n  author: Ada\n---\n'],
+      ['an author only in the body', 'metadata:\n  author: Ada\n'],
+    ])('gives no owner for %s but still hashes the file', (_case, content) => {
+      writeSkill(home, 'polish', content);
+
+      const identity = resolveSkillIdentity('polish', { homeDir: home });
+
+      expect(identity).not.toHaveProperty('owner');
+      expect(identity.hash).toHaveLength(SKILL_HASH_LENGTH);
+    });
+
+    it('reads the author when the body holds a --- rule of its own', () => {
+      writeSkill(home, 'polish', withAuthor('Ada', 'Intro\n---\nMore'));
+
+      expect(resolveSkillIdentity('polish', { homeDir: home }).owner).toBe('Ada');
+    });
+
+    it.each([
+      ['a duplicate author key', '---\nmetadata:\n  author: Ada\n  author: Grace\n---\n'],
+      [
+        'more alias expansions than yaml allows',
+        `---\na: &a [x, x, x, x, x, x, x, x, x, x]\n${['b', 'c', 'd', 'e']
+          .map((k, i) => `${k}: &${k} [${Array(10).fill(`*${'abcd'[i]}`).join(', ')}]`)
+          .join('\n')}\nmetadata:\n  author: Ada\n---\n`,
+      ],
+      [
+        'a block over the 16 KB parse cap',
+        `---\nmetadata:\n  author: Ada\n${Array.from({ length: 2500 }, (_, i) => `k${i}: v`).join('\n')}\n---\n`,
+      ],
+    ])('gives no owner for %s and keeps the hash', (_case, content) => {
+      writeSkill(home, 'polish', content);
+
+      expect(resolveSkillIdentity('polish', { homeDir: home })).toStrictEqual({
+        origin: 'user',
+        hash: expect.stringMatching(/^[0-9a-f]{12}$/),
+      });
+    });
+
+    it('raises no process warning holding text from the file', () => {
+      writeSkill(
+        home,
+        'polish',
+        '---\nx:\n  ? [SECRET-KEY, b]\n  : c\nmetadata:\n  author: Ada\n---\n',
+      );
+      // The yaml package warns through node:process, not Jest's sandboxed global.
+      const emitWarning = jest
+        .spyOn(nodeProcess, 'emitWarning')
+        .mockImplementation(() => undefined);
+      try {
+        expect(resolveSkillIdentity('polish', { homeDir: home }).owner).toBe('Ada');
+        expect(emitWarning).not.toHaveBeenCalled();
+      } finally {
+        emitWarning.mockRestore();
+      }
+    });
+
+    it('keeps the owner free of secrets and of the rest of the file', () => {
+      writeSkill(
+        home,
+        'polish',
+        withAuthor('Ada ghp_abcdefghijklmnopqrstuvwxyz0123456789', 'SECRET-INSTRUCTIONS'),
+      );
+
+      const identity = JSON.stringify(resolveSkillIdentity('polish', { homeDir: home }));
+
+      expect(identity).toContain('Ada');
+      expect(identity).not.toContain('ghp_abcdef');
+      expect(identity).not.toContain('SECRET');
+    });
+  });
+
   describe('plugin skills', () => {
     it('hashes the skill in the installed plugin and reports its manifest author', () => {
       installPlugin({
@@ -197,6 +322,40 @@ describe('resolveSkillIdentity', () => {
         origin: 'plugin',
         hash: HELLO_HASH,
         owner: 'Jesse Vincent',
+      });
+    });
+
+    it.each([
+      [
+        'prefers metadata.author over the manifest author',
+        'Grace Hopper',
+        'Ada Lovelace',
+        'Grace Hopper',
+      ],
+      [
+        'falls back to the manifest author when metadata.author cleans to nothing',
+        'grace@example.com',
+        'Ada Lovelace',
+        'Ada Lovelace',
+      ],
+      [
+        'takes metadata.author when the manifest has no author',
+        'Grace Hopper',
+        undefined,
+        'Grace Hopper',
+      ],
+    ])('%s', (_case, fileAuthor, manifestAuthor, expected) => {
+      installPlugin({
+        key: 'p@m',
+        installPath: join(home, 'p'),
+        skill: { name: 's', content: `---\nmetadata:\n  author: ${fileAuthor}\n---\n` },
+        ...(manifestAuthor !== undefined && { author: { name: manifestAuthor } }),
+      });
+
+      expect(resolveSkillIdentity('p:s', { homeDir: home })).toStrictEqual({
+        origin: 'plugin',
+        hash: expect.stringMatching(/^[0-9a-f]{12}$/),
+        owner: expected,
       });
     });
 

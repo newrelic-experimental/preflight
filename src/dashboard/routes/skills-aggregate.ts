@@ -180,7 +180,9 @@ function skillRow(skillName: string, { runs, open }: WindowRuns): SkillRow {
     ...totalsOf(runs, open),
     sessionCount: new Set(newest.map((r) => r.sessionId)).size,
     origin: newest.find((r) => r.origin)?.origin ?? null,
-    owner: newest.find((r) => r.owner)?.owner ?? null,
+    // A run that read the skill's file, or names an owner, reports the current
+    // owner. One with only an origin (an ambiguous plugin) knows nothing of it.
+    owner: newest.find((r) => r.hash !== undefined || r.owner !== undefined)?.owner ?? null,
   };
 }
 

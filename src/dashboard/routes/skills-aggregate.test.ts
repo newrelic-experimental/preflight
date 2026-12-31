@@ -106,6 +106,28 @@ describe('buildSkillsAggregate', () => {
     });
   });
 
+  it('takes the owner from the newest run that read the file or names one, so a removed owner clears', () => {
+    const owners = (runs: ReturnType<typeof makeRun>[]) =>
+      buildSkillsAggregate([makeSummary({ skillRuns: runs })], WINDOW).skills[0]?.owner;
+    const old = makeRun({ runId: 'old', endedAt: 20_000, origin: 'repo', hash: B, owner: 'Ada' });
+
+    // The newest run read the file and it named no owner: the older owner is stale.
+    expect(
+      owners([
+        old,
+        makeRun({ runId: 'new', endedAt: 30_000, origin: 'repo', hash: 'cccccccccccc' }),
+      ]),
+    ).toBeNull();
+    // A plugin skill whose file is missing still names its manifest's author.
+    expect(
+      owners([old, makeRun({ runId: 'new', endedAt: 30_000, origin: 'plugin', owner: 'Grace' })]),
+    ).toBe('Grace');
+    // No identity (highSecurity), or a plugin found but not its file (two marketplaces ship
+    // it): the owner is unknown, not absent, so the last known owner stays.
+    expect(owners([old, makeRun({ runId: 'new', endedAt: 30_000 })])).toBe('Ada');
+    expect(owners([old, makeRun({ runId: 'new', endedAt: 30_000, origin: 'plugin' })])).toBe('Ada');
+  });
+
   it('returns an empty table when no session holds runs', () => {
     const empty = { sessionCount: 1, totalRuns: 0, openRuns: 0, skills: [] };
     expect(buildSkillsAggregate([makeSummary()], WINDOW)).toMatchObject(empty);

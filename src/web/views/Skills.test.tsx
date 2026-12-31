@@ -171,6 +171,41 @@ describe('Skills', () => {
     ).toBeInTheDocument();
   });
 
+  it("shows each skill's owner in its own column, empty when it has none", async () => {
+    renderSkills(() => ({
+      ...AGGREGATE,
+      skills: [makeRow({ owner: 'Ada Lovelace' }), makeRow({ skillName: 'review' })],
+    }));
+    const table = await screen.findByRole('table', { name: 'Skills' });
+    const ownerColumn = within(table)
+      .getAllByRole('columnheader')
+      .findIndex((th) => th.textContent === 'Owner');
+    const ownerOf = (name: string): string | null =>
+      within(table).getByRole('button', { name }).closest('tr')!.querySelectorAll('td')[ownerColumn]
+        .textContent;
+    expect(ownerColumn).toBe(1);
+    expect(ownerOf('deploy')).toBe('Ada Lovelace');
+    expect(ownerOf('review')).toBe('');
+  });
+
+  it("shows the skill's owner on its detail view", async () => {
+    renderSkills(
+      () => AGGREGATE,
+      undefined,
+      (name, days) => ({ ...detailFor(name, days), skill: makeRow({ owner: 'Ada Lovelace' }) }),
+    );
+    await userEvent.click(await screen.findByRole('button', { name: 'deploy' }));
+    await screen.findByRole('table', { name: 'Versions' });
+    expect(screen.getByText('Owner: Ada Lovelace')).toBeInTheDocument();
+  });
+
+  it('shows no owner on the detail view of a skill without one', async () => {
+    renderSkills();
+    await userEvent.click(await screen.findByRole('button', { name: 'deploy' }));
+    await screen.findByRole('table', { name: 'Versions' });
+    expect(screen.queryByText(/^Owner:/)).toBeNull();
+  });
+
   it('marks the old window busy until the chosen one answers, then shows it', async () => {
     let release = (): void => undefined;
     const gate = new Promise<void>((resolve) => (release = resolve));

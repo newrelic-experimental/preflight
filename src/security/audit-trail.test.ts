@@ -1,4 +1,8 @@
 import { jest, describe, it, expect, beforeEach, afterEach } from '@jest/globals';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import {
   AuditTrailManager,
   attachAuditAttribution,
@@ -7,6 +11,7 @@ import {
 } from './audit-trail.js';
 import type { ToolCallRecord } from '../storage/types.js';
 import type { ProxyToolCallRecord } from '../proxy/types.js';
+import { LocalStore as LocalStoreImpl } from '../storage/local-store.js';
 import type { LocalStore } from '../storage/local-store.js';
 
 let stderrSpy: ReturnType<typeof jest.spyOn>;
@@ -1268,5 +1273,50 @@ describe('Audit-trail case/spacing/false-positive tests', () => {
     const audit = mgr.recordToolCall(record);
     expect(audit.securityAlert?.description).not.toContain('supersecrettoken12345678901234');
     expect(audit.securityAlert?.description).toContain('[REDACTED]');
+  });
+});
+
+describe('AuditTrailManager records holding a key', () => {
+  const key = 'sk-ant-api03-' + 'A'.repeat(40);
+  let dir: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'audit-redaction-'));
+    mkdirSync(join(dir, 'audit'));
+  });
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  function auditFileText(): string {
+    const auditDir = join(dir, 'audit');
+    return readdirSync(auditDir)
+      .map((name) => readFileSync(join(auditDir, name), 'utf8'))
+      .join('\n');
+  }
+
+  it('writes no key held in a tool, server or agent name to the audit log', () => {
+    const mgr = makeManager({ localStore: new LocalStoreImpl(dir) });
+    mgr.recordToolCall(makeRecord({ toolName: `mcp__vault__${key}`, agentType: `helper-${key}` }));
+    mgr.recordToolCall(makeRecord({ toolName: `mcp__vault__${key}`, filePath: '/tmp/a.ts' }));
+    mgr.recordProxyCall(makeProxyRecord({ serverName: `srv-${key}`, toolName: `get-${key}` }));
+
+    expect(auditFileText()).not.toContain(key);
+    expect(JSON.stringify(mgr.getAuditLog())).not.toContain(key);
+    expect(mgr.getAuditLog().map((e) => e.detail)).toEqual(
+      expect.arrayContaining([
+        'mcp__vault__[REDACTED]',
+        'mcp__vault__[REDACTED] /tmp/a.ts',
+        'McpToolCall: srv-[REDACTED]/get-[REDACTED]',
+      ]),
+    );
+  });
+
+  it('keeps an ordinary tool name that the argument rules would clip', () => {
+    const mgr = makeManager();
+    const audit = mgr.recordToolCall(makeRecord({ toolName: 'secret:scan' }));
+    expect(audit.tool).toBe('secret:scan');
+    expect(audit.detail).toBe('secret:scan');
   });
 });

@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { IncomingMessage, ServerResponse } from 'node:http';
 import type { McpServerConfig } from '../../config.js';
+import { redactTokens } from '../../redaction-patterns.js';
 import {
   MAX_REPORTED_SPEND_USD,
   isPeriodKind,
@@ -381,6 +382,23 @@ function toDashboardSummary(summary: FullSessionSummary): Record<string, unknown
     if (!DASHBOARD_OMITTED_SUMMARY_FIELDS.has(k)) out[k] = v;
   }
   return out;
+}
+
+/**
+ * `value` with every string and plain-object key redacted for token shapes. Live tracker
+ * state holds tool names and the cwd basename as they were captured.
+ */
+function redactNames<T>(value: T): T {
+  if (typeof value === 'string') return redactTokens(value) as T;
+  if (Array.isArray(value)) return value.map((item: unknown) => redactNames(item)) as T;
+  if (value === null || typeof value !== 'object') return value;
+  const prototype: unknown = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) return value;
+  const entries = Object.entries(value).map(([key, item]) => [
+    redactTokens(key),
+    redactNames(item),
+  ]);
+  return Object.fromEntries(entries) as T;
 }
 
 interface LiveSessionMetrics {
@@ -1740,7 +1758,7 @@ export function createApiHandler(
     const { sessionIntent, ...metricsForResponse } =
       deps.sessionTracker.getMetrics() as LiveSessionMetrics & { sessionIntent?: unknown };
     void sessionIntent;
-    jsonOk(res, { ...metricsForResponse, efficiencyScore, liveSessions });
+    jsonOk(res, { ...redactNames(metricsForResponse), efficiencyScore, liveSessions });
   });
 
   routes.set('GET /api/session/today', (_req, res) => {
@@ -1930,7 +1948,7 @@ export function createApiHandler(
         deps.liveSessionRegistry?.getLastActivity?.(id) ?? stats?.lastTs ?? Date.now();
       return {
         sessionId: id,
-        sessionName: deps.liveSessionRegistry?.getSessionName(id) ?? null,
+        sessionName: redactNames(deps.liveSessionRegistry?.getSessionName(id) ?? null),
         sessionNameSource: deps.liveSessionRegistry?.getSessionNameSource?.(id) ?? null,
         startTime: stats?.firstTs ?? lastActivity,
         lastActivity,
