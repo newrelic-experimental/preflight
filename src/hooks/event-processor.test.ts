@@ -1302,6 +1302,17 @@ describe('HookEventProcessor', () => {
       ).toEqual(['toolu_a:timeout', 'toolu_b:timeout', 'toolu_c:timeout']);
     });
 
+    it('compares the request by the name the platform maps its tool to', () => {
+      // Devin sends its shell tool as `exec`, which the pre is recorded under as Bash.
+      const exec = { tool: 'exec', inputHash: 'hash-a', platform: 'devin' };
+      expect(
+        flushed([
+          makePreEvent({ ...exec, toolUseId: 'toolu_a', timestamp: 1000 }),
+          request({ tool: 'exec' }),
+        ]),
+      ).toEqual(['toolu_a:rejected']);
+    });
+
     it('marks nothing when the request carries no input hash either', () => {
       expect(flushed([edit('toolu_a'), request({ inputHash: undefined })])).toEqual([
         'toolu_a:timeout',
