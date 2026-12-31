@@ -54,6 +54,7 @@ import {
   type WriterContribution,
 } from './session-writers.js';
 import { redactIdentifier, redactSensitive } from '../config.js';
+import { redactTokens } from '../redaction-patterns.js';
 import { stripRepoNameCredentials } from '../lib/git-remote.js';
 import { isSyntheticSessionId, type SessionNameSource } from '../hooks/session-resolver.js';
 import { GENERIC_MCP_PLATFORM_NAME } from '../platforms/generic-mcp-adapter.js';
@@ -1793,6 +1794,69 @@ function addBucket(x: AttributionBucket, y: AttributionBucket): AttributionBucke
     durationMs: x.durationMs + y.durationMs,
     ...(breakdown ? { breakdown } : {}),
     ...(breakdownUsd ? { breakdownUsd } : {}),
+  };
+}
+
+/** `record` with each key redacted for token shapes. Two keys that redact alike are added together. */
+function redactKeys<T>(
+  record: Readonly<Record<string, T>>,
+  add: (x: T, y: T) => T,
+): Record<string, T> {
+  const out = Object.create(null) as Record<string, T>;
+  for (const [key, value] of Object.entries(record)) {
+    const name = redactTokens(key);
+    out[name] = name in out ? add(out[name], value) : value;
+  }
+  return out;
+}
+
+const addCounts = (x: number, y: number): number => x + y;
+
+function redactTimelineEntry(entry: ReplayTimelineEntry): ReplayTimelineEntry {
+  const { filePath, command, cwd, skillName, agentType } = entry;
+  return {
+    ...entry,
+    toolName: redactTokens(entry.toolName),
+    ...(filePath !== undefined && { filePath: redactSensitive(filePath) }),
+    ...(command !== undefined && { command: redactSensitive(command) }),
+    ...(cwd !== undefined && { cwd: redactSensitive(cwd) }),
+    ...(skillName !== undefined && { skillName: redactTokens(skillName) }),
+    ...(agentType !== undefined && { agentType: redactTokens(agentType) }),
+  };
+}
+
+function redactSkillRun<T extends PersistedSkillRun | OpenSkillRun>(run: T): T {
+  return {
+    ...run,
+    skillName: redactTokens(run.skillName),
+    ...(run.owner !== undefined && { owner: redactTokens(run.owner) }),
+  };
+}
+
+/**
+ * `summary` as the session files keep it, whoever built it. Names and ids get
+ * token-shape redaction only, so `secret:scan` stays whole; paths and commands
+ * get the full rules. Redacting again changes nothing.
+ */
+export function redactStoredSummary(summary: FullSessionSummary): FullSessionSummary {
+  // Callers save summaries cast from a rollup, so any field can be missing.
+  const { toolBreakdown, skillBreakdown, filesRead, filesModified } =
+    summary as Partial<FullSessionSummary>;
+  const { timeline, attribution, skillRuns, openSkillRuns } = summary;
+  const buckets: SessionAttribution['buckets'] = {};
+  for (const [facet, byName] of Object.entries(attribution?.buckets ?? {})) {
+    buckets[facet as AttributionFacet] = redactKeys(byName, addBucket);
+  }
+  return {
+    ...summary,
+    ...(toolBreakdown && { toolBreakdown: redactKeys(toolBreakdown, addCounts) }),
+    ...(skillBreakdown && { skillBreakdown: redactKeys(skillBreakdown, addCounts) }),
+    ...(filesRead && { filesRead: filesRead.map((file) => redactSensitive(file)) }),
+    ...(filesModified && { filesModified: filesModified.map((file) => redactSensitive(file)) }),
+    ...(timeline && { timeline: timeline.map(redactTimelineEntry) }),
+    ...(attribution && { attribution: { ...attribution, buckets } }),
+    ...(skillRuns && { skillRuns: skillRuns.map(redactSkillRun) }),
+    ...(openSkillRuns && { openSkillRuns: openSkillRuns.map(redactSkillRun) }),
   };
 }
 

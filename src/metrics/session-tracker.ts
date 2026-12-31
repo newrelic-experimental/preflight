@@ -8,6 +8,7 @@
 
 import { basename } from 'node:path';
 import type { MetricAggregator } from '../core/index.js';
+import { redactTokens } from '../redaction-patterns.js';
 import { isAwaitingLatePost, type ToolCallRecord } from '../storage/types.js';
 import {
   DEGENERATE_NAMES,
@@ -20,6 +21,17 @@ import type { Resettable } from './tracker-contracts.js';
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
+
+/** `byTool` keyed by each name with its tokens redacted. Two names that redact alike are added together. */
+function byStoredName<T>(byTool: ReadonlyMap<string, T>, add: (a: T, b: T) => T): Map<string, T> {
+  const out = new Map<string, T>();
+  for (const [tool, value] of byTool) {
+    const name = redactTokens(tool);
+    const held = out.get(name);
+    out.set(name, held === undefined ? value : add(held, value));
+  }
+  return out;
+}
 
 export interface DurationStats {
   count: number;
@@ -403,19 +415,26 @@ export class SessionTracker implements Resettable {
     if (this.drainedWhilePending) {
       return { ...this.drainedWhilePending.getMetrics(), sessionId: this.sessionId };
     }
-    // Convert Maps to plain objects
+    // Convert Maps to plain objects, keyed by the tool name as it is stored and shown.
     const toolCallCountByTool: Record<string, number> = {};
-    for (const [tool, count] of this.toolCallCountByTool) {
+    for (const [tool, count] of byStoredName(this.toolCallCountByTool, (a, b) => a + b)) {
       toolCallCountByTool[tool] = count;
     }
 
     const toolDurationMsByTool: Record<string, DurationStats> = {};
-    for (const [tool, durations] of this.toolDurationsByTool) {
+    for (const [tool, durations] of byStoredName(this.toolDurationsByTool, (a, b) => [
+      ...a,
+      ...b,
+    ])) {
       toolDurationMsByTool[tool] = computeDurationStats(durations);
     }
 
     const toolSuccessRateByTool: Record<string, number> = {};
-    for (const [tool, entry] of this.toolSuccessByTool) {
+    const successByTool = byStoredName(this.toolSuccessByTool, (a, b) => ({
+      success: a.success + b.success,
+      total: a.total + b.total,
+    }));
+    for (const [tool, entry] of successByTool) {
       toolSuccessRateByTool[tool] = entry.total > 0 ? entry.success / entry.total : 1;
     }
 

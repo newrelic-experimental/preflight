@@ -7,7 +7,7 @@ import {
   type SpawnSyncReturns,
 } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -1882,6 +1882,36 @@ describe('saved share', () => {
       });
     } finally {
       jest.restoreAllMocks();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('saved session holding a key', () => {
+  it('writes no key from a tool name, cwd or file path to the session files', () => {
+    const key = 'sk-ant-api03-' + 'A'.repeat(40);
+    const dir = mkdtempSync(join(tmpdir(), 'agg-redaction-'));
+    try {
+      const agg = new LocalSessionAggregator();
+      const call = { sessionId: REAL_ID, timestamp: 1000, durationMs: 5, success: true };
+      agg.recordToolCall({ ...call, toolName: `mcp__vault__${key}`, cwd: `/repo/${key}` });
+      agg.recordToolCall({ ...call, toolName: 'Read', filePath: `/repo/${key}/a.ts` });
+      agg.recordToolCall({ ...call, toolName: 'Edit', filePath: `/repo/${key}/b.ts` });
+      const store = new SessionStore({ storagePath: dir });
+      saveAsWriter(store, summariesOf(agg)[0] as unknown as FullSessionSummary);
+
+      const files = readdirSync(join(dir, 'sessions'), { recursive: true, withFileTypes: true });
+      const text = files
+        .filter((entry) => entry.isFile())
+        .map((entry) => readFileSync(join(entry.parentPath, entry.name), 'utf8'))
+        .join('\n');
+      expect(text).not.toContain(key);
+      expect(store.loadSession(REAL_ID)?.toolBreakdown).toEqual({
+        'mcp__vault__[REDACTED]': 1,
+        Read: 1,
+        Edit: 1,
+      });
+    } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });

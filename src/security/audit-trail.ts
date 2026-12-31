@@ -11,6 +11,7 @@ import type { ToolCallRecord, AuditEntry } from '../storage/types.js';
 import type { ProxyToolCallRecord } from '../proxy/types.js';
 import type { LocalStore } from '../storage/local-store.js';
 import { redactSensitive } from '../config.js';
+import { redactTokens } from '../redaction-patterns.js';
 import { isSyntheticSessionId } from '../hooks/session-resolver.js';
 import { attachTeamAttribution } from '../transport/nr-ingest.js';
 
@@ -165,7 +166,7 @@ function classifyTool(toolName: string): AuditAction {
 // ---------------------------------------------------------------------------
 
 function buildDetail(record: ToolCallRecord): string {
-  const tool = record.toolName;
+  const tool = redactTokens(record.toolName);
   const filePath = record.filePath as string | undefined;
   const command = record.command as string | undefined;
   const agentDescription = record.agentDescription as string | undefined;
@@ -488,7 +489,7 @@ export class AuditTrailManager {
   }
 
   recordProxyCall(record: ProxyToolCallRecord): AuditRecord {
-    const detail = `McpToolCall: ${record.serverName}/${record.toolName}`;
+    const detail = `McpToolCall: ${redactTokens(`${record.serverName}/${record.toolName}`)}`;
     return this.commit(record, 'McpToolCall', detail);
   }
 
@@ -524,9 +525,9 @@ export class AuditTrailManager {
       timestamp: record.timestamp,
       sessionId: resolveAuditSessionId(record.sessionId, this.sessionId),
       agentId: typeof record.agentId === 'string' ? record.agentId : undefined,
-      agentType: typeof record.agentType === 'string' ? record.agentType : undefined,
+      agentType: typeof record.agentType === 'string' ? redactTokens(record.agentType) : undefined,
       action,
-      tool: record.toolName,
+      tool: redactTokens(record.toolName),
       detail,
       developer: this.developer,
       // Store redacted strings on the AuditRecord so every downstream consumer
