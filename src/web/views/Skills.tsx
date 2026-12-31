@@ -208,6 +208,7 @@ function SkillDetailPanels({
     <div className="flex flex-col gap-3">
       <Panel
         title={`${name} by version`}
+        {...(data.skill.owner && { subtitle: `Owner: ${data.skill.owner}` })}
         tooltip="A version is the hash of the skill file when the run started. Editing the file starts a new version. Preflight records no hash under highSecurity, on some platforms, or when it cannot read the file."
       >
         <Table label="Versions" head={['Version', 'Runs', 'Cost / run', 'Outcomes', 'Last run']}>
@@ -348,12 +349,21 @@ export function Skills(): JSX.Element {
           <Panel
             title="Skills"
             subtitle={`${runCount(data.totalRuns, data.openRuns, (n) => plural(n, 'run'))} · ${plural(data.sessionCount, 'session')} active in the window`}
-            tooltip="Reported outcomes come from the model calling nr_observe_report_skill_outcome. Inferred ones are Preflight's reading of the run's failed calls, retries, anti-patterns and reruns. Select a skill to see its versions and newest runs."
+            tooltip="Owner is the skill file's metadata.author, else its plugin's author. Reported outcomes come from the model calling nr_observe_report_skill_outcome. Inferred ones are Preflight's reading of the run's failed calls, retries, anti-patterns and reruns. Select a skill to see its versions and newest runs."
             action={<OutcomeLegend />}
           >
             <Table
               label="Skills"
-              head={['Skill', 'Runs', 'Sessions', 'Cost / run', 'Errors', 'Outcomes', 'Last run']}
+              head={[
+                'Skill',
+                'Owner',
+                'Runs',
+                'Sessions',
+                'Cost / run',
+                'Errors',
+                'Outcomes',
+                'Last run',
+              ]}
             >
               {data.skills.map((s) => (
                 <tr
@@ -370,13 +380,14 @@ export function Skills(): JSX.Element {
                       {s.skillName}
                     </button>
                     {s.origin && (
-                      <span className="ml-2" title={s.owner ?? undefined}>
+                      <span className="ml-2">
                         <Pill tone="neutral" size="sm">
                           {s.origin}
                         </Pill>
                       </span>
                     )}
                   </td>
+                  <td className="px-3 py-2 break-words">{s.owner}</td>
                   <td className={TD}>{runCount(s.runs, s.openRuns)}</td>
                   <td className={TD}>{adoption(s, data.sessionCount)}</td>
                   <td className={TD}>{formatUsdOrDash(s.costPerRunUsd)}</td>
