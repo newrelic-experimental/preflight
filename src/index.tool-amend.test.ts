@@ -506,9 +506,15 @@ describe('git efficiency after counted git calls are amended', () => {
         velocityMetrics: { avgTimeBetweenCommitsMs: number | null };
       };
     };
+    // Two days, not the default today: the push below starts 11.5 minutes
+    // back, so in the first minutes after local midnight it counts toward
+    // yesterday.
     const report = async (): Promise<Report> =>
       JSON.parse(
-        await call('tools/call', { name: 'nr_observe_get_git_efficiency', arguments: {} }),
+        await call('tools/call', {
+          name: 'nr_observe_get_git_efficiency',
+          arguments: { window: '2' },
+        }),
       ) as Report;
     try {
       await call('initialize', {
